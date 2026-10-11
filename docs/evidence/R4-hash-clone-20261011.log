@@ -1,0 +1,12 @@
+﻿# 证据: R4-hash-clone (KI-009)
+时间: 2026-10-11
+动作: .gitattributes 增 "third_party/** text eol=lf" 后，全新克隆 + 工作区两侧核对 third_party/liquid-glass 三份哈希与 PROVENANCE §2
+全新克隆: temp/macfolder-clone-ki009b (HEAD f1e0537)
+工作区:   C:\Users\19155\Desktop\MacFolder
+
+liquid-glass.umd.min.js  065C1FBDDB95FC31945F3D4A41D86D7590BC6470CB26BA19AD3B61A5D74DFBD8  (clone == workspace == PROVENANCE)
+liquid-glass.css         BBD4F4AF5E93AFA4FD97E39C1505BA74CBB4F3F3B78835EEFEB77CCFE5DCB4D5  (clone == workspace == PROVENANCE)
+LICENSE                  90D8062A09F1CE07229374ECE66000DD1A8ED318F77E0A54F2934FEA21A61A1A  (clone == workspace == PROVENANCE)
+
+额外核对: 克隆内 LICENSE 字节数 1066 (不再漂成 1087/CRLF)，CRLF count = 0（eol=lf 生效）
+结论: KI-009 修复成立，供应链核对可自证。

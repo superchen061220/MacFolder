@@ -69,10 +69,10 @@
 
 ### R4 · 契约与文档剩余项
 
-- [ ] **KI-009** `.gitattributes` 增 `third_party/** text eol=lf`，并在**全新克隆 + 工作区**两侧核对三份哈希与 PROVENANCE §2 相符
+- [x] **KI-009** `.gitattributes` 增 `third_party/** text eol=lf`，并在**全新克隆 + 工作区**两侧核对三份哈希与 PROVENANCE §2 相符
 - [x] **KI-015** README 许可证口径与目录树、`.gitignore`（补 `*.dll`、删冗余行）、`LICENSE` 权利主体、PROVENANCE 补上游路径与 CSS 实际位置
 - [x] **KI-020**（可选）在审查报告 v1 文件头补"三条更正"标注
-- [ ] **R 轮收尾**：证据归档 + 打 tag **`v0.2-design-baseline`**
+- [x] **R 轮收尾**：证据归档 + 打 tag **`v0.2-design-baseline`**
 
 > **有意延后**：KI-017 无障碍（`tabindex`/`role`/`aria`）—— 样板端不修，改在**产品端 B4/B7b** 验收；KI-019 DeskBox 残留自启项 —— 等你决定是否清理。
 
