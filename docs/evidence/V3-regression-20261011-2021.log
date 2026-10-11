@@ -1,0 +1,31 @@
+# 证据: V3-regression
+命令: pwsh -NoProfile -File tools/regression.ps1 -Batch V3
+环境: PowerShell 7.6.6 / 临时目录 C:\Users\19155\AppData\Local\Temp\mf-regression-520260ff
+时间: 2026-10-11 20:21
+--- 原始输出开始 ---
+OK   env-check        exit=0
+    | OK   vcvars64.bat             就位
+    | OK   CMake                    cmake version 4.3.1-msvc1
+    | OK   Ninja                    就位
+    | OK   Windows SDK 头文件          4/4 就位
+    | OK   git                      git version 2.55.0.windows.5 / autocrlf=true / quotepath=false
+    | OK   仓库状态                     HEAD=b7fe680 tags=[v0.1-design-baseline,v0.1.1-r0-plan-v2,v0.2-design-baseline] 未提交文件=0
+    | OK   第三方文件哈希                  3/3 相符
+    | --- 原始输出结束 ---
+    | 结论: pass（共 11 项，失败 0 项）
+    | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\ENV-check-20261011-2021.log
+OK   selftest-v2-门禁   exit=0
+    | OK   5x4 网格           主题✓  玻璃✓  网格态✓(5x4)  面板折射✓  格数✓(14)  尺寸✓(524x436)  网格✓(repeat(5, 92px))  无异常✓
+    |      尺寸: panel=524x436 inner=522x434 | cols=repeat(5, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+    |      backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+    | 
+    | --- 点击回归（点图标是否真能展开）---
+    | OK   点 mini 图标 → 应展开            after=True  expect=True  被点节点仍在文档=True
+    | OK   点图标间隙(.tile) → 应展开         after=True  expect=True  被点节点仍在文档=True
+    | OK   已展开时点 mini 图标 → 应收起        after=False expect=False 被点节点仍在文档=True
+    | 
+    | 自检全部通过。
+SKIP v1-点击探针          脚本尚未产出（后续批次提供）: C:\Users\19155\Desktop\MacFolder\tools\probe-v1-click.ps1
+--- 原始输出结束 ---
+结论: pass（检查项 3，失败 0）
+允许差异区域: 无（本脚本只判退出码）

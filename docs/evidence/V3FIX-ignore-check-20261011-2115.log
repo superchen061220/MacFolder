@@ -1,0 +1,8 @@
+@ 证据: P2-1 ignore-check
+命令: git check-ignore foo.dll build/x64/test.dll
+时间: 2026-10-11 21:15
+--- 输出开始 ---
+
+foo.dll
+build/x64/test.dll
+结论: 两条路径均被忽略（*.dll 通配与 /build/ 目录规则均命中）

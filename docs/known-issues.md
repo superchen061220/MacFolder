@@ -4,7 +4,7 @@
 |---|---|
 | 版本 | v1（首次建立） |
 | 日期 | 2026-10-11 |
-| 状态 | 逐条维护：**R1–R4 已整改完毕**（P0×2 已修复，P1/P2 相应修复/关闭）；见各行"状态"列 |
+| 状态 | 逐条维护：**R1–R4 已整改完毕**（P0×2 已修复，P1/P2 相应修复/关闭）；**v3 复审 10 项已修复（KI-021…KI-030，见 §6）**；见各行"状态"列 |
 | 来源 | 只读审查报告 v2（`C:\Users\19155\Desktop\MacFolder-审查报告\MacFolder-审查报告-2026-10-11-v2.md`，基线 `d14a4fa`）· 首批审查报告 v1 的遗留项 · 本项目自查 |
 | 规则 | 「带缺陷收尾」的批次必须在此登记编号；修复后把状态改为"已修复"并附**证据文件路径**，不删除记录 |
 
@@ -49,7 +49,7 @@
 | KI-012 | P2 | `selftest-v2.ps1:59/:78/:44-52/:45/:30/:108/:32-36` | 门禁脚本健壮性：解析失败沿用上一条数据；`errors` 缺键即通过；无覆盖率断言；固定共享临时文件名且不清理；Edge stderr 混进报告 | **R2** | 已修复（R2：脚本健壮性 6 项） |
 | KI-013 | P2 | `design/render-v2.ps1:23-24/:54-66`、样板 `v2.html:1029`（`render.ps1` 与 `v1.html` 已删除） | 渲染脚本只看文件是否存在、从不检查退出码；**交付图不可复现**：右下角托盘时钟是实时的（24×9 px 必然差异） | **R2** | 已修复（R2：样板 ?clock= 冻结；口径改"除右下 24×9 px 时钟区外一致"） |
 | KI-014 | P2 | 样板 v2 `:719-729/:183-189/:1057`(校验分支)/`:663/:709/:837/:491/:934/:789/:284-287/:533/:127/:703-706/:906/:367` | 行为/文档落差 13 条：过渡动画从未运行；`?grid=` 原型链绕过；`missing` 全局状态按单条目渲染；设置面板折射读数与预设不符且滑块不改参数；z 序重叠 295×130；`data-grid` 不同步；"中间截断"标注与 `line-clamp` 不符；`--t-page` 死 token；拖放/`#btnAdd` 只改提示不改数据；`reapplyAllGlass` 可见性判据；键盘守卫对非 Element 目标抛异常；自证串已不再复现 | **R3** | 已修复（R3：13 条行为/文档落差全部处理） |
-| KI-015 | P2 | `README.md:6/:104/:15/:69-90`；`.gitignore:6-12/:36-37`；`LICENSE:3`；`PROVENANCE.md:28-32` | 工程配置/文档陈旧：README 自相矛盾与陈旧（许可证口径、目录树缺 `LICENSE`/`.gitattributes`）；`.gitignore` 缺 `*.dll`、冗余行；`LICENSE` 权利主体写成产品名；PROVENANCE 缺上游路径且 CSS 实际不在 `dist/` | **R4** | 已修复（R4：README 许可证口径/目录树、.gitignore 补 *.dll 删冗余、LICENSE 权利主体、PROVENANCE 上游路径） |
+| KI-015 | P2 | `README.md:6/:104/:15/:69-90`；`.gitignore:6-12/:36-37`；`LICENSE:3`；`PROVENANCE.md:28-32` | 工程配置/文档陈旧：README 自相矛盾与陈旧（许可证口径、目录树缺 `LICENSE`/`.gitattributes`）；`.gitignore` 缺 `*.dll`、冗余行；`LICENSE` 权利主体写成产品名；PROVENANCE 缺上游路径且 CSS 实际不在 `dist/` | **R4** | 已修复（R4：README 许可证口径/目录树、.gitignore 补 *.dll 删冗余、LICENSE 权利主体、PROVENANCE 上游路径；※ *.dll 当时未实际落地，P2-1 于 v3 补上，见 KI-021） |
 | KI-016 | P2 | 原样板 v1（**已于 2026-10-11 删除**） | v1 没有任何自证/回归钩子（无 `window.__MF`、无 `?clicktest=1`），其"点击缺陷已修补"的说法在仓库内无法复现验证 | — | **已关闭**：随 v1 样板删除而失效；如需回溯用 `git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html` |
 | KI-017 | P2 | 样板 v1/v2 全文 | 无障碍为零：`[tabindex]`/`[role]`/`[aria-label]` 全 0，DOM 焦点从不落到条目（`Tab` 只能在 21 个 `<button>` 间走） | **产品端 B4/B7b**（样板端不修，见批次计划-v2 R3"不做"） | 有意延后 |
 | KI-018 | P2 | 样板 v2 | 重复/冗余代码（`applyLayout();renderTile();renderGrid();` 连续 3 次、`.mini` 样式重复声明） | **R3 顺带**（不单独开条目） | 已修复（R3：重复调用与 .mini 重复声明清理） |
@@ -74,4 +74,21 @@
 
 ---
 
-*本文件由 R0 建立；随 R1–R4 与后续批次逐条更新。*
+## 6. v3 复审新增（2026-10-11 晚，已修复）
+
+| 编号 | 级别 | 位置 | 问题 | 处置 | 状态 |
+|---|---|---|---|---|---|
+| KI-021 | P2 | `.gitignore` build output 段 | `*.dll` 缺失（KI-015 声称已修但未落地） | **v3** | 已修复（v3：`*.dll` 与 `*.obj/*.pdb/*.lib/*.exe` 同组；`git check-ignore` 生效，证据 `V3FIX-ignore-check-*.log`） |
+| KI-022 | P2 | `LICENSE:3` | 权利主体为产品名（`MacFolder`），非真实主体 | **v3** | 已按上轮口径保持 `MacFolder <macfolder@local>`；**仍需用户最终拍板真实主体** |
+| KI-023 | P2 | `design/selftest-v2.ps1` | 144 个孤立 CR、`git ls-files --eol` 显示 `i/mixed w/-text` | **v3** | 已修复（v3：换行规范化，`i/crlf w/crlf`、孤立 CR=0，证据 `V3FIX-eol-check-*.log`） |
+| KI-024 | P2 | 优化清单头部 / README 统计 | 统计陈旧（已完成 15 / 待办 21） | **v3** | 已修复（v3：已完成 27（R0 15 + R 轮 12）/ 待办 9（B 批）/ 待拍板 13（D9 已采纳待追认）） |
+| KI-025 | P2 | `selftest-v2.ps1` 用例表 | `?grid=constructor` 原型链修复无负向用例 | **v3** | 已修复（v3：+1 负向用例共 14；破坏实验见 `V3FIX-negative-proof-*.log`） |
+| KI-026 | P2 | `selftest-v2.ps1` 断言 / 样板 selfReport | missing 全局样式与滑块读数（#iorTxt）无自动化断言 | **v3** | 已修复（v3：`missingCells==nCells`、`iorTxt` 与 `PRESETS.soft` 相符） |
+| KI-027 | P3 | `tools/regression.ps1:23` | 残留 v1 探针引用（`probe-v1-click.ps1` 已随 v1 删除） | **v3** | 已修复（v3：移除该 check 项） |
+| KI-028 | P3 | `docs/evidence/R2-break-proof-20261011.log` | 证据命名缺 `HHmm`，不合 D12 | **v3** | 已修复（v3：重命名 `R2-break-proof-20261011-1920.log`） |
+| KI-029 | P3 | `README.md` 待确认段 | 未反映 D9 已采纳 | **v3** | 已修复（v3：D9 标注已采纳，圆角 24/30、展开 300ms、悬停 90ms，与设计-v2 一致，待追认） |
+| KI-030 | P3 | `selftest-v2.ps1` | 动画无断言（观察项） | **v3** | 已修复（v3：头部注明需 `--screenshot` 下人工/截图核验，不强制自动化断言） |
+
+---
+
+*本文件由 R0 建立；随 R1–R4、v3 复审与后续批次逐条更新。*

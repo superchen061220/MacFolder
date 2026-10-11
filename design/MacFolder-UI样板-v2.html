@@ -1135,6 +1135,8 @@ if(q.get('clicktest')==='1'){
                   size:[panel.clientWidth, panel.clientHeight],
                   gridCols:grid.style.gridTemplateColumns,
                   nCells:grid.querySelectorAll('.cell').length,
+                  missingCells:grid.querySelectorAll('.cell.missing').length,
+                  iorTxt:(document.getElementById('iorTxt')||{}).textContent||'',
                   grid:state.grid, dataGrid:widget.dataset.grid, missing:state.missing, empty:state.empty,
                   settings:state.settings, controls:state.controls, mat:state.mat,
                   clockText:document.getElementById('clock').textContent };

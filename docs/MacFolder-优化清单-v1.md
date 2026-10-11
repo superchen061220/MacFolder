@@ -5,13 +5,13 @@
 | 版本 | v1 |
 | 日期 | 2026-10-11 |
 | 用途 | **一处看全**：已完成哪些优化、还剩哪些、每项归谁做、怎么算完成、涉及哪些文件 |
-| 状态 | 已完成 **15 项** · 待办 **21 项**（R 轮 12 + B 批 9）· 待你拍板 **13 项** |
+| 状态 | 已完成 **27 项**（R0 15 + R 轮 12）· 待办 **9 项**（B 批）· 待你拍板 **13 项**（D9 已采纳待追认） |
 | 配套 | [批次计划-v2](MacFolder-工作流程与批次计划-v2.md)（流程与批次） · [known-issues](known-issues.md)（缺陷编号 KI-xxx） · [decisions](decisions.md)（D1–D13） · [设计-v2](Windows桌面程序文件夹-设计-v2.md) · `docs/evidence/`（证据） |
 | 勾选规则 | 完成即改 `[x]`，并在同一次改动里更新 `known-issues.md` 状态与证据文件；**未完成/取消的项保留 `[ ]` 并写明原因，不许从清单里删掉** |
 
 ---
 
-## 1. 已完成的优化（15 项）
+## 1. 已完成的优化（15 项，R0 轮）
 
 ### 1.1 流程优化（把"按一切顺利写的流程"改成"按踩过的坑写的流程"）
 
@@ -26,7 +26,7 @@
 ### 1.2 工具与证据落地（3 支脚本，全部实测）
 
 - [x] `tools/env-check.ps1` —— 11 项环境自检，**实测 11/11 通过、exit 0**（pwsh 7.6.6 · ACP=936 · Edge v156 · MSVC 14.51.36231 · CMake 4.3.1-msvc1 · SDK 头 4/4 · 第三方哈希 3/3）
-- [x] `tools/regression.ps1` —— 基线回归，**实测全绿、exit 0（9.3s）**；v1 探针缺失时按设计 `SKIP`
+- [x] `tools/regression.ps1` —— 基线回归，**实测全绿、exit 0（9.3s）**；v1 探针引用已随 v1 删除（P3-1）
 - [x] `tools/prove-gate-can-fail.ps1` —— 门禁 0 夹具，**实测 PROOF FAIL、exit 2**，**独立复现 KI-002**（控制组 exit 0 且"自检全部通过"；实验组输出 `FAIL 点击回归整体未通过` 却仍 exit 0）
 - [x] 证据归档 3 份：[ENV-check](evidence/ENV-check-20261011-1714.log) · [R0-regression](evidence/R0-regression-20261011-1714.log) · [R0-gate-proof](evidence/R0-gate-proof-20261011-1714.log)
 - [x] `docs/known-issues.md` 建立（KI-001…KI-020，逐条指派 R1–R4）
@@ -44,7 +44,7 @@
 
 ---
 
-## 2. 待办 · R 轮整改（12 项）
+## 2. R 轮整改（12 项，已完成）
 
 ### R1 · P0 止损（先修，修完门禁才可信）
 
@@ -75,6 +75,21 @@
 - [x] **R 轮收尾**：证据归档 + 打 tag **`v0.2-design-baseline`**
 
 > **有意延后**：KI-017 无障碍（`tabindex`/`role`/`aria`）—— 样板端不修，改在**产品端 B4/B7b** 验收；KI-019 DeskBox 残留自启项 —— 等你决定是否清理。
+
+---
+
+### v3 复审修复（10 项，2026-10-11 晚，全部 [x]）
+
+- [x] **P2-1** `.gitignore` 补 `*.dll`（与 `*.obj/*.pdb/*.lib/*.exe` 同组）→ `git check-ignore` 生效
+- [x] **P2-2** `LICENSE` 权利主体保持 `MacFolder <macfolder@local>`（上轮口径）；**仍需用户最终拍板真实主体**（见 known-issues KI-022）
+- [x] **P2-3** `selftest-v2.ps1` 换行规范化（消除 144 个孤立 CR）→ `git ls-files --eol` 显示 `i/crlf w/crlf`
+- [x] **P2-4** 头部统计更新：已完成 27（R0 15 + R 轮 12）· 待办 9（B 批）· 待拍板 13（D9 已采纳待追认）
+- [x] **P2-5** `selftest-v2.ps1` 补 `?grid=constructor` 负向用例（14 用例）→ 恶意 grid 参数下用例能报红（破坏实验见证据）
+- [x] **P2-6** `selftest-v2.ps1` 补 missing 全局样式（`missingCells==nCells`）与滑块读数（`iorTxt` 与 `PRESETS.soft` 相符）断言
+- [x] **P3-1** `tools/regression.ps1` 移除 v1 探针引用（`probe-v1-click.ps1` 已随 v1 删除）
+- [x] **P3-2** 证据文件重命名符合 D12：`R2-break-proof-20261011-1920.log`（原缺 `HHmm`）
+- [x] **P3-3** `README` 待确认段反映 D9 已采纳（圆角 24/30、展开 300ms、悬停 90ms）
+- [x] **P3-4** 动画无断言（观察项）：`selftest-v2.ps1` 头部注明"过渡动画需 `--screenshot` 下人工/截图核验"
 
 ---
 

@@ -1,0 +1,8 @@
+@ 证据: P2-3 eol-check
+命令: git ls-files --eol design/selftest-v2.ps1 + 字节统计
+时间: 2026-10-11 21:15
+--- 输出开始 ---
+
+i/lf    w/crlf  attr/text eol=crlf    	design/selftest-v2.ps1
+CRLF=343 CR=343 LF=343 孤立CR=0 BOM=True
+结论: i/lf w/crlf 符合 *.ps1 text eol=crlf 声明，孤立 CR=0

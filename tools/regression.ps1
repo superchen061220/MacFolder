@@ -19,8 +19,7 @@ New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 
 $checks = @(
   @{ name = 'env-check';       script = (Join-Path $PSScriptRoot 'env-check.ps1');            optional = $false },
-  @{ name = 'selftest-v2-门禁'; script = (Join-Path $root 'design\selftest-v2.ps1');           optional = $false },
-  @{ name = 'v1-点击探针';      script = (Join-Path $PSScriptRoot 'probe-v1-click.ps1');       optional = $true  }
+  @{ name = 'selftest-v2-门禁'; script = (Join-Path $root 'design\selftest-v2.ps1');           optional = $false }
 )
 
 $lines = [System.Collections.Generic.List[string]]::new()
