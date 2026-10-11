@@ -6,7 +6,7 @@
 | 日期 | 2026-10-11 |
 | 状态 | **设计待确认**；样板已产出（HTML + **11 张 PNG**），**尚未编写产品代码** |
 | 样板文件 | [../design/MacFolder-UI样板-v2.html](../design/MacFolder-UI样板-v2.html)（可交互）· [../design/render-v2.ps1](../design/render-v2.ps1)（渲染脚本） |
-| 关联 | [MacFolder-UI样式与交互-v1.md](MacFolder-UI样式与交互-v1.md)（被本版取代，**保留不动**）· [Windows桌面程序文件夹-设计-v1.md](Windows桌面程序文件夹-设计-v1.md) · [MacFolder-工作流程与批次计划-v1.md](MacFolder-工作流程与批次计划-v1.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [../third_party/liquid-glass/PROVENANCE.md](../third_party/liquid-glass/PROVENANCE.md) |
+| 关联 | [Windows桌面程序文件夹-设计-v2.md](Windows桌面程序文件夹-设计-v2.md) · [MacFolder-工作流程与批次计划-v2.md](MacFolder-工作流程与批次计划-v2.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [decisions.md](decisions.md) · [../third_party/liquid-glass/PROVENANCE.md](../third_party/liquid-glass/PROVENANCE.md) |
 
 > **一句话**：v2 只换「视觉材质语言」——**毛玻璃 → 液态玻璃（折射位移 + 镜面边缘光）**；
 > **尺寸公式、布局、状态机、交互语义与 v1 完全一致**；宽度可逐像素对照，
@@ -63,7 +63,8 @@
 > 这条**不是浏览器的问题，也不是 MacFolder 的设计缺陷** —— 是样板事件处理的实现缺陷，属于"设计稿演示代码"层面的问题，产品端设计（点击展开/点击外部收起）本身无需改动。
 > 但它暴露出的实现约束对产品端**同样致命**，见 §1.3。
 
-> **v1 已同步修补（2026-10-11，用户要求）**：同一处缺陷在 [../design/MacFolder-UI样板-v1.html](../design/MacFolder-UI样板-v1.html) 里一并修掉（**仅事件处理，视觉与尺寸零改动**），并在文件头部注明这是缺陷修补。
+> **v1 曾同步修补（2026-10-11）**：同一处缺陷当时也在 `design/MacFolder-UI样板-v1.html` 里一并修掉（**仅事件处理，视觉与尺寸零改动**）。
+> 该样板已于同日按用户指示删除；如需回溯：`git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html`。
 > 视觉中性已用像素比对证明：修补后重渲染 vs 交付的 `…-v1-01-收起态.png`，**图标区域与整页（不含任务栏）平均 |Δ| = 0.000/765、max = 0/765**；仅任务栏时钟区有差异（时间变化，7.49/765）—— 该差异同时反证比对器有效。
 > 因此 **v1 的 8 张 PNG 无需重出**，仍与修补后的 v1 逐像素一致。
 

@@ -1,15 +1,25 @@
-# Windows 桌面「程序文件夹」（macOS 风格）设计 · v1
+# Windows 桌面「程序文件夹」（macOS 风格）设计 · v2
 
 | 项 | 值 |
 |---|---|
-| 版本 | v1（初版设计） |
+| 版本 | **v2**（＝ v1 全文 + 全部已知更正；**取代 v1**） |
 | 日期 | 2026-10-11 |
-| 状态 | **设计待确认 —— 尚未编写任何代码** |
+| 状态 | **设计待确认（D1–D13 见 [decisions.md](decisions.md)）—— 尚未编写任何代码** |
+| 取代 | `Windows桌面程序文件夹-设计-v1.md`（2026-10-11 删除；本版逐条吸收其更正） |
+| 关联 | [MacFolder-UI样式与交互-v2.md](MacFolder-UI样式与交互-v2.md) · [MacFolder-工作流程与批次计划-v2.md](MacFolder-工作流程与批次计划-v2.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [decisions.md](decisions.md) · [known-issues.md](known-issues.md) |
 | 目标平台 | Windows 10 22H2 / Windows 11 x64（本机实测 Windows 11 Pro for Workstations 25H2, build 26220.9606） |
 | 选定路线 | **全新自研**（不使用 GPL / 无许可证项目的代码） |
 | 选定技术栈 | **C++ / Win32 + Direct2D + DirectWrite + WIC** |
 | 交付形态 | 免安装单文件 `MacFolder.exe`（可选安装器） |
 | 许可证建议 | MIT（自研，可自证清白） |
+
+> **本版相对 v1 的更正（只改事实与契约，不删设计内容）**
+> ① §2 标题去掉"可机器验证"；**A1** 验证方式改为程序内 API（不注入输入）；**A3** 口径统一为 ≥95% 帧 ≤16.7ms 且 P99 ≤20ms；新增 **A11（拖出/内部排序）** 与 **A12（每显示器独立位置）**；
+> ② §3/§4 圆角 22/28 → **24/30**、展开 260ms → **300ms**、悬停 80ms → **90ms**，并改指 **UI-v2 §1/§3.1/§3.2** 为唯一有效口径（v1 的取代标注曾指错章节，且把 v1 旧值写成 v2 新值）；
+> ③ §4 **删除"可选系统亚克力 / DWM backdrop"**（[备忘 §4](液态玻璃原生落地路径备忘-v1.md) 已否定），材质口径改为"**保底自绘必做 + 真折射为目标**"；
+> ④ §6.2/§9 证据命名统一为 `B1-*`，并把**四支探针**（desktop-layer / duplication / dwm-backdrop / glass-chain）写进 M1/B1 范围；
+> ⑤ §8 删除与"零第三方依赖"自相矛盾的 vendored 条目；`tools/` 改为已落地的三支脚本（`env-check` / `regression` / `prove-gate-can-fail`）+ B4 产出的 `bench.ps1`；
+> ⑥ §11 的 8 项开放问题并入 [decisions.md](decisions.md)（D1–D8），并新增 D9–D13。
 
 ---
 
@@ -38,20 +48,22 @@
 
 ---
 
-## 2. 需求 → 验收标准（逐条可机器验证）
+## 2. 需求 → 验收标准（逐条可验证；标注【人工】的项需人眼/手感确认）
 
 | # | 验收标准 | 验证方式 |
 |---|---|---|
-| A1 | 单击启动成功率 100%，启动后无残留子进程 | 自动脚本连点 100 次，统计成功数 + 进程快照对比 |
+| A1 | 单击启动成功率 100%，启动后无残留子进程 | `--test-launch` **程序内 API** 连续调用 100 次 + 进程快照对比（**不注入真实输入**，见附录 C） |
 | A2 | 拖入 `.lnk` 后 ≤300ms 出现在面板并已落盘 | 拖放脚本 + 计时日志 |
-| A3 | 展开/收起全程 60fps 无可感卡顿 | 帧时日志（P99 ≤ 20ms） |
+| A3 | 展开/收起动画 ≥95% 帧 ≤16.7ms 且 P99 ≤20ms（无可感卡顿） | 帧时日志（`tools/bench.ps1`，B4 产出） |
 | A4 | 空闲 CPU < 0.5%、工作集 < 40MB（3 个文件夹、共 30 项） | 任务管理器 / `Get-Process` 采样 5 分钟 |
 | A5 | 强杀进程后重启，位置与内容零丢失 | `taskkill /F` 后重启，配置比对 |
-| A6 | 125% / 150% / 200% 缩放 + 双屏 + 主副屏切换不错位、不模糊 | 手动 + 截图比对 |
+| A6 | 125% / 150% / 200% 缩放 + 双屏 + 主副屏切换不错位、不模糊 | **【人工】** 手动 + 截图比对 |
 | A7 | 目标被删除的条目灰显、可提示、不崩溃 | 删除被引用文件后观察 |
-| A8 | 中文、emoji、45 字超长名显示正常（中间截断 + tooltip） | 构造用例文件夹 |
-| A9 | Win+D（显示桌面）、全屏独占游戏、UAC 弹窗后能正确隐藏与恢复 | 逐项手动验证 + 日志 |
-| A10 | 卸载/退出后无残留：HKCU Run、`%APPDATA%`、托盘项全部干净 | 卸载脚本 + 注册表/文件系统检查 |
+| A8 | 中文、emoji、45 字超长名显示正常（截断 + tooltip；截断策略见 [decisions.md](decisions.md) D5） | 构造用例文件夹 |
+| A9 | Win+D（显示桌面）、全屏独占游戏、UAC 弹窗后能正确隐藏与恢复 | **【人工】** 逐项手动验证 + 日志 |
+| A10 | 卸载/退出后无残留：HKCU Run、`%APPDATA%`、托盘项全部干净 | 卸载脚本 + 注册表/文件系统检查（**首次通过批次 = B8**；自启项由 B6 建立） |
+| **A11** | **拖出到资源管理器 + 面板内拖动排序 50 次零丢失，顺序落盘正确** | 程序化 OLE 拖放 + 顺序校验（批次 B5） |
+| **A12** | **每个显示器独立记忆位置；拔插 / 换主屏后窗口回收到可见区域** | 拔插 / 换主屏后位置校验（批次 B4） |
 
 ---
 
@@ -59,11 +71,11 @@
 
 | 场景 | 规格 |
 |---|---|
-| 常态外观 | 96×96 DIP 圆角方形（圆角半径 22 DIP），内部 3×3 **内容微预览**（各 24 DIP） |
+| 常态外观 | 96×96 DIP 圆角方形（**圆角半径 24 DIP**，v2 值），内部 3×3 **内容微预览**（各 24 DIP） |
 | Z 序 | 普通窗口之下、壁纸之上；不占 Alt+Tab；不出现在任务栏 |
-| 展开 | 单击图标 → 260ms 弹性动画展开网格；图标锚点保持不动，网格**向下**（可配向右）生长 |
+| 展开 | 单击图标 → **300ms** 弹性动画展开网格；图标锚点保持不动，网格**向下**（可配向右，见 [decisions.md](decisions.md) D1）生长 |
 | 收起 | 单击图标 / 单击面板外 / 按 `Esc` / 启动成功后（可配） |
-| 网格 | 默认 3×3，可配 3×3 / 4×4 / 5×4；格子 92×92 DIP（图标 48 + 名称一行/两行） |
+| 网格 | 默认 3×3，可配 3×3 / 4×4 / 5×4（默认值见 [decisions.md](decisions.md) D2）；格子 92×92 DIP（图标 48 + 名称一行/两行） |
 | 启动 | **单击**即启动；按住 `Ctrl` 单击 = 打开所在文件夹；`Shift` 单击 = 以管理员身份运行（弹 UAC） |
 | 满员 | 超过容量 → 分页（底部小圆点，Mac 风格）；可选滚动模式 |
 | 拖入 | 资源管理器拖文件到图标或面板 → 加入（拖到已有条目上 = 插入到该位置） |
@@ -82,20 +94,22 @@
 
 | 元素 | 规格 |
 |---|---|
-| 图标底 | 圆角 22%、填充 `#FFFFFF` 12% 或深色 `#1C1C1E` 82%（跟随主题）、1px 内描边 8% 白 |
+| 图标底 | ~~圆角 22%、填充 `#FFFFFF` 12% 或深色 `#1C1C1E` 82%、1px 内描边 8% 白~~ → **已作废，见下方取代说明** |
 | 阴影 | 双层：0/2/6 blur 20% + 0/8/24 blur 25% |
-| 面板底 | 圆角 28 DIP，半透明（α 0.72）+ 背景模糊；无边框 |
+| 面板底 | **圆角 30 DIP** + **1px `rgba(255,255,255,.34)` 亮边** + 顶缘高光 inset + 底缘暗边；材质见 [UI 规格 v2 §2/§4](MacFolder-UI样式与交互-v2.md)（液态玻璃） |
 
-> **⚠ 本节已被取代（P1-2 修复）**：以下三处口径与后续细化文档冲突，以 `MacFolder-UI样式与交互-v2.md` §2.2 为唯一有效口径：
-> - **图标底**：v2 §2.2 改为灰色渐变 `rgba(88,88,92,.86) → rgba(44,44,48,.86)`（深色）/ 对应浅色值，不再是纯色填充。
-> - **面板描边**：v2 §2.2 给定 `1px rgba(255,255,255,.10)` 描边，此处"无边框"作废。
-> - **DWM backdrop**：`液态玻璃原生落地路径备忘-v1.md` §4 结论——在桌面层挂件上**不成立**（DWM 模糊的是窗口身后合成内容，挂件背后只有壁纸，无"窗口背景"可模糊）。该选项应从 B7 范围删除。
+> **⚠ 本节的 v1 旧值已被取代（本条为 v2 修正版；v1 的旧标注曾指错章节、且把 v1 旧值写成 v2 新值）**
+> 唯一有效口径 = [MacFolder-UI样式与交互-v2.md](MacFolder-UI样式与交互-v2.md) 的 **§1 变更对照表 / §3.1 玻璃材质 tokens / §3.2 v1 颜色项的去向 / §2 物理参数表**：
+> - **图标底**：v2 §3.2 的结论是"**条目图标用条目自带色，图标本体不上玻璃**"；此处的灰渐变 `rgba(88,88,92,.86) → rgba(44,44,48,.86)` 是 **v1 的值**，不是 v2 的值。
+> - **面板描边**：v1 的 `1px rgba(255,255,255,.10)` 在 v2 提亮为 **`--glass-line = rgba(255,255,255,.34)`**；"无边框"作废。
+> - **圆角 / 动效**：`tile-radius` 22 → **24**、`panel-radius` 28 → **30**；展开 **260ms → 300ms**；悬停 **80ms → 90ms**。
+> - **DWM backdrop / 系统亚克力**：在桌面层挂件上**不成立**（挂件背后只有壁纸，没有"窗口背景"可供 DWM 模糊）——见 [备忘 §4](液态玻璃原生落地路径备忘-v1.md)。**该选项已从 B7/B7a 范围删除。**
 
-| 毛玻璃 | 优先**自绘**（D2D 位图 + α 混合，跨版本稳定）；可选系统亚克力（`DwmSetWindowAttribute` 的 backdrop，需非分层窗口） |
+| 材质 | **保底（必做）**：自绘 α 混合 + 亮边 + 镜面高光（不依赖抓帧）；**目标**：DXGI 桌面复制抓帧 + D2D 效果链（`GaussianBlur` / `DisplacementMap` / `Saturation` / `Blend`），是否进 B7a 由 B1 探针结论决定（见 [decisions.md](decisions.md) D13） |
 | 图标 | 256px 提取后缩放到 48 DIP 显示，Lanczos/高质量缩放 |
 | 名称 | DirectWrite，Segoe UI Variable / 微软雅黑 UI，11 DIP，白色或深色 + 1px 描边保证可读 |
-| 展开动画 | 260ms，`cubic-bezier(0.16, 1, 0.3, 1)`（近似弹簧），透明度 0→1、缩放 0.92→1 |
-| 悬停 | 格子背景 α 0→0.12，80ms |
+| 展开动画 | **300ms**，`cubic-bezier(0.16, 1, 0.3, 1)`（近似弹簧），透明度 0→1、缩放 0.92→1 |
+| 悬停 | 玻璃高光：内高光 `inset 0 1px 0 rgba(255,255,255,.16)` + 7% 描边，**90ms**（v2 起不叠半透明底，避免"玻璃叠玻璃"） |
 | 主题 | 深色/浅色/跟随系统（`AppsUseLightTheme` 注册表读取） |
 | 语言 | 简体中文 + 英文（字符串表，`assets/strings.zh-CN.json`） |
 
@@ -147,9 +161,11 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
 | **L2（回退）** | 不改变父子关系，用 `WM_WINDOWPOSCHANGING` 拦截把自己压到 `HWND_BOTTOM`，并在 shell 事件后重新压底 | 稳定但"显示桌面"时表现需单独处理 |
 | **L3（兜底）** | 窗口始终置底 + 全屏检测（`SHQueryUserNotificationState`）时隐藏 | 最简单，观感略逊 |
 
-### 6.2 M1 决定性实验（必须先做，产出证据）
+### 6.2 B1 决定性实验（必须先做，产出证据）
 
-`MacFolder.exe --probe-desktop-layer` 需要输出并落盘：
+`MacFolder.exe` 需输出并落盘**四支探针**：`--probe-desktop-layer`（本节 1–6 项）、`--probe-duplication`（抓帧成功率 / 目标格式 / 每帧 `AcquireNextFrame` 延迟 / 多屏与 HDR 返回值 / `WDA_EXCLUDEFROMCAPTURE` 自反馈）、`--probe-dwm-backdrop`（把"桌面层挂件上 DWM backdrop 不生效"从【推断】升为实测）、`--probe-glass-chain`（96×96 与 524×436 两极值下跑一次完整 D2D 效果链并计时）。
+
+`--probe-desktop-layer` 的输出项：
 
 1. 枚举 `Progman` / `WorkerW` / `SHELLDLL_DefView` 的句柄、类名、父子关系、`WS_EX_*` 样式；
 2. 尝试 L1 `SetParent`，记录返回值与 `GetLastError()`；
@@ -158,7 +174,7 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
 5. 打开全屏独占应用（可选），检查是否被遮挡或闪烁；
 6. 多显示器 + 150% 缩放下重复 1–3。
 
-产物：`docs/evidence/M1-desktop-layer-<时间戳>.log` + 截图。**只有 L1 通过才继续；否则按 L2 设计。**
+产物：`docs/evidence/B1-desktop-layer-<yyyyMMdd-HHmm>.log`（其余三支同理：`B1-duplication-*` / `B1-dwm-backdrop-*` / `B1-glass-chain-*`）+ 截图。**只有 L1 通过才继续；否则按 L2 设计。**
 
 ---
 
@@ -225,7 +241,7 @@ SHCreateItemFromParsingName(path) → IShellItemImageFactory::GetImage(
 - 样式：`WS_POPUP`，扩展样式 `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`（展开时按需去掉 `NOACTIVATE` 以接收键盘）；**不用** `WS_EX_TRANSPARENT`。
 - 透明与合成（两条路线，M1 用路线 1）：
   - **路线 1**：`WS_EX_LAYERED` + `UpdateLayeredWindow`（简单、全窗 α、CPU 合成，适合小面积）；
-  - **路线 2（M4 评估）**：**DirectComposition** + D2D swapchain（GPU 合成、更顺滑；工作量更大）。
+  - **路线 2（B7a 评估）**：**DirectComposition** + D2D swapchain（GPU 合成、更顺滑；工作量更大）。
 - 命中测试：自绘命中表（每条目矩形 + 圆角图标区），不用子窗口（避免闪烁与 Z 序问题）。
 - 面板外点击收起：展开时 `SetCapture` 或临时注册 `WM_ACTIVATE`/`WM_KILLFOCUS`，**不使用全局钩子**。
 
@@ -280,11 +296,11 @@ macfolder/
 │  ├─ config/     ConfigStore, AtomicFile
 │  ├─ shell/      IconService, ShortcutService, LaunchService, ShellObserver
 │  ├─ ui/         FolderWindow, Renderer, LayoutEngine, Animator, InputRouter, DropTarget, Theme
-│  └─ common/     Dpi, Log, Strings, Json(自研最小实现或 vendored nlohmann)
-├─ third_party/nlohmann_json/     # 单头文件（MIT），可选
+│  └─ common/     Dpi, Log, Strings, Json（自研最小读写器）
 ├─ assets/        icon.ico, strings.zh-CN.json, strings.en.json
-├─ tools/         probe/（M1 桌面层探针）、icons-dump/（M2 图标导出）
-└─ docs/          本设计文档副本 + evidence/
+├─ tools/         env-check.ps1 · regression.ps1 · prove-gate-can-fail.ps1（已落地）；
+│                 bench.ps1 由 B4 产出；探针以 `--probe-*` 开关内置在 exe 内，不单独建目录
+└─ docs/          设计 · UI 规格 · 批次计划 · decisions · known-issues · evidence/
 ```
 
 **构建命令（示例）**
@@ -295,19 +311,19 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
-依赖策略：**v1 零第三方依赖**（JSON 用自研最小读写器），避免引入包管理器与网络依赖；若后续需要，再 vendored 单头文件库。
+依赖策略：**零第三方依赖**（JSON 用自研最小读写器），避免引入包管理器与网络依赖。样板用的 `third_party/liquid-glass/` 只服务 `design/`，**产品端不引用**。
 
 ---
 
 ## 9. 里程碑（每步含产物与验证）
 
-| 里程碑 | 内容 | 产物 | 验证 |
-|---|---|---|---|
-| **M1** | 桌面层骨架：探针 + 钉底窗口 + 托盘 + 单实例 | `--probe-desktop-layer` 报告、`evidence/M1-*.log` | §6.2 的 6 项实验全过 |
-| **M2** | 图标与启动：IconService / ShortcutService / LaunchService | `--probe-icons` 导出 20 个 PNG；单击启动 | A1、A7、A8 |
-| **M3** | 展开与拖放：LayoutEngine、展开动画、IDropTarget、排序、持久化 | 面板可用，配置落盘 | A2、A5 |
-| **M4** | Mac 观感：毛玻璃、阴影、弹簧动画、分页圆点、浅/深色 | 视觉对照截图 | A3、A4、A6 |
-| **M5** | 收尾：多文件夹管理、自启开关、崩溃恢复、打包 | 单文件 exe（可选安装器） | A9、A10 与全部验收 |
+| 里程碑 | 对应批次 | 内容 | 产物 | 验证 |
+|---|---|---|---|---|
+| **M1** | B1 | 桌面层骨架：**四支探针** + 钉底窗口 + 托盘 + 单实例 | `B1-*.log`（四份）+ 截图 | §6.2 的 6 项实验全过 + 抓帧 / 效果链可行性结论 |
+| **M2** | B2′ | 图标与启动：IconService / ShortcutService / LaunchService | `--probe-icons` 导出 20 个 PNG；`--test-launch` 100 次 | A1、A7、A8 |
+| **M3** | B4 / B5 / B6 | 展开、网格、拖放、排序、持久化 | 面板可用，配置落盘 | A2、A3、A5、A6、A11、A12 |
+| **M4** | B7a / B7b | Mac 观感：**材质链**（抓帧 + D2D 效果链；保底自绘必做）、阴影、弹簧动画、分页圆点、浅/深色 | 材质对照截图 + 截图矩阵 | A3、A4、A6、A8 |
+| **M5** | B8 | 收尾：多文件夹管理、自启开关、崩溃恢复、打包 | 单文件 exe（可选安装器） | A9、A10 与全部验收 |
 
 ---
 
@@ -326,6 +342,8 @@ cmake --build build
 ---
 
 ## 11. 待你确认的开放问题
+
+> **本节已并入 [decisions.md](decisions.md)**：以下 8 项对应 **D1–D8**（含推荐默认与备选代价），另新增 **D9–D13**（圆角/时长取代、B7 拆分、`--probe-duplication` 进 B1、证据命名、材质口径）。**不允许"待定"进入 B1。**
 
 1. 展开方向默认**向下**？（可选向右）
 2. 网格容量默认 **3×3** 还是 4×4？

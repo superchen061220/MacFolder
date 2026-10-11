@@ -1,0 +1,32 @@
+# 证据: R0-gate-proof
+命令: pwsh -NoProfile -File tools/prove-gate-can-fail.ps1 -Batch R0 -Break clicktest
+环境: PowerShell 7.6.6 / 夹具目录 C:\Users\19155\AppData\Local\Temp\mf-gate-proof-a014e9c6
+时间: 2026-10-11 17:14
+--- 原始输出开始 ---
+注入: -Break clicktest → 已把 [window.__MF.clickTest = runClickSelfTest();] 替换为 throw（命中 1 次）
+
+[控制组] exit=0
+    |      backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+    | 
+    | --- 点击回归（点图标是否真能展开）---
+    | OK   点 mini 图标 → 应展开            after=True  expect=True  被点节点仍在文档=True
+    | OK   点图标间隙(.tile) → 应展开         after=True  expect=True  被点节点仍在文档=True
+    | OK   已展开时点 mini 图标 → 应收起        after=False expect=False 被点节点仍在文档=True
+    | 
+    | 自检全部通过。
+
+[实验组] exit=0
+    | OK   5x4 网格           主题✓  玻璃✓  面板折射✓  格数✓(14)  无异常✓
+    |      尺寸: panel=524x436 inner=522x434 | cols=repeat(5, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+    |      backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+    | 
+    | --- 点击回归（点图标是否真能展开）---
+    | FAIL 点击回归整体未通过
+    | 
+    | 自检全部通过。
+
+控制组报绿（exit 0 且含 [自检全部通过]）: True
+实验组报红（exit ≠ 0）:                     False
+--- 原始输出结束 ---
+结论: fail（PROOF FAIL · 门禁不可信，登记 known-issues）
+  → 实验组未报红：对应已知问题 KI-002（门禁可打印 FAIL 却 exit 0）
