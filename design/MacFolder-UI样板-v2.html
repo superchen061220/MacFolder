@@ -773,36 +773,56 @@ function showDropLine(cell, before){
 function hideDropLine(){ const dr=$('#dropline'); if(dr) dr.classList.remove('show'); }
 
 function openItemMenu(ev,it,idx){
+  /* ⚠ 这 6 项 = decisions.md D16 冻结的范围（UI-v3 §11.1），**不增不减**：
+     打开所在目录 / 以管理员身份运行 / 复制路径 / 重命名 / 属性 / 移除引用。
+     此前样板含"更换图标 / 在面板内排序 / 从面板移除 / 删除快捷方式"：
+       · "删除快捷方式"（红色）与 D16"不含删除实体文件"直接冲突，必须去掉；
+       · "从面板移除"改名为 **"移除引用"**（它删的是程序自管的 owned 副本，不是用户的原件，文案必须让用户看出区别）；
+       · "更换图标 / 在面板内排序" 属 v2 旧口径，未进 D16 六项，样板不再展示。 */
   ctx.innerHTML = `
-    <div class="mi">打开「${esc(it.n)}」<span class="k">Enter</span></div>
-    <div class="mi">打开所在文件夹<span class="k">Ctrl+单击</span></div>
+    <div class="mi">打开所在目录<span class="k">Ctrl+单击</span></div>
     <div class="mi">以管理员身份运行<span class="k">Shift+单击</span></div>
+    <div class="mi">复制路径</div>
     <div class="sep"></div>
-    <div class="mi">重命名…</div>
-    <div class="mi">更换图标…</div>
-    <div class="mi">在面板内排序…</div>
+    <div class="mi">重命名…<span class="k">F2</span></div>
+    <div class="mi">属性</div>
     <div class="sep"></div>
-    <div class="mi">从面板移除</div>
-    <div class="mi" style="color:#ff8080">删除快捷方式</div>`;
+    <div class="mi" style="color:#ff8080">移除引用<span class="k">Delete</span></div>`;
   ctx.classList.add('show');
   ctx.style.left=Math.min(ev.clientX, innerWidth-224)+'px';
   ctx.style.top=Math.min(ev.clientY, innerHeight-320)+'px';
   applyGlass('ctx','#ctx');
-  [...ctx.children].forEach(c=>c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); });
+  /* 同 openPanelMenu：按 .mi 选择，不按下标 —— applyGlass() 会注入 .lg-clone / .lg-inner 装饰节点 */
+  [...ctx.querySelectorAll('.mi')].forEach(c=>c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); });
 }
-function openPanelMenu(ev){
-  ctx.innerHTML = `<div class="mi">展开 / 收起</div><div class="mi">新建程序文件夹…</div>
+/* openPanelMenu(ev, collapsed) —— 面板菜单；collapsed=true 时用于**收起态图标右键**（FD-17）。
+   收起态与展开态共用同一份菜单（同源），差别只有两处：
+     ① 首项文案："展开 / 收起" → "展开"（此刻只能展开，写成"收起"是错的）；
+     ② 保证"新建程序文件夹 / 设置 / 退出"三项在收起态同样可用 ——
+        否则新用户只剩"先左键展开、再右键"这一条路径（FD-17 的可发现性问题）。 */
+function openPanelMenu(ev, collapsed){
+  const firstItem = collapsed ? '展开' : '展开 / 收起';
+  ctx.innerHTML = `<div class="mi">${firstItem}</div><div class="mi">新建程序文件夹…</div>
     <div class="sep"></div><div class="mi">排序：自定义 / 名称 / 最近使用</div>
     <div class="mi">设置…</div><div class="sep"></div><div class="mi">退出</div>`;
   ctx.classList.add('show');
   ctx.style.left=Math.min(ev.clientX, innerWidth-240)+'px';
   ctx.style.top=Math.min(ev.clientY, innerHeight-300)+'px';
   applyGlass('ctx','#ctx');
-  [...ctx.children].forEach(c=>c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); });
+  /* ⚠ 必须按 .mi 选择，不能按 ctx.children 的下标 —— applyGlass() 会往 #ctx 头部注入
+     .lg-clone / .lg-inner 两个装饰节点，children[0] 是 .lg-clone 而非第一个菜单项。
+     （此处曾用 children[0] 判定"首项=展开"，被 selftest 的收起态右键用例抓出。） */
+  [...ctx.querySelectorAll('.mi')].forEach((c,i)=>{
+    /* 收起态点首项 = 展开（其余项仍是样板演示动作） */
+    if(collapsed && i===0) c.onclick=()=>{ ctx.classList.remove('show'); setExpanded(true); };
+    else c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); };
+  });
 }
 
 tile.onclick = ()=> setExpanded(!state.expanded);
-tile.oncontextmenu = ev=>{ ev.preventDefault(); if(state.expanded) openPanelMenu(ev); else toastMsg('右键菜单：展开 / 新建文件夹 / 设置（收起态在图标上右键）'); };
+/* 收起态图标右键 = 弹出同源菜单（FD-17）。此前这里只弹一句 toast，等于"右键菜单在收起态不存在"，
+   与设计-v3 §3「右键菜单（收起态图标）」不符，也与样板自身的提示文案自相矛盾。 */
+tile.oncontextmenu = ev=>{ ev.preventDefault(); openPanelMenu(ev, !state.expanded); };
 panel.oncontextmenu = ev=>{ if(ev.target===panel||ev.target===grid){ ev.preventDefault(); openPanelMenu(ev);} };
 /* ⚠ "点击是否落在挂件/菜单/设置面板内部"必须用**事件派发时快照**的 composedPath() 判定。
    原因：ev.target 可能在任何重渲染之后已经脱离文档，此时 node.contains(ev.target) 必然为 false，
@@ -1106,6 +1126,28 @@ function runClickSelfTest(){
   step('点 mini 图标 → 应展开',   () => tileEl.querySelector('.mini'), true);
   step('点图标间隙(.tile) → 应展开', () => tileEl, true);
   step('已展开时点 mini 图标 → 应收起', () => { setExpanded(true); return tileEl.querySelector('.mini'); }, false);
+
+  /* ---------- 收起态图标右键（FD-17）----------
+     断言两件事：① 收起态右键**能**弹出菜单（此前只弹 toast，等于没有菜单）；
+                 ② 首项文案是"展开"而不是"展开 / 收起"（此刻只能展开）。
+     用合成 contextmenu 事件驱动，与点击用例同法。 */
+  resetAll();
+  setExpanded(false);
+  const ctxEl = $('#ctx');
+  tileEl.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,view:window,clientX:120,clientY:430}));
+  const ctxShown = ctxEl.classList.contains('show');
+  /* ⚠ 按 .mi 取首项，不用 children[0] —— applyGlass() 注入的 .lg-clone / .lg-inner 在其之前 */
+  const firstMi = ctxEl.querySelector('.mi');
+  const firstText = (ctxShown && firstMi) ? (firstMi.textContent||'').trim() : '(菜单未弹出)';
+  out.steps.push({
+    name:'收起态图标右键 → 应弹出菜单且首项为"展开"',
+    after: firstText,
+    expect: '展开',
+    targetConnected: tileEl.isConnected,
+    pass: ctxShown && firstText === '展开'
+  });
+  ctxEl.classList.remove('show');
+
   resetAll();
   if(wasExpanded) setExpanded(true);
   out.pass = out.steps.every(s => s.pass);
