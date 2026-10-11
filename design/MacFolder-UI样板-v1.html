@@ -1,0 +1,571 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MacFolder UI 样板 v1</title>
+<style>
+/* ============================================================
+   MacFolder UI 样板 v1 —— 设计稿（非产品代码）
+   所有尺寸为 DIP（1 DIP = 1 CSS px @100%）
+   ------------------------------------------------------------
+   ⚠ 2026-10-11 缺陷修补（本文件唯一改动，**不涉及视觉与尺寸**）：
+   修掉"点图标展开失效、只有点图标间隙才灵"的交互缺陷。
+   成因：renderTile() 用 tile.innerHTML='' 重建图标，删掉了用户正点中的节点，
+   导致 document 上"点击外部收起"的判定 contains(ev.target) 误判为外部点击。
+   修法与本文件其余内容保持 2026-10-11 原样；
+   完整分析见 docs/MacFolder-UI样式与交互-v2.md §1.2 与 §1.3。
+   ============================================================ */
+:root{
+  /* 尺寸 tokens */
+  --tile:96px; --tile-radius:22px; --mini:24px; --mini-gap:4px; --mini-pad:8px;
+  --cell:92px; --gap:8px; --pad:16px; --panel-radius:28px; --icon:48px;
+  --panel-bottom:10px; --dots-area:18px;
+  /* 动效 tokens */
+  --t-expand:260ms; --t-collapse:200ms; --t-hover:80ms; --t-press:120ms; --t-page:220ms;
+  --e-spring:cubic-bezier(.16,1,.3,1); --e-out:cubic-bezier(.4,0,.6,1); --e-soft:ease-out;
+  /* 颜色 tokens —— 深色（默认） */
+  --tile-bg1:rgba(88,88,92,.86); --tile-bg2:rgba(44,44,48,.86);
+  --tile-stroke:rgba(255,255,255,.10);
+  --panel-bg:rgba(28,28,30,.72); --panel-stroke:rgba(255,255,255,.10);
+  --hover-bg:rgba(255,255,255,.10); --press-bg:rgba(255,255,255,.16);
+  --label:#fff; --label-shadow:0 1px 2px rgba(0,0,0,.65);
+  --dot-on:rgba(255,255,255,.90); --dot-off:rgba(255,255,255,.32);
+  --focus:rgba(10,132,255,.95);
+  --legend:#eaeaea;
+}
+.theme-light{
+  --tile-bg1:rgba(255,255,255,.92); --tile-bg2:rgba(232,232,236,.92);
+  --tile-stroke:rgba(0,0,0,.08);
+  --panel-bg:rgba(246,246,248,.78); --panel-stroke:rgba(0,0,0,.08);
+  --hover-bg:rgba(0,0,0,.08); --press-bg:rgba(0,0,0,.14);
+  --label:#1c1c1e; --label-shadow:0 1px 2px rgba(255,255,255,.75);
+  --dot-on:rgba(0,0,0,.72); --dot-off:rgba(0,0,0,.26);
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:"Microsoft YaHei UI","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+
+/* ---------- 舞台：模拟 Windows 11 桌面 ---------- */
+#stage{position:fixed;inset:0;overflow:hidden;background:#0a1020}
+.wallpaper{position:absolute;inset:0;
+  background:
+   radial-gradient(1100px 700px at 22% 18%, #2b5cff 0%, rgba(43,92,255,0) 62%),
+   radial-gradient(900px 620px at 78% 30%, #b14bff 0%, rgba(177,75,255,0) 60%),
+   radial-gradient(1000px 800px at 55% 105%, #00d1c2 0%, rgba(0,209,194,0) 58%),
+   linear-gradient(160deg,#0d1430 0%,#161a3c 48%,#0b1026 100%);}
+.wallpaper::after{content:"";position:absolute;inset:0;background:radial-gradient(1200px 900px at 50% 50%,rgba(255,255,255,.06),rgba(0,0,0,.42))}
+
+.desk-icons{position:absolute;left:22px;top:20px;display:flex;flex-direction:column;gap:14px}
+.desk-icon{width:84px;text-align:center;color:#fff;font-size:11.5px;text-shadow:0 1px 3px rgba(0,0,0,.8);opacity:.92}
+.desk-icon .glyph{width:44px;height:44px;margin:0 auto 5px;border-radius:8px;background:rgba(255,255,255,.14);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);display:grid;place-items:center;font-size:22px}
+
+.taskbar{position:absolute;left:0;right:0;bottom:0;height:48px;display:flex;align-items:center;justify-content:center;gap:10px;
+  background:rgba(20,22,30,.62);backdrop-filter:blur(28px) saturate(180%);border-top:1px solid rgba(255,255,255,.08)}
+.tb-btn{width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.10);display:grid;place-items:center;font-size:17px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.07)}
+.tray{position:absolute;right:14px;bottom:9px;color:#dfe3ee;font-size:11.5px;display:flex;gap:12px;align-items:center}
+
+/* 模拟"普通窗口"，用于演示 z 序（默认隐藏） */
+.fakewin{position:absolute;left:300px;top:250px;width:620px;height:340px;border-radius:10px;overflow:hidden;
+  background:#22242c;border:1px solid rgba(255,255,255,.12);box-shadow:0 30px 70px rgba(0,0,0,.55);
+  display:none;z-index:40}
+.fakewin.show{display:block}
+.fakewin .bar{height:34px;display:flex;align-items:center;gap:8px;padding:0 12px;color:#cfd4e4;font-size:12px;background:rgba(255,255,255,.05)}
+.fakewin .dot{width:11px;height:11px;border-radius:50%}
+.fakewin .body{padding:16px;color:#9aa3bd;font-size:12.5px;line-height:1.8}
+
+/* ---------- 核心：程序文件夹挂件 ---------- */
+/* 锚点：图标左上角固定；展开方向 down（默认）或 right */
+#widget{position:absolute;z-index:20;width:var(--tile);height:var(--tile);transition:none}
+#widget.behind{z-index:5}                      /* 被普通窗口覆盖时的层 */
+#widget.expanded{width:var(--panel-w);height:var(--panel-h)}
+
+.tile{position:absolute;left:0;top:0;width:var(--tile);height:var(--tile);border-radius:var(--tile-radius);
+  background:linear-gradient(160deg,var(--tile-bg1),var(--tile-bg2));
+  box-shadow:inset 0 0 0 1px var(--tile-stroke), 0 8px 24px rgba(0,0,0,.38), 0 2px 6px rgba(0,0,0,.24);
+  cursor:pointer;backdrop-filter:blur(14px);
+  transition:transform var(--t-hover) var(--e-soft), box-shadow var(--t-hover) var(--e-soft);
+  display:grid;grid-template-columns:repeat(3,var(--mini));grid-template-rows:repeat(3,var(--mini));
+  gap:var(--mini-gap);padding:var(--mini-pad);justify-content:center;align-content:center}
+.tile:hover{transform:translateY(-1px) scale(1.02);box-shadow:inset 0 0 0 1px var(--tile-stroke),0 12px 30px rgba(0,0,0,.44)}
+.tile:active{transform:scale(.96);transition-duration:var(--t-press)}
+.mini{width:var(--mini);height:var(--mini);border-radius:6px;display:grid;place-items:center;font-size:14px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.mini.empty{background:rgba(255,255,255,.05);box-shadow:none}
+
+/* 展开面板 */
+.panel{position:absolute;display:none;background:var(--panel-bg);border:1px solid var(--panel-stroke);
+  border-radius:var(--panel-radius);backdrop-filter:blur(30px) saturate(180%);
+  box-shadow:0 24px 64px rgba(0,0,0,.46), 0 2px 10px rgba(0,0,0,.28);
+  padding:var(--pad);padding-bottom:var(--panel-bottom);
+  transform-origin:0 0;opacity:0;transform:scale(.92);transition:opacity var(--t-collapse) var(--e-out), transform var(--t-collapse) var(--e-out)}
+/* down：图标在上，面板在图标正下方 */
+#widget[data-expand="down"] .panel{left:0;top:calc(var(--tile) + 8px)}
+/* right：图标在左，面板在图标右侧 */
+#widget[data-expand="right"] .panel{left:calc(var(--tile) + 8px);top:0}
+#widget.expanded .panel{display:block}
+#widget.expanded.animating .panel{transition:opacity var(--t-expand) var(--e-spring), transform var(--t-expand) var(--e-spring)}
+#widget.expanded.animating .panel{opacity:1;transform:scale(1)}
+#widget.expanded.settled .panel{opacity:1;transform:scale(1)}
+#widget.expanded .tile{box-shadow:inset 0 0 0 1px var(--tile-stroke),0 12px 30px rgba(0,0,0,.44)}
+/* 展开时图标保留 3×3 微预览（保持"文件夹"身份，不做空白化） */
+#widget.expanded .tile{box-shadow:inset 0 0 0 1px var(--tile-stroke),0 12px 30px rgba(0,0,0,.44),0 0 0 1px rgba(255,255,255,.04)}
+.mini{transition:opacity 140ms var(--e-soft), transform 140ms var(--e-soft)}
+
+.grid{display:grid;gap:var(--gap);position:relative}
+.cell{position:relative;width:var(--cell);height:var(--cell);border-radius:16px;display:flex;flex-direction:column;
+  align-items:center;justify-content:flex-start;padding-top:8px;cursor:pointer;
+  transition:background var(--t-hover) var(--e-soft), transform var(--t-press) var(--e-out);
+  opacity:0;transform:translateY(6px) scale(.98)}
+#widget.settled .cell{opacity:1;transform:none;transition:opacity 160ms var(--e-soft) var(--e-soft), transform 160ms var(--e-soft) var(--e-soft)}
+.cell:hover{background:var(--hover-bg)}
+.cell:active{background:var(--press-bg);transform:scale(.96)}
+.cell .ic{width:var(--icon);height:var(--icon);border-radius:12px;display:grid;place-items:center;font-size:26px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.16), 0 4px 10px rgba(0,0,0,.28)}
+.cell .nm{margin-top:6px;width:100%;text-align:center;font-size:11px;line-height:14px;color:var(--label);
+  text-shadow:var(--label-shadow);overflow:hidden;max-height:28px;padding:0 4px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
+.cell.missing .ic{opacity:.42;filter:grayscale(.7)}
+.cell.missing .nm{opacity:.6}
+.cell.missing::after{content:"!";position:absolute;right:14px;top:6px;width:15px;height:15px;border-radius:50%;
+  background:#ffb020;color:#241a00;font-size:11px;font-weight:700;display:grid;place-items:center;
+  box-shadow:0 1px 3px rgba(0,0,0,.5)}
+.cell.focused{box-shadow:0 0 0 2px var(--focus), 0 0 0 4px rgba(10,132,255,.28)}
+.cell.dragging{opacity:.45}
+.drop-line{position:absolute;width:3px;border-radius:3px;background:var(--focus);box-shadow:0 0 10px rgba(10,132,255,.8);
+  top:6px;bottom:6px;display:none}
+.drop-line.show{display:block}
+
+/* 空态 */
+.emptystate{width:calc(var(--cell)*2 + var(--gap));height:var(--cell);border-radius:18px;border:1px dashed rgba(255,255,255,.28);
+  display:grid;place-items:center;color:var(--label);opacity:.85;font-size:12px;text-align:center;line-height:1.7}
+
+/* 分页圆点 */
+.dots{position:absolute;left:0;right:0;bottom:2px;height:var(--dots-area);display:flex;gap:8px;align-items:center;justify-content:center}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--dot-off);transition:background 140ms var(--e-soft),transform 140ms var(--e-soft)}
+.dot.on{background:var(--dot-on);transform:scale(1.15)}
+
+/* 右键菜单 */
+#ctx{position:absolute;z-index:60;min-width:196px;padding:6px;border-radius:12px;display:none;
+  background:rgba(38,38,42,.92);backdrop-filter:blur(24px) saturate(180%);border:1px solid rgba(255,255,255,.12);
+  box-shadow:0 18px 44px rgba(0,0,0,.5)}
+#ctx.show{display:block}
+#ctx .mi{padding:7px 10px;border-radius:8px;color:#f2f3f7;font-size:12.5px;display:flex;justify-content:space-between;gap:18px;cursor:default}
+#ctx .mi:hover{background:rgba(255,255,255,.12)}
+#ctx .mi .k{color:#9aa1b5}
+#ctx .sep{height:1px;margin:5px 8px;background:rgba(255,255,255,.12)}
+
+/* 提示气泡 / 状态标签 */
+#toast{position:absolute;left:50%;bottom:78px;transform:translate(-50%,12px);opacity:0;pointer-events:none;
+  background:rgba(24,24,28,.9);color:#fff;font-size:12.5px;padding:9px 14px;border-radius:11px;
+  border:1px solid rgba(255,255,255,.12);box-shadow:0 14px 34px rgba(0,0,0,.45);transition:opacity 160ms,transform 160ms;z-index:70}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+
+/* 规格标注层 */
+#spec{position:absolute;inset:0;z-index:30;pointer-events:none;display:none}
+#spec.show{display:block}
+.guide{position:absolute;border:1px dashed rgba(0,229,255,.9);border-radius:4px}
+.guide.round{border-radius:50%}
+.glabel{position:absolute;background:rgba(0,229,255,.14);border:1px solid rgba(0,229,255,.55);color:#bff6ff;
+  font-size:10.5px;padding:1px 5px;border-radius:5px;white-space:nowrap}
+.gline{position:absolute;background:rgba(0,229,255,.55)}
+
+/* HUD 控制条（设计稿用，不属于产品 UI） */
+#hud{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:90;display:flex;gap:8px;flex-wrap:wrap;
+  align-items:center;justify-content:center;max-width:96vw;padding:8px 12px;border-radius:14px;
+  background:rgba(16,18,26,.78);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.12);color:#e8ebf5;font-size:12px}
+#hud b{font-weight:600;color:#fff;margin-right:2px}
+#hud button{background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.14);color:#e8ebf5;border-radius:9px;
+  padding:5px 9px;font-size:12px;cursor:pointer;font-family:inherit}
+#hud button:hover{background:rgba(255,255,255,.18)}
+#hud button.on{background:#2b6bff;border-color:#5b8dff;color:#fff}
+#hud .sep{width:1px;height:18px;background:rgba(255,255,255,.18);margin:0 2px}
+
+/* 说明标签（截图用，让 PNG 自解释） */
+/* 说明标签：放右下角，永不与左侧挂件/面板重叠 */
+#legend{position:absolute;right:20px;bottom:64px;z-index:80;color:var(--legend);font-size:12.5px;line-height:1.7;
+  background:rgba(12,14,22,.62);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:10px 13px;backdrop-filter:blur(16px)}
+#legend b{color:#fff}
+#legend .k{display:inline-block;min-width:74px;color:#9fb4ff}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="wallpaper"></div>
+
+  <!-- 桌面原生图标（用于对照：本挂件与它们同级、位于窗口之下） -->
+  <div class="desk-icons">
+    <div class="desk-icon"><div class="glyph">🖥️</div>此电脑</div>
+    <div class="desk-icon"><div class="glyph">🗑️</div>回收站</div>
+    <div class="desk-icon"><div class="glyph">💬</div>微信</div>
+  </div>
+
+  <!-- 模拟普通窗口：演示"挂件沉在窗口之下" -->
+  <div class="fakewin" id="fakewin">
+    <div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+      <span style="margin-left:8px">记事本 —— 普通窗口</span></div>
+    <div class="body">这是普通窗口，用于演示 z 序：<br>挂件应当被它<b style="color:#dfe6ff">完整遮住</b>，而不是浮在窗口之上。<br>点开"演示窗口覆盖"开关即可看到效果。</div>
+  </div>
+
+  <!-- ================= 程序文件夹挂件 ================= -->
+  <div id="widget" data-expand="down" data-grid="3x3">
+    <div class="tile" id="tile" title="单击展开 / 收起"></div>
+    <div class="panel" id="panel">
+      <div class="grid" id="grid"><div class="drop-line" id="dropline"></div></div>
+      <div class="dots" id="dots"></div>
+    </div>
+  </div>
+
+  <div id="ctx"></div>
+  <div id="toast"></div>
+  <div id="spec"></div>
+  <div id="legend"></div>
+
+  <div class="taskbar">
+    <div class="tb-btn">⊞</div><div class="tb-btn">🔍</div><div class="tb-btn">📁</div>
+    <div class="tb-btn">🌐</div><div class="tb-btn">💬</div><div class="tb-btn">🎮</div>
+  </div>
+  <div class="tray"><span>🔊</span><span>📶</span><span>🔋</span><span id="clock">12:26</span></div>
+
+  <div id="hud">
+    <b>MacFolder UI 样板 v1</b>
+    <button id="btnToggle">展开 / 收起</button>
+    <span class="sep"></span>
+    <span>网格</span>
+    <button data-grid="3x3" class="on">3×3</button>
+    <button data-grid="4x4">4×4</button>
+    <button data-grid="5x4">5×4</button>
+    <span class="sep"></span>
+    <button id="btnTheme">深色</button>
+    <button id="btnExpandDir">向下展开</button>
+    <span class="sep"></span>
+    <button id="btnHover">悬停展开：关</button>
+    <button id="btnWin">演示窗口覆盖</button>
+    <button id="btnSpec">规格标注</button>
+    <button id="btnAdd">模拟拖入</button>
+    <button id="btnMissing">模拟目标丢失</button>
+    <button id="btnEmpty">演示空态</button>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   状态机（与设计文档 §交互逻辑 一致）
+   Collapsed ⇄ Expanding ⇄ Expanded ⇄ Collapsing
+   Expanded → Paging / ContextMenu / Dragging / Launching
+   ============================================================ */
+const ITEMS = [
+  {n:'Steam',       e:'🎮', c:'linear-gradient(160deg,#2f6df6,#1b3fa8)'},
+  {n:'Epic Games',  e:'🕹️', c:'linear-gradient(160deg,#5a5f6b,#2c2f36)'},
+  {n:'网易云音乐',   e:'🎵', c:'linear-gradient(160deg,#ff4d4d,#a81616)'},
+  {n:'Microsoft Edge', e:'🌐', c:'linear-gradient(160deg,#2ad1c9,#0a7ea4)'},
+  {n:'微信',        e:'💬', c:'linear-gradient(160deg,#37d05f,#128c3a)'},
+  {n:'Excel',       e:'📊', c:'linear-gradient(160deg,#25a55f,#0f6b3a)'},
+  {n:'PowerPoint',  e:'📽️', c:'linear-gradient(160deg,#e2643a,#a63c17)'},
+  {n:'OneNote',     e:'📝', c:'linear-gradient(160deg,#8a5cf6,#4b2a9c)'},
+  {n:'Outlook',     e:'📧', c:'linear-gradient(160deg,#2b8cf0,#12539c)'},
+  {n:'Clash Verge', e:'🧩', c:'linear-gradient(160deg,#3b4a63,#1d2533)'},
+  {n:'图吧工具箱',   e:'🧰', c:'linear-gradient(160deg,#6a7a8c,#39434f)'},
+  {n:'必剪',        e:'🎬', c:'linear-gradient(160deg,#ff7a3d,#b23a12)'},
+  {n:'DeskBox',     e:'🗂️', c:'linear-gradient(160deg,#4aa8ff,#12518f)'},
+  {n:'这是一个名字特别长的快捷方式示例', e:'🔧', c:'linear-gradient(160deg,#8d99ae,#4b5563)'}
+];
+const CAP = {'3x3':9,'4x4':16,'5x4':20};
+const state = { expanded:false, grid:'3x3', page:0, theme:'dark', dir:'down',
+                hoverExpand:false, missing:false, empty:false, focus:0, kbFocus:false, animating:false };
+
+const $ = s => document.querySelector(s);
+const widget=$('#widget'), tile=$('#tile'), grid=$('#grid'), dots=$('#dots'),
+      panel=$('#panel'), ctx=$('#ctx'), toast=$('#toast'), spec=$('#spec'), legend=$('#legend');
+
+/* 尺寸常量唯一真源：从 :root CSS 变量读取，避免 JS/CSS 各存一份导致漂移 */
+const SZ = (() => {
+  const cs = getComputedStyle(document.documentElement);
+  const px = v => parseInt(v, 10) || 0;
+  return {
+    cell:        px(cs.getPropertyValue('--cell')),
+    gap:         px(cs.getPropertyValue('--gap')),
+    pad:         px(cs.getPropertyValue('--pad')),
+    tile:        px(cs.getPropertyValue('--tile')),
+    panelBottom: px(cs.getPropertyValue('--panel-bottom')),
+    dotsArea:    px(cs.getPropertyValue('--dots-area')),
+  };
+})();
+/* 文本转义：名称等用户可控数据必须作为纯文本渲染，防 HTML 注入 */
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+/* ---------- 布局计算（与设计文档 §布局尺寸 一致） ---------- */
+function cols(){ return parseInt(state.grid.split('x')[0],10); }
+function rows(){ return parseInt(state.grid.split('x')[1],10); }
+function panelW(){ const c=cols(); return c*SZ.cell + (c-1)*SZ.gap + 2*SZ.pad; }
+function panelH(){ const r = state.empty ? 1 : rows(); return SZ.pad + r*SZ.cell + (r-1)*SZ.gap + SZ.panelBottom + SZ.dotsArea; }
+
+function applyLayout(){
+  const c=cols(), r=rows(), pw=panelW(), ph=panelH(), gap=SZ.gap, T=SZ.tile;
+  /* 空态：面板收缩为一行，只容纳提示框 */
+  grid.style.gridTemplateColumns = state.empty ? 'auto' : `repeat(${c},${SZ.cell}px)`;
+  grid.style.gridTemplateRows    = state.empty ? 'auto' : `repeat(${r},${SZ.cell}px)`;
+  widget.style.setProperty('--panel-w', pw+'px');
+  widget.style.setProperty('--panel-h', ph+'px');
+  /* 挂件包围盒：收起态 96×96；展开态按方向把图标与面板一起包住（用于命中测试与规格标注） */
+  if(!state.expanded){ widget.style.width=T+'px'; widget.style.height=T+'px'; }
+  else if(state.dir==='down'){ widget.style.width=Math.max(pw,T)+'px'; widget.style.height=(T+gap+ph)+'px'; }
+  else { widget.style.width=(T+gap+pw)+'px'; widget.style.height=Math.max(T,ph)+'px'; }
+  widget.dataset.expand = state.dir;
+}
+
+/* ---------- 渲染 ---------- */
+function renderTile(){
+  const cap = Math.min(CAP[state.grid], 9);
+  const list = state.empty ? [] : ITEMS.slice(0, cap);
+  /* 2026-10-11 缺陷修补：原为 tile.innerHTML='' 重建 9 个图标，会删掉用户正点中的 .mini 节点，
+     使 click 冒泡到 document 时 ev.target 已脱离文档 → "点击外部收起"误判 → 刚展开就被收起。
+     改为原地更新这 9 个节点（节点身份不变），视觉与尺寸完全不变。 */
+  let minis = tile.querySelectorAll('.mini');
+  if(minis.length !== 9){
+    minis.forEach(m=>m.remove());
+    for(let i=0;i<9;i++){ const d=document.createElement('div'); d.className='mini'; tile.appendChild(d); }
+    minis = tile.querySelectorAll('.mini');
+  }
+  for(let i=0;i<9;i++){
+    const d=minis[i], it=list[i];
+    d.className='mini'+(it?'':' empty');
+    d.style.background = it ? it.c : '';
+    d.textContent = it ? it.e : '';
+  }
+  tile.title = state.empty ? '空文件夹：把快捷方式拖进来' : `单击展开（${(state.empty?0:ITEMS.length)} 项）`;
+}
+function renderGrid(){
+  const per = CAP[state.grid];
+  const total = state.empty ? 0 : ITEMS.length;
+  const pages = Math.max(1, Math.ceil(total/per));
+  state.page = Math.min(state.page, pages-1);
+  grid.innerHTML='';
+  if(state.empty){
+    const e=document.createElement('div'); e.className='emptystate';
+    e.innerHTML='空文件夹<br><span style="opacity:.7">把桌面上的快捷方式拖进来</span>';
+    grid.appendChild(e); dots.innerHTML=''; renderLegend(); return;
+  }
+  const slice = ITEMS.slice(state.page*per, state.page*per+per);
+  slice.forEach((it,idx)=>{
+    const cell=document.createElement('div');
+    cell.className='cell'+(state.missing && idx===2 ? ' missing':'')+((state.kbFocus && state.focus===idx)?' focused':'');
+    cell.dataset.idx=idx;
+    const ic=document.createElement('div'); ic.className='ic'; ic.style.background=it.c; ic.textContent=it.e;
+    const nm=document.createElement('div'); nm.className='nm'; nm.textContent=it.n;
+    cell.appendChild(ic); cell.appendChild(nm);
+    wire(cell,it,idx);
+    grid.appendChild(cell);
+  });
+  dots.innerHTML='';
+  if(pages>1) for(let p=0;p<pages;p++){
+    const d=document.createElement('div'); d.className='dot'+(p===state.page?' on':'');
+    d.onclick=ev=>{ev.stopPropagation();state.page=p;renderGrid();};
+    dots.appendChild(d);
+  }
+  renderLegend();
+}
+function renderLegend(){
+  const total = state.empty?0:ITEMS.length;
+  const per=CAP[state.grid], pages=Math.max(1,Math.ceil(total/per));
+  legend.innerHTML = `<b>MacFolder UI 样板 v1</b> · 状态：<b>${state.expanded?'展开':'收起'}</b><br>
+    <span class="k">网格</span>${state.grid}（每页 ${per} 格，共 ${total} 项，第 ${state.page+1}/${pages} 页）<br>
+    <span class="k">主题</span>${state.theme==='dark'?'深色':'浅色'} ·
+    <span class="k">展开方向</span>${state.dir==='down'?'向下':'向右'} ·
+    <span class="k">锚点</span>图标左上角固定<br>
+    <span class="k">动效</span>展开 260ms cubic-bezier(.16,1,.3,1) / 收起 200ms / 悬停 80ms`;
+  legend.style.display='block';
+}
+
+/* ---------- 交互逻辑 ---------- */
+function wire(cell,it,idx){
+  cell.onclick = ev=>{ state.focus=idx; launch(it, ev); };
+  cell.oncontextmenu = ev=>{ ev.preventDefault(); ev.stopPropagation(); openItemMenu(ev,it,idx); };
+  cell.draggable = true;
+  cell.ondragstart = ev=>{ cell.classList.add('dragging'); ev.dataTransfer.setData('text/plain', String(idx)); };
+  cell.ondragend = ()=> cell.classList.remove('dragging');
+  cell.ondragover = ev=>{ ev.preventDefault(); const r=cell.getBoundingClientRect(); const before = ev.clientX < r.left+r.width/2; showDropLine(cell, before); };
+  cell.ondrop = ev=>{ ev.preventDefault(); hideDropLine(); toastMsg('已在面板内重新排序（插入到「'+it.n+'」之前）'); };
+}
+function launch(it, ev){
+  if(state.missing){ toastMsg('「'+it.n+'」目标已丢失：是否移除？'); return; }
+  let msg='启动「'+it.n+'」';
+  if(ev && ev.ctrlKey) msg='打开「'+it.n+'」所在文件夹';
+  if(ev && ev.shiftKey) msg='以管理员身份运行「'+it.n+'」（将弹 UAC）';
+  toastMsg(msg);
+  if(!(ev && (ev.ctrlKey||ev.shiftKey))) setTimeout(()=>setExpanded(false), 180); // 启动后自动收起
+}
+function setExpanded(v){
+  if(state.expanded===v) return;
+  state.expanded=v;
+  if(v){ widget.classList.add('expanded','animating'); widget.classList.remove('settled');
+         requestAnimationFrame(()=>requestAnimationFrame(()=>{ widget.classList.remove('animating'); widget.classList.add('settled'); }));
+         renderTile(); renderGrid();
+  } else {
+    widget.classList.remove('expanded','settled','animating');
+    ctx.classList.remove('show'); hideDropLine();
+    renderTile();
+  }
+  applyLayout(); renderLegend();
+}
+function toastMsg(t){
+  toast.textContent=t; toast.classList.add('show');
+  clearTimeout(toastMsg._t); toastMsg._t=setTimeout(()=>toast.classList.remove('show'),1500);
+}
+function showDropLine(cell, before){
+  const dr=$('#dropline'), gr=grid.getBoundingClientRect(), r=cell.getBoundingClientRect();
+  dr.style.left=((before? r.left-gr.left-5 : r.right-gr.left+2))+'px'; dr.classList.add('show');
+}
+function hideDropLine(){ $('#dropline').classList.remove('show'); }
+
+function openItemMenu(ev,it,idx){
+  ctx.innerHTML = `
+    <div class="mi">打开「${esc(it.n)}」<span class="k">Enter</span></div>
+    <div class="mi">打开所在文件夹<span class="k">Ctrl+单击</span></div>
+    <div class="mi">以管理员身份运行<span class="k">Shift+单击</span></div>
+    <div class="sep"></div>
+    <div class="mi">重命名…</div>
+    <div class="mi">更换图标…</div>
+    <div class="mi">在面板内排序…</div>
+    <div class="sep"></div>
+    <div class="mi">从面板移除</div>
+    <div class="mi" style="color:#ff8080">删除快捷方式</div>`;
+  ctx.classList.add('show');
+  ctx.style.left=Math.min(ev.clientX, innerWidth-220)+'px';
+  ctx.style.top=Math.min(ev.clientY, innerHeight-320)+'px';
+  [...ctx.children].forEach(c=>c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); });
+}
+function openPanelMenu(ev){
+  ctx.innerHTML = `<div class="mi">展开 / 收起</div><div class="mi">新建程序文件夹…</div>
+    <div class="sep"></div><div class="mi">排序：自定义 / 名称 / 最近使用</div>
+    <div class="mi">打开数据文件夹</div><div class="mi">设置…</div><div class="sep"></div><div class="mi">退出</div>`;
+  ctx.classList.add('show');
+  ctx.style.left=Math.min(ev.clientX, innerWidth-240)+'px';
+  ctx.style.top=Math.min(ev.clientY, innerHeight-300)+'px';
+  [...ctx.children].forEach(c=>c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); });
+}
+
+tile.onclick = ()=> setExpanded(!state.expanded);
+tile.oncontextmenu = ev=>{ ev.preventDefault(); if(state.expanded) openPanelMenu(ev); else toastMsg('右键菜单：展开 / 新建文件夹 / 设置（收起态在图标上右键）'); };
+panel.oncontextmenu = ev=>{ if(ev.target===panel||ev.target===grid){ ev.preventDefault(); openPanelMenu(ev);} };
+/* 2026-10-11 缺陷修补：改用事件派发时快照的 composedPath() 判定"是否点在挂件/菜单内部"，
+   ev.target 即使已被重渲染移除也不会误判为外部点击（老浏览器退回 contains）。 */
+function pathHas(node, ev){
+  if(ev.composedPath) return ev.composedPath().indexOf(node) >= 0;
+  return node.contains(ev.target);
+}
+document.addEventListener('click', ev=>{
+  if(!pathHas(widget,ev) && !pathHas(ctx,ev)) { ctx.classList.remove('show'); if(state.expanded) setExpanded(false); }
+});
+document.addEventListener('keydown', ev=>{
+  if(ev.target.closest('input,textarea,select,[contenteditable]')) return;
+  if(ev.key==='Escape'){ ctx.classList.remove('show'); setExpanded(false); }
+  if(!state.expanded) return;
+  const per=CAP[state.grid], total=state.empty?0:ITEMS.length, pages=Math.max(1,Math.ceil(total/per));
+  if(ev.key==='ArrowRight'){ state.kbFocus=true; state.page=(state.page+1)%pages; renderGrid(); }
+  if(ev.key==='ArrowLeft'){ state.kbFocus=true; state.page=(state.page-1+pages)%pages; renderGrid(); }
+  if(ev.key==='ArrowDown'){ state.kbFocus=true; state.focus=(state.focus+cols())%Math.max(1,per); renderGrid(); }
+  if(ev.key==='ArrowUp'){ state.kbFocus=true; state.focus=(state.focus-cols()+per)%Math.max(1,per); renderGrid(); }
+  if(ev.key==='Enter'){ const it=ITEMS[state.page*per+state.focus]; if(it) launch(it); }
+  if(/^[1-9]$/.test(ev.key)){ const it=ITEMS[state.page*per+(+ev.key-1)]; if(it) launch(it); }
+});
+panel.addEventListener('wheel', ev=>{
+  const per=CAP[state.grid], pages=Math.max(1,Math.ceil((state.empty?0:ITEMS.length)/per));
+  if(pages<2) return;
+  ev.preventDefault();
+  state.page=(state.page+(ev.deltaY>0?1:-1)+pages)%pages; renderGrid();
+},{passive:false});
+let hoverTimer=null;
+tile.addEventListener('mouseenter',()=>{ if(state.hoverExpand && !state.expanded) hoverTimer=setTimeout(()=>setExpanded(true),400); });
+tile.addEventListener('mouseleave',()=>{ clearTimeout(hoverTimer); });
+
+/* ---------- HUD 控制 ---------- */
+$('#btnToggle').onclick = ()=> setExpanded(!state.expanded);
+document.querySelectorAll('#hud [data-grid]').forEach(b=>b.onclick=()=>{
+  state.grid=b.dataset.grid; state.page=0; state.focus=0;
+  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x===b));
+  applyLayout(); renderTile(); renderGrid();
+});
+$('#btnTheme').onclick = ()=>{ state.theme = state.theme==='dark'?'light':'dark';
+  document.body.classList.toggle('theme-light', state.theme==='light');
+  $('#btnTheme').textContent = state.theme==='dark'?'深色':'浅色'; renderLegend(); };
+$('#btnExpandDir').onclick = ()=>{ state.dir = state.dir==='down'?'right':'down';
+  $('#btnExpandDir').textContent = state.dir==='down'?'向下展开':'向右展开'; applyLayout(); renderLegend(); };
+$('#btnHover').onclick = ()=>{ state.hoverExpand=!state.hoverExpand;
+  $('#btnHover').textContent='悬停展开：'+(state.hoverExpand?'开':'关'); $('#btnHover').classList.toggle('on',state.hoverExpand); };
+$('#btnWin').onclick = ()=>{ $('#fakewin').classList.toggle('show'); widget.classList.toggle('behind'); };
+$('#btnSpec').onclick = ()=>{ spec.classList.toggle('show'); drawSpec(); $('#btnSpec').classList.toggle('on', spec.classList.contains('show')); };
+$('#btnAdd').onclick = ()=>{ toastMsg('已加入 1 个快捷方式（样板演示）；实际由 IDropTarget 接收 CF_HDROP'); };
+$('#btnMissing').onclick = ()=>{ state.missing=!state.missing;
+  $('#btnMissing').textContent = state.missing?'恢复目标':'模拟目标丢失';
+  if(!state.expanded) setExpanded(true); else renderGrid(); };
+$('#btnEmpty').onclick = ()=>{ state.empty=!state.empty;
+  $('#btnEmpty').textContent = state.empty?'退出空态':'演示空态';
+  if(!state.expanded) setExpanded(true); else { renderTile(); renderGrid(); } };
+
+/* ---------- 规格标注 ---------- */
+function drawSpec(){
+  if(!spec.classList.contains('show')){ spec.innerHTML=''; return; }
+  const t=tile.getBoundingClientRect();
+  const g=state.expanded? grid.getBoundingClientRect():null;
+  const cell=state.expanded? grid.querySelector('.cell'):null;
+  const cr=cell? cell.getBoundingClientRect():null;
+  const dr=dots.getBoundingClientRect();
+  const parts=[];
+  const box=(r,cls='')=>`<div class="guide ${cls}" style="left:${r.left-3}px;top:${r.top-3}px;width:${r.width+6}px;height:${r.height+6}px"></div>`;
+  const line=(x1,y1,x2,y2,w=1)=>`<div class="gline" style="left:${Math.min(x1,x2)}px;top:${Math.min(y1,y2)}px;width:${Math.max(Math.abs(x2-x1),w)}px;height:${Math.max(Math.abs(y2-y1),w)}px"></div>`;
+  const lab=(x,y,txt)=>`<div class="glabel" style="left:${x}px;top:${y}px;transform:translate(0,-50%)">${txt}</div>`;
+
+  parts.push(box(t,'round'));
+  const list=[
+    '图标 96×96 DIP · 圆角 22 DIP · 3×3 微预览（24 DIP / 间距 4 / 内边距 8）',
+    '图标阴影 0 8 24 rgba(0,0,0,.38) · 悬停上浮 1px、缩放 1.02（80ms）',
+    '锚点：图标左上角固定不动；下方空间不足时向上生长'
+  ];
+  if(g){
+    parts.push(box(g));
+    if(cr) parts.push(box(cr));
+    parts.push(box(dr));
+    list.push(
+      '面板：内边距 16 DIP · 圆角 28 DIP · 毛玻璃 blur 30px + saturate 180%',
+      '面板背景 rgba(28,28,30,.72) · 描边 1px rgba(255,255,255,.10) · 阴影 0 24 64',
+      '网格 '+state.grid+' · 格子 92×92 DIP · 间距 8 DIP（面板宽 '+panelW()+' × 高 '+panelH()+' DIP）',
+      '条目：图标 48 DIP · 名称 11px/14px 最多 2 行、中间截断 · 悬停背景 rgba(255,255,255,.10)、圆角 16 DIP',
+      '分页圆点 6 DIP · 间距 8 DIP · 当前页 scale 1.15',
+      '展开 260ms cubic-bezier(.16,1,.3,1) · 收起 200ms · 悬停 80ms · 按压 scale .96（120ms）',
+      '键盘焦点环 2px rgba(10,132,255,.95)（仅键盘导航时出现）'
+    );
+  } else {
+    list.push('单击图标 → 展开；单击网格项 → 启动（启动后 180ms 自动收起）',
+              'Esc / 单击面板外 → 收起；右键 → 菜单；滚轮 / ←→ → 翻页');
+  }
+  const x0=(g? g.right : t.right)+18, y0=t.top;
+  parts.push(line((g? g.right : t.right)+2, y0, x0-6, y0, 2));
+  list.forEach((txt,i)=> parts.push(lab(x0, y0+i*21, txt)));
+  spec.innerHTML=parts.join('');
+}
+
+/* ---------- 启动 ---------- */
+const q = new URLSearchParams(location.search);
+if(q.get('grid') && CAP[q.get('grid')]){ state.grid=q.get('grid');
+  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x.dataset.grid===state.grid)); }
+if(q.get('theme')==='light'){ state.theme='light'; document.body.classList.add('theme-light'); $('#btnTheme').textContent='浅色'; }
+if(q.get('expand')==='right'){ state.dir='right'; $('#btnExpandDir').textContent='向右展开'; }
+const pos = (q.get('pos')||'120,430').split(',').map(Number);
+widget.style.left=pos[0]+'px'; widget.style.top=pos[1]+'px';
+applyLayout(); renderTile(); renderGrid();
+if(q.get('state')==='expanded'){ widget.classList.add('expanded','settled'); state.expanded=true; applyLayout(); renderTile(); renderGrid(); }
+if(q.get('hover')==='1'){ state.hoverExpand=true; $('#btnHover').textContent='悬停展开：开'; $('#btnHover').classList.add('on'); }
+if(q.get('missing')==='1'){ state.missing=true; }
+if(q.get('empty')==='1'){ state.empty=true; renderTile(); renderGrid(); }
+if(q.get('spec')==='1'){ spec.classList.add('show'); $('#btnSpec').classList.add('on'); }
+if(q.get('win')==='1'){ $('#fakewin').classList.add('show'); widget.classList.add('behind'); }
+if(q.get('hud')==='0'){ $('#hud').style.display='none'; }
+/* 所有 URL 参数就位后统一重绘一次，保证截图反映最终状态 */
+applyLayout(); renderTile(); renderGrid();
+if(spec.classList.contains('show')) drawSpec();
+window.addEventListener('resize', ()=>{ applyLayout(); if(spec.classList.contains('show')) drawSpec(); });
+setInterval(()=>{ const d=new Date(); $('#clock').textContent=d.toTimeString().slice(0,5); },1000);
+</script>
+</body>
+</html>

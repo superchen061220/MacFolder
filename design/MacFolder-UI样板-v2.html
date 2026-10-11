@@ -1,0 +1,1077 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MacFolder UI 样板 v2 · 液态玻璃</title>
+
+<!-- ============================================================
+     第三方开源实现（MIT）—— 直接套用，非本项目代码
+     出处与哈希见 third_party/liquid-glass/PROVENANCE.md
+     作用域：仅本设计样板；产品端（C++/Direct2D）零依赖自绘
+     ============================================================ -->
+<link rel="stylesheet" href="../third_party/liquid-glass/liquid-glass.css" integrity="sha256-u9T0r16Tr6T9l+OcFQW6dMu08/O3iDXu/rd8z+XctNU=">
+
+<style>
+/* ============================================================
+   MacFolder UI 样板 v2 —— 液态玻璃（Liquid Glass）重设计
+   所有尺寸为 DIP（1 DIP = 1 CSS px @100%）
+   v2 相对 v1：只改「视觉材质语言」——尺寸/布局/状态机与 v1 完全一致，
+   便于逐项对照（见 docs/MacFolder-UI样式与交互-v2.md）
+   ============================================================ */
+:root{
+  /* ── 尺寸 tokens（与 v1 完全一致，勿改）────────────────── */
+  --tile:96px; --tile-radius:24px;      /* 圆角 22 → 24（液态玻璃更接近连续圆角） */
+  --mini:24px; --mini-gap:4px; --mini-pad:8px;
+  --cell:92px; --gap:8px; --pad:16px; --panel-radius:30px; --icon:48px;  /* 面板圆角 28 → 30 */
+  --panel-bottom:10px; --dots-area:18px;
+
+  /* ── 液态玻璃物理参数 ────────────────────────────────────
+     唯一真源是 JS 里的 PRESETS 对象（下方 <script> 中，soft / strong 两套）。
+     这里**不再镜像一份 CSS 变量**：早前镜像过一份，结果与 PRESETS 漂移
+     （--g-thick:70 vs PRESETS 72、--g-spec:0.55 vs 0.80），且无人读取，故删除。
+     参数含义：bezelWidth 边缘折射带宽 / glassThickness 光线横向漂移 /
+     refractiveIndex 折射率 n / blur 位移前模糊 / saturation 位移后饱和 /
+     specularSlope 边缘镜面高光。产品端一一对应 Direct2D 内建效果，
+     见 docs/液态玻璃原生落地路径备忘-v1.md。 */
+
+  /* ── 动效 tokens（v2：弹簧取代部分 bezier）────────────── */
+  --t-expand:300ms; --t-collapse:220ms; --t-hover:90ms; --t-press:120ms; --t-page:220ms;
+  --e-spring:cubic-bezier(.16,1,.3,1); --e-out:cubic-bezier(.4,0,.6,1); --e-soft:ease-out;
+
+  /* ── 玻璃材质颜色 tokens —— 深色（默认）───────────────── */
+  --glass-tint:rgba(255,255,255,.07);      /* 玻璃体染色 */
+  --glass-line:rgba(255,255,255,.34);      /* 玻璃边缘线（液态玻璃靠这条"亮边"立住形状） */
+  --glass-hi:inset 0 1px 1px rgba(255,255,255,.60);   /* 顶缘高光 */
+  --glass-lo:inset 0 -1px 2px rgba(0,0,0,.28);        /* 底缘暗边 */
+  --drop:0 14px 38px rgba(0,0,0,.42), 0 2px 8px rgba(0,0,0,.28);
+
+  --hover-bg:rgba(255,255,255,.10); --press-bg:rgba(255,255,255,.16);
+  --label:#fff; --label-shadow:0 1px 2px rgba(0,0,0,.65);
+  --dot-on:rgba(255,255,255,.90); --dot-off:rgba(255,255,255,.32);
+  --focus:rgba(10,132,255,.95);
+  --legend:#eaeaea;
+  --sheet:rgba(30,31,36,.34);              /* 设置面板底（仍走玻璃，此处只补一点压暗） */
+}
+.theme-light{
+  --glass-tint:rgba(255,255,255,.34);
+  --glass-line:rgba(255,255,255,.55);
+  --glass-hi:inset 0 1px 1px rgba(255,255,255,.85);
+  --glass-lo:inset 0 -1px 2px rgba(0,0,0,.10);
+  --drop:0 14px 38px rgba(0,0,0,.24), 0 2px 8px rgba(0,0,0,.14);
+  --hover-bg:rgba(0,0,0,.08); --press-bg:rgba(0,0,0,.14);
+  --label:#1c1c1e; --label-shadow:0 1px 2px rgba(255,255,255,.75);
+  --dot-on:rgba(0,0,0,.72); --dot-off:rgba(0,0,0,.26);
+  --sheet:rgba(255,255,255,.18);
+  /* 同步覆盖开源库的玻璃变量，使它的组件跟随 MacFolder 主题 */
+  --lg-tint:rgba(255,255,255,.34);
+  --lg-border:rgba(255,255,255,.55);
+  --lg-accent:#0a84ff; --lg-accent-2:#4aa8ff;
+}
+/* 覆盖开源库 :root 默认值，把它的组件皮肤换成 MacFolder 主题（不改它的文件） */
+:root{
+  --lg-tint:rgba(255,255,255,.055);
+  --lg-border:rgba(255,255,255,.16);
+  --lg-shadow-out:0 14px 38px rgba(0,0,0,.42);
+  --lg-shadow-hi:inset 0 1px 1px rgba(255,255,255,.30);
+  --lg-shadow-lo:inset 0 -1px 2px rgba(0,0,0,.18);
+  --lg-accent:#0a84ff; --lg-accent-2:#4aa8ff;
+}
+/* 开源库注入的玻璃体层：库内把这三行注释掉了，这里启用并按 MacFolder 主题着色 */
+.lg-inner{
+  background:var(--glass-tint);
+  border:1px solid var(--glass-line);
+  box-shadow:var(--glass-hi), var(--glass-lo);
+}
+/* 可读性压暗罩（只加在"承载文字"的玻璃上，材质对照卡不加 —— 那张图要看纯折射）
+   设计原则第 2 条"内容优先"：玻璃是容器不是主角，名字必须比背景显眼。 */
+.panel .lg-inner{background:linear-gradient(180deg,rgba(16,17,22,.30),rgba(16,17,22,.16)),var(--glass-tint)}
+.tile .lg-inner{background:linear-gradient(160deg,rgba(16,17,22,.24),rgba(16,17,22,.10)),var(--glass-tint)}
+#ctx .lg-inner{background:linear-gradient(180deg,rgba(16,17,22,.62),rgba(16,17,22,.52)),var(--glass-tint)}
+#toast .lg-inner{background:linear-gradient(180deg,rgba(16,17,22,.66),rgba(16,17,22,.56)),var(--glass-tint)}
+#settings .lg-inner{background:linear-gradient(180deg,rgba(16,17,22,.52),rgba(16,17,22,.38)),var(--sheet)}
+.theme-light .panel .lg-inner{background:linear-gradient(180deg,rgba(255,255,255,.46),rgba(255,255,255,.30)),var(--glass-tint)}
+.theme-light .tile .lg-inner{background:linear-gradient(160deg,rgba(255,255,255,.44),rgba(255,255,255,.30)),var(--glass-tint)}
+.theme-light #ctx .lg-inner{background:linear-gradient(180deg,rgba(250,250,252,.86),rgba(245,245,248,.80)),var(--glass-tint)}
+.theme-light #toast .lg-inner{background:linear-gradient(180deg,rgba(250,250,252,.88),rgba(245,245,248,.82)),var(--glass-tint)}
+.theme-light #settings .lg-inner{background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(255,255,255,.58)),var(--sheet)}
+.theme-light #ctx .mi .k{color:#5b6478}
+.theme-light .seg i.on{background:rgba(0,0,0,.78);color:#fff}
+.theme-light .sw{background:rgba(0,0,0,.18)}
+.theme-light .sl{background:rgba(0,0,0,.18)}
+
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font-family:"Microsoft YaHei UI","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+
+/* ---------- 舞台：模拟 Windows 11 桌面 ---------- */
+#stage{position:fixed;inset:0;overflow:hidden;background:#080d1a}
+.wallpaper{position:absolute;inset:0;
+  background:
+   radial-gradient(1100px 700px at 22% 18%, #2b5cff 0%, rgba(43,92,255,0) 62%),
+   radial-gradient(900px 620px at 78% 30%, #b14bff 0%, rgba(177,75,255,0) 60%),
+   radial-gradient(1000px 800px at 55% 105%, #00d1c2 0%, rgba(0,209,194,0) 58%),
+   linear-gradient(160deg,#0d1430 0%,#161a3c 48%,#0b1026 100%);}
+.wallpaper::after{content:"";position:absolute;inset:0;background:radial-gradient(1200px 900px at 50% 50%,rgba(255,255,255,.06),rgba(0,0,0,.42))}
+/* 高对比装饰层：让"折射"肉眼可辨
+   ⚠ 实测结论：平滑渐变的背景上，液态玻璃的位移折射几乎不可见 ——
+   必须给背景"结构"（细密点阵 / 条纹 / 圆环），折射才会显形。
+   这一条同样适用于产品端：壁纸过于干净时，玻璃观感会退化成"半透明色块"。 */
+#deco{position:absolute;inset:0;pointer-events:none;overflow:hidden;
+  background-image:radial-gradient(rgba(255,255,255,.17) 1.1px, transparent 1.4px);
+  background-size:14px 14px}
+#deco .blob{position:absolute;border-radius:50%;filter:blur(2px);opacity:.5}
+#deco .band{position:absolute;height:46px;left:-100px;right:-100px;transform:rotate(-14deg);
+  background:repeating-linear-gradient(90deg,rgba(255,255,255,.95) 0 26px,rgba(255,255,255,0) 26px 52px);opacity:.16}
+#deco .ring{position:absolute;border-radius:50%;border:10px solid rgba(255,255,255,.75);opacity:.5}
+#deco .txt{position:absolute;color:#fff;font-weight:800;letter-spacing:.12em;opacity:.30}
+
+.desk-icons{position:absolute;left:22px;top:20px;display:flex;flex-direction:column;gap:14px}
+.desk-icon{width:84px;text-align:center;color:#fff;font-size:11.5px;text-shadow:0 1px 3px rgba(0,0,0,.8);opacity:.92}
+.desk-icon .glyph{width:44px;height:44px;margin:0 auto 5px;border-radius:8px;background:rgba(255,255,255,.14);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);display:grid;place-items:center;font-size:22px}
+
+/* 任务栏：v2 也上液态玻璃（顶层元素，不与任何玻璃嵌套 → 符合"不叠玻璃"） */
+.taskbar{position:absolute;left:0;right:0;bottom:0;height:48px;display:flex;align-items:center;justify-content:center;gap:10px;
+  background:rgba(20,22,30,.10);border-top:1px solid rgba(255,255,255,.10)}
+.taskbar .tb-content{position:relative;z-index:5;display:flex;gap:10px;align-items:center}
+.tb-btn{width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.12);display:grid;place-items:center;font-size:17px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.tray{position:absolute;right:14px;bottom:9px;color:#dfe3ee;font-size:11.5px;display:flex;gap:12px;align-items:center;z-index:6}
+
+/* 模拟"普通窗口"，用于演示 z 序（默认隐藏） */
+.fakewin{position:absolute;left:300px;top:250px;width:620px;height:340px;border-radius:10px;overflow:hidden;
+  background:#22242c;border:1px solid rgba(255,255,255,.12);box-shadow:0 30px 70px rgba(0,0,0,.55);
+  display:none;z-index:40}
+.fakewin.show{display:block}
+.fakewin .bar{height:34px;display:flex;align-items:center;gap:8px;padding:0 12px;color:#cfd4e4;font-size:12px;background:rgba(255,255,255,.05)}
+.fakewin .dot{width:11px;height:11px;border-radius:50%}
+.fakewin .body{padding:16px;color:#9aa3bd;font-size:12.5px;line-height:1.8}
+
+/* ---------- 核心：程序文件夹挂件（v2 材质 = 液态玻璃） ---------- */
+#widget{position:absolute;z-index:20;width:var(--tile);height:var(--tile);transition:none}
+#widget.behind{z-index:5}
+#widget.expanded{width:var(--panel-w);height:var(--panel-h)}
+
+/* 收起态图标：玻璃方块，内部保留 3×3 微预览（"文件夹"身份） */
+.tile{position:absolute;left:0;top:0;width:var(--tile);height:var(--tile);border-radius:var(--tile-radius);
+  box-shadow:var(--drop);
+  cursor:pointer;
+  transition:transform var(--t-hover) var(--e-soft), box-shadow var(--t-hover) var(--e-soft);
+  display:grid;grid-template-columns:repeat(3,var(--mini));grid-template-rows:repeat(3,var(--mini));
+  gap:var(--mini-gap);padding:var(--mini-pad);justify-content:center;align-content:center}
+.tile:hover{transform:translateY(-1px) scale(1.02);box-shadow:var(--drop),0 0 0 1px rgba(255,255,255,.10)}
+.tile:active{transform:scale(.955);transition-duration:var(--t-press)}
+.mini{width:var(--mini);height:var(--mini);border-radius:6px;display:grid;place-items:center;font-size:14px;
+  position:relative;z-index:5;                     /* 必须高于 .lg-inner(z-index:3) */
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.mini.empty{background:rgba(255,255,255,.05);box-shadow:none}
+.mini{transition:opacity 140ms var(--e-soft), transform 140ms var(--e-soft)}
+
+/* 展开面板：单层玻璃（绝不在玻璃里再叠玻璃——Apple 同款约束，也是产品端成本约束） */
+.panel{position:absolute;display:none;border-radius:var(--panel-radius);
+  box-shadow:var(--drop);
+  /* v2 修正：v1 规格把"圆点区 18 DIP"计入面板高度（3×3 = 336），但实现里 .dots 是
+     绝对定位、不产生高度，面板实测只有 318 —— 差 18 DIP 的"死区"。
+     这里把圆点区真正计入内边距，使实现与规格逐像素一致（324×336 / 424×436 / 524×436）。 */
+  padding:var(--pad);padding-bottom:calc(var(--panel-bottom) + var(--dots-area));
+  transform-origin:0 0;opacity:0;transform:scale(.93);
+  transition:opacity var(--t-collapse) var(--e-out), transform var(--t-collapse) var(--e-out)}
+#widget[data-expand="down"] .panel{left:0;top:calc(var(--tile) + 8px)}
+#widget[data-expand="right"] .panel{left:calc(var(--tile) + 8px);top:0}
+#widget.expanded .panel{display:block}
+#widget.expanded.animating .panel{transition:opacity var(--t-expand) var(--e-spring), transform var(--t-expand) var(--e-spring)}
+#widget.expanded.animating .panel{opacity:1;transform:scale(1)}
+#widget.expanded.settled .panel{opacity:1;transform:scale(1)}
+
+.grid{display:grid;gap:var(--gap);position:relative;z-index:5}
+.cell{position:relative;width:var(--cell);height:var(--cell);border-radius:16px;display:flex;flex-direction:column;
+  align-items:center;justify-content:flex-start;padding-top:8px;cursor:pointer;
+  transition:background var(--t-hover) var(--e-soft), transform var(--t-press) var(--e-out), box-shadow var(--t-hover) var(--e-soft);
+  opacity:0;transform:translateY(6px) scale(.98)}
+#widget.settled .cell{opacity:1;transform:none;transition:opacity 160ms var(--e-soft) var(--e-soft), transform 160ms var(--e-soft) var(--e-soft)}
+/* 悬停 = "玻璃高光"而非再来一层玻璃：内高光 + 极轻缩放（v2 的克制点） */
+.cell:hover{background:var(--hover-bg);box-shadow:inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.07)}
+.cell:active{background:var(--press-bg);transform:scale(.96)}
+.cell .ic{width:var(--icon);height:var(--icon);border-radius:12px;display:grid;place-items:center;font-size:26px;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.16), 0 4px 10px rgba(0,0,0,.28)}
+.cell .nm{margin-top:6px;width:100%;text-align:center;font-size:11px;line-height:14px;color:var(--label);
+  text-shadow:var(--label-shadow);overflow:hidden;max-height:28px;padding:0 4px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-all}
+.cell.missing .ic{opacity:.42;filter:grayscale(.7)}
+.cell.missing .nm{opacity:.6}
+.cell.missing::after{content:"!";position:absolute;right:14px;top:6px;width:15px;height:15px;border-radius:50%;
+  background:#ffb020;color:#241a00;font-size:11px;font-weight:700;display:grid;place-items:center;
+  box-shadow:0 1px 3px rgba(0,0,0,.5)}
+.cell.focused{box-shadow:0 0 0 2px var(--focus), 0 0 0 4px rgba(10,132,255,.28)}
+.cell.dragging{opacity:.45}
+.drop-line{position:absolute;width:3px;border-radius:3px;background:var(--focus);box-shadow:0 0 10px rgba(10,132,255,.8);
+  top:6px;bottom:6px;display:none;z-index:6}
+.drop-line.show{display:block}
+
+/* 空态 */
+.emptystate{width:calc(var(--cell)*2 + var(--gap));height:var(--cell);border-radius:18px;
+  border:1px dashed rgba(255,255,255,.34);display:grid;place-items:center;color:var(--label);opacity:.9;
+  font-size:12px;text-align:center;line-height:1.7}
+
+/* 分页圆点 */
+.dots{position:absolute;left:0;right:0;bottom:2px;height:var(--dots-area);display:flex;gap:8px;align-items:center;justify-content:center;z-index:5}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--dot-off);transition:background 140ms var(--e-soft),transform 140ms var(--e-soft)}
+.dot.on{background:var(--dot-on);transform:scale(1.15)}
+
+/* 右键菜单：顶层玻璃 */
+#ctx{position:absolute;z-index:60;min-width:200px;padding:6px;border-radius:14px;display:none;
+  box-shadow:var(--drop)}
+#ctx.show{display:block}
+#ctx .mi{position:relative;z-index:5;padding:7px 10px;border-radius:8px;color:var(--label);font-size:12.5px;display:flex;justify-content:space-between;gap:18px;cursor:default}
+#ctx .mi:hover{background:var(--hover-bg)}
+#ctx .mi .k{color:#9aa1b5}
+#ctx .sep{height:1px;margin:5px 8px;background:var(--glass-line)}
+
+/* 提示气泡 / 状态标签：顶层玻璃 */
+#toast{position:absolute;left:50%;bottom:78px;transform:translate(-50%,12px);opacity:0;pointer-events:none;
+  color:var(--label);font-size:12.5px;padding:9px 15px;border-radius:12px;
+  box-shadow:var(--drop);transition:opacity 180ms var(--e-spring),transform 180ms var(--e-spring);z-index:70}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast span{position:relative;z-index:5}
+
+/* ---------- v2 新增：设置面板（顶层玻璃 + 克制自绘控件） ---------- */
+#settings{position:absolute;right:56px;top:96px;width:396px;z-index:55;display:none;border-radius:26px;
+  box-shadow:var(--drop);padding:18px 18px 14px;color:var(--label)}
+#settings.show{display:block;animation:sheetIn 320ms var(--e-spring)}
+@keyframes sheetIn{from{opacity:0;transform:translateY(-8px) scale(.97)}to{opacity:1;transform:none}}
+#settings .in{position:relative;z-index:5}
+#settings h3{margin:0 0 14px;font-size:13.5px;font-weight:600;letter-spacing:.02em;display:flex;justify-content:space-between;align-items:center}
+#settings h3 em{font-style:normal;font-size:11px;opacity:.6;font-weight:400}
+.srow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;font-size:12.5px}
+.srow + .srow{border-top:1px solid var(--glass-line)}
+.srow .lb{opacity:.92}
+.srow .hint{display:block;font-size:10.5px;opacity:.55;margin-top:2px}
+/* 自绘开关（产品端将用 Direct2D 直接画同一组参数） */
+.sw{width:40px;height:23px;border-radius:12px;background:rgba(255,255,255,.16);position:relative;cursor:pointer;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.35);transition:background 180ms var(--e-spring);flex:0 0 auto}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:19px;height:19px;border-radius:50%;background:#fff;
+  box-shadow:0 1px 3px rgba(0,0,0,.45);transition:transform 200ms var(--e-spring)}
+.sw.on{background:#0a84ff}
+.sw.on::after{transform:translateX(17px)}
+/* 分段控件 */
+.seg{display:flex;background:rgba(255,255,255,.12);border-radius:9px;padding:2px;gap:2px;box-shadow:inset 0 1px 3px rgba(0,0,0,.28)}
+.seg i{font-style:normal;padding:4px 9px;border-radius:7px;font-size:11.5px;cursor:pointer;opacity:.8}
+.seg i.on{background:rgba(255,255,255,.90);color:#111;opacity:1;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.35)}
+/* 自绘滑块 */
+.sl{width:150px;height:6px;border-radius:3px;background:rgba(255,255,255,.18);position:relative;cursor:pointer;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.35)}
+.sl .fill{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:linear-gradient(90deg,#0a84ff,#5ac8fa)}
+.sl .kn{position:absolute;top:50%;width:16px;height:16px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);
+  box-shadow:0 1px 4px rgba(0,0,0,.5)}
+/* 底部按钮 */
+.sbtns{display:flex;gap:8px;justify-content:flex-end;margin-top:14px;padding-top:12px;border-top:1px solid var(--glass-line)}
+.sbtn{padding:6px 14px;border-radius:10px;font-size:12px;cursor:pointer;color:var(--label);font-family:inherit;
+  background:rgba(255,255,255,.14);border:1px solid var(--glass-line);box-shadow:inset 0 1px 0 rgba(255,255,255,.18)}
+.sbtn.primary{background:linear-gradient(180deg,#3d9bff,#0a6fdc);border-color:rgba(255,255,255,.35);color:#fff;font-weight:600}
+.sbtn:active{transform:scale(.97)}
+
+/* ---------- v2 新增：开源玻璃控件演示条（直接套用第三方组件） ----------
+   ⚠ 本容器【故意不使用】液态玻璃：一旦它自己带 backdrop-filter，就会成为
+   "backdrop root"，内部开源控件的折射将失去可采样的背景（= 玻璃叠玻璃的翻车形态）。
+   所以这里只用普通半透明底板，让控件的折射采样到壁纸。
+   ⚠ 也【不覆盖】库组件的尺寸：库把 160×67 / 330×60 / 340×60 等尺寸硬编码进
+   位移图生成与弹簧位移，改 CSS 会让"位移图尺寸 ≠ 元素尺寸"而错位。 */
+#controls{position:absolute;left:34px;bottom:70px;z-index:52;display:none;padding:18px 20px 14px;border-radius:22px;
+  background:rgba(10,14,26,.30);border:1px solid rgba(255,255,255,.14);box-shadow:0 10px 30px rgba(0,0,0,.30)}
+#controls.show{display:flex;gap:20px;align-items:flex-end}
+#controls .in{display:flex;gap:20px;align-items:flex-end}
+#controls .cap{position:absolute;left:16px;top:-19px;font-size:11px;color:#dfe7ff;background:rgba(8,12,24,.78);
+  border:1px solid rgba(255,255,255,.16);border-radius:8px;padding:2px 8px;z-index:6;white-space:nowrap}
+#controls .col{display:flex;flex-direction:column;gap:6px;align-items:center}
+#controls .col b{font-size:10.5px;font-weight:500;opacity:.72;color:var(--label);text-shadow:var(--label-shadow)}
+/* 浅色主题下，库组件默认白字/淡底不可读 —— 只改颜色，不改尺寸 */
+.theme-light #controls .lg-button-text,
+.theme-light #controls .lg-input-field{color:#1c1c1e;text-shadow:none}
+.theme-light #controls .lg-input-field::placeholder{color:rgba(0,0,0,.45)}
+.theme-light #controls .lg-switch-track{background:rgba(0,0,0,.10);border-color:rgba(0,0,0,.12)}
+.theme-light #controls .lg-slider-track{background:rgba(0,0,0,.12)}
+/* ⚠ 实测发现：库把开关/滑块的"滑块"用 JS 内联成不透明白色（rgba(255,255,255,1)），
+   而它的液态玻璃只能折射【自己身后已绘制的内容】—— 身后就是它自己的白底，
+   于是这两个组件的折射在视觉上恒等于零（看起来只是白色药丸）。
+   把滑块改成半透明，折射才有东西可弯折。用 !important 覆盖内联样式。
+   这条同样是与产品端相关的结论：玻璃体自身必须半透明，否则折射无从发生。 */
+#controls .lg-switch-thumb{background-color:rgba(255,255,255,.14) !important;
+  box-shadow:inset 0 1px 1px rgba(255,255,255,.5), 0 3px 12px rgba(0,0,0,.35) !important}
+#controls .lg-slider-thumb{background-color:rgba(255,255,255,.18) !important}
+
+/* ---------- v2 新增：材质对照（折射开 / 关） ---------- */
+#mat{position:absolute;inset:0;z-index:48;display:none;pointer-events:none}
+#mat.show{display:block}
+#mat .card{position:absolute;width:360px;height:230px;border-radius:26px;display:grid;place-items:center;
+  color:#fff;font-size:15px;font-weight:600;text-align:center;line-height:1.9;text-shadow:0 2px 8px rgba(0,0,0,.7)}
+#mat .card small{display:block;font-size:11.5px;font-weight:400;opacity:.85}
+#matA{left:120px;top:300px;background:rgba(28,28,30,.55);backdrop-filter:blur(30px) saturate(180%);
+  border:1px solid rgba(255,255,255,.14);box-shadow:var(--drop)}
+#matB{left:560px;top:300px;box-shadow:var(--drop)}
+
+/* 规格标注层 */
+#spec{position:absolute;inset:0;z-index:30;pointer-events:none;display:none}
+#spec.show{display:block}
+.guide{position:absolute;border:1px dashed rgba(0,229,255,.9);border-radius:4px}
+.guide.round{border-radius:50%}
+.glabel{position:absolute;background:rgba(0,229,255,.14);border:1px solid rgba(0,229,255,.55);color:#bff6ff;
+  font-size:10.5px;padding:1px 5px;border-radius:5px;white-space:nowrap}
+.glabel.d2d{background:rgba(120,255,180,.14);border-color:rgba(120,255,180,.55);color:#c9ffe0}
+.gline{position:absolute;background:rgba(0,229,255,.55)}
+
+/* HUD 控制条（设计稿用，不属于产品 UI） */
+#hud{position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:90;display:flex;gap:8px;flex-wrap:wrap;
+  align-items:center;justify-content:center;max-width:96vw;padding:8px 12px;border-radius:14px;
+  background:rgba(16,18,26,.80);backdrop-filter:blur(20px);border:1px solid rgba(255,255,255,.12);color:#e8ebf5;font-size:12px}
+#hud b{font-weight:600;color:#fff;margin-right:2px}
+#hud button{background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.14);color:#e8ebf5;border-radius:9px;
+  padding:5px 9px;font-size:12px;cursor:pointer;font-family:inherit}
+#hud button:hover{background:rgba(255,255,255,.18)}
+#hud button.on{background:#2b6bff;border-color:#5b8dff;color:#fff}
+#hud .sep{width:1px;height:18px;background:rgba(255,255,255,.18);margin:0 2px}
+
+#legend{position:absolute;right:20px;bottom:64px;z-index:80;color:var(--legend);font-size:12.5px;line-height:1.7;
+  background:rgba(12,14,22,.62);border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:10px 13px;backdrop-filter:blur(16px)}
+#legend b{color:#fff}
+#legend .k{display:inline-block;min-width:86px;color:#9fb4ff}
+
+/* 诊断角标（截图用，hud=0 时也隐藏） */
+#diag{position:absolute;left:12px;bottom:56px;z-index:95;font:11px/1.6 ui-monospace,Consolas,monospace;
+  color:#8effc0;background:rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.12);border-radius:8px;padding:5px 8px;display:none}
+#diag.show{display:block}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="wallpaper"></div>
+  <div id="deco"></div>
+
+  <div class="desk-icons">
+    <div class="desk-icon"><div class="glyph">🖥️</div>此电脑</div>
+    <div class="desk-icon"><div class="glyph">🗑️</div>回收站</div>
+    <div class="desk-icon"><div class="glyph">💬</div>微信</div>
+  </div>
+
+  <div class="fakewin" id="fakewin">
+    <div class="bar"><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span>
+      <span style="margin-left:8px">记事本 —— 普通窗口</span></div>
+    <div class="body">这是普通窗口，用于演示 z 序：<br>挂件应当被它<b style="color:#dfe6ff">完整遮住</b>，而不是浮在窗口之上。<br>点开"演示窗口覆盖"开关即可看到效果。</div>
+  </div>
+
+  <!-- ================= 程序文件夹挂件（液态玻璃） ================= -->
+  <div id="widget" data-expand="down" data-grid="3x3">
+    <div class="tile" id="tile" title="单击展开 / 收起"></div>
+    <div class="panel" id="panel">
+      <div class="grid" id="grid"><div class="drop-line" id="dropline"></div></div>
+      <div class="dots" id="dots"></div>
+    </div>
+  </div>
+
+  <!-- 设置面板（v2 新增） -->
+  <div id="settings">
+    <div class="in">
+      <h3>MacFolder 设置 <em>玻璃面板 · 单层</em></h3>
+      <div class="srow">
+        <span class="lb">外观<span class="hint">跟随系统 / 强制深浅</span></span>
+        <span class="seg" id="segTheme"><i data-v="dark" class="on">深色</i><i data-v="light">浅色</i></span>
+      </div>
+      <div class="srow">
+        <span class="lb">悬停展开<span class="hint">默认关；开启后悬停 400ms 展开</span></span>
+        <span class="sw" id="swHover"></span>
+      </div>
+      <div class="srow">
+        <span class="lb">折射强度<span class="hint" id="iorTxt">折射率 n = 1.42 · 边缘带 14 DIP</span></span>
+        <span class="sl" id="slIor"><span class="fill"></span><span class="kn"></span></span>
+      </div>
+      <div class="srow">
+        <span class="lb">网格<span class="hint">每页项数与面板尺寸联动</span></span>
+        <span class="seg" id="segGrid"><i data-v="3x3" class="on">3×3</i><i data-v="4x4">4×4</i><i data-v="5x4">5×4</i></span>
+      </div>
+      <div class="srow">
+        <span class="lb">开机自启<span class="hint">需你明确同意才会写入；默认关</span></span>
+        <span class="sw" id="swAuto"></span>
+      </div>
+      <div class="sbtns">
+        <button class="sbtn" id="btnCancel">取消</button>
+        <button class="sbtn primary" id="btnSave">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 开源玻璃控件演示条（直接套用第三方组件，贴在壁纸上以避开"玻璃叠玻璃"） -->
+  <div id="controls">
+    <span class="cap">开源玻璃控件（直接套用 @avenra/liquid-glass v1.2.0 · MIT）</span>
+    <div class="in">
+      <div class="col"><b>开关</b><button id="ctlSwitch"></button></div>
+      <div class="col"><b>滑块</b><div id="ctlSlider"></div></div>
+      <div class="col"><b>按钮</b><button id="ctlButton"></button></div>
+      <div class="col"><b>输入框</b><div id="ctlInput"></div></div>
+    </div>
+  </div>
+
+  <!-- 材质对照：折射开 vs 关 -->
+  <div id="mat">
+    <div class="card" id="matA">传统毛玻璃（v1 材质）<small>blur(30px) saturate(180%) · 背景不可弯折</small></div>
+    <div class="card" id="matB">液态玻璃（v2 材质）<small>Snell 折射位移 + 镜面边缘光<br>注意边缘：身后的色带被真实弯折</small></div>
+  </div>
+
+  <div id="ctx"></div>
+  <div id="toast"><span id="toastText"></span></div>
+  <div id="spec"></div>
+  <div id="legend"></div>
+  <div id="diag"></div>
+
+  <div class="taskbar" id="taskbar">
+    <div class="tb-content">
+      <div class="tb-btn">⊞</div><div class="tb-btn">🔍</div><div class="tb-btn">📁</div>
+      <div class="tb-btn">🌐</div><div class="tb-btn">💬</div><div class="tb-btn">🎮</div>
+    </div>
+  </div>
+  <div class="tray"><span>🔊</span><span>📶</span><span>🔋</span><span id="clock">12:26</span></div>
+
+  <div id="hud">
+    <b>MacFolder UI 样板 v2 · 液态玻璃</b>
+    <button id="btnToggle">展开 / 收起</button>
+    <span class="sep"></span>
+    <span>网格</span>
+    <button data-grid="3x3" class="on">3×3</button>
+    <button data-grid="4x4">4×4</button>
+    <button data-grid="5x4">5×4</button>
+    <span class="sep"></span>
+    <button id="btnTheme">深色</button>
+    <button id="btnExpandDir">向下展开</button>
+    <span class="sep"></span>
+    <button id="btnStrength">折射：克制</button>
+    <button id="btnGlass">折射：开</button>
+    <button id="btnSettings">设置面板</button>
+    <button id="btnControls">玻璃控件</button>
+    <button id="btnMat">材质对照</button>
+    <span class="sep"></span>
+    <button id="btnHover">悬停展开：关</button>
+    <button id="btnWin">演示窗口覆盖</button>
+    <button id="btnSpec">规格标注</button>
+    <button id="btnAdd">模拟拖入</button>
+    <button id="btnMissing">模拟目标丢失</button>
+    <button id="btnEmpty">演示空态</button>
+  </div>
+</div>
+
+<script src="../third_party/liquid-glass/liquid-glass.umd.min.js" integrity="sha256-BlwfvduV/DGUXz1KQdhtdZC8ZHDLJroZrTthpddN+9g="></script>
+<script>
+/* ============================================================
+   状态机（与 v1 完全一致）
+   Collapsed ⇄ Expanding ⇄ Expanded ⇄ Collapsing
+   Expanded → Paging / ContextMenu / Dragging / Launching
+   ============================================================ */
+const ITEMS = [
+  {n:'Steam',       e:'🎮', c:'linear-gradient(160deg,#2f6df6,#1b3fa8)'},
+  {n:'Epic Games',  e:'🕹️', c:'linear-gradient(160deg,#5a5f6b,#2c2f36)'},
+  {n:'网易云音乐',   e:'🎵', c:'linear-gradient(160deg,#ff4d4d,#a81616)'},
+  {n:'Microsoft Edge', e:'🌐', c:'linear-gradient(160deg,#2ad1c9,#0a7ea4)'},
+  {n:'微信',        e:'💬', c:'linear-gradient(160deg,#37d05f,#128c3a)'},
+  {n:'Excel',       e:'📊', c:'linear-gradient(160deg,#25a55f,#0f6b3a)'},
+  {n:'PowerPoint',  e:'📽️', c:'linear-gradient(160deg,#e2643a,#a63c17)'},
+  {n:'OneNote',     e:'📝', c:'linear-gradient(160deg,#8a5cf6,#4b2a9c)'},
+  {n:'Outlook',     e:'📧', c:'linear-gradient(160deg,#2b8cf0,#12539c)'},
+  {n:'Clash Verge', e:'🧩', c:'linear-gradient(160deg,#3b4a63,#1d2533)'},
+  {n:'图吧工具箱',   e:'🧰', c:'linear-gradient(160deg,#6a7a8c,#39434f)'},
+  {n:'必剪',        e:'🎬', c:'linear-gradient(160deg,#ff7a3d,#b23a12)'},
+  {n:'DeskBox',     e:'🗂️', c:'linear-gradient(160deg,#4aa8ff,#12518f)'},
+  {n:'这是一个名字特别长的快捷方式示例', e:'🔧', c:'linear-gradient(160deg,#8d99ae,#4b5563)'}
+];
+const CAP = {'3x3':9,'4x4':16,'5x4':20};
+
+/* 液态玻璃参数预设（克制版默认；strong 仅用于对比） */
+const PRESETS = {
+  soft:   {bezelWidth:14, glassThickness:72,  refractiveIndex:1.42, blur:0.32, saturation:1.15, specularSlope:0.80},
+  strong: {bezelWidth:26, glassThickness:120, refractiveIndex:1.78, blur:0.75, saturation:1.45, specularSlope:1.00}
+};
+const state = { expanded:false, grid:'3x3', page:0, theme:'dark', dir:'down',
+                hoverExpand:false, missing:false, empty:false, focus:0, kbFocus:false, animating:false,
+                strength:'soft', glass:true, settings:false, controls:false, mat:false, noLegend:false };
+
+const $ = s => document.querySelector(s);
+const widget=$('#widget'), tile=$('#tile'), grid=$('#grid'), dots=$('#dots'),
+      panel=$('#panel'), ctx=$('#ctx'), toast=$('#toast'), spec=$('#spec'), legend=$('#legend'),
+      settings=$('#settings'), controls=$('#controls'), mat=$('#mat'), diag=$('#diag');
+
+/* 尺寸常量唯一真源：从 :root CSS 变量读取，避免 JS/CSS 各存一份导致漂移
+   （改任一侧 → 面板实测尺寸 ≠ 公式值 → 命中测试与位置持久化出错） */
+const SZ = (() => {
+  const cs = getComputedStyle(document.documentElement);
+  const px = v => parseInt(v, 10) || 0;
+  return {
+    cell:        px(cs.getPropertyValue('--cell')),
+    gap:         px(cs.getPropertyValue('--gap')),
+    pad:         px(cs.getPropertyValue('--pad')),
+    tile:        px(cs.getPropertyValue('--tile')),
+    panelBottom: px(cs.getPropertyValue('--panel-bottom')),
+    dotsArea:    px(cs.getPropertyValue('--dots-area')),
+  };
+})();
+/* 文本转义：名称等用户可控数据必须作为纯文本渲染，防 HTML 注入
+   （产品端名称来自 .lnk / 文件名，中文/emoji/特殊字符都合法） */
+function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+/* ============================================================
+   第三方库接入层：把 createLiquidGlass 包成"可按需开关/改参"的注册表
+   ============================================================ */
+const LG = window.LiquidGlass || null;
+const glassHandles = {};                 // key -> handle
+const glassDiag = {api: !!LG, backend:'none', applied:[], errors:[]};
+
+function glassOpts(extra){
+  const p = PRESETS[state.strength];
+  return Object.assign({}, p, extra || {});
+}
+function applyGlass(key, target, extra){
+  if(!state.glass || !LG || !LG.createLiquidGlass) return;
+  const el = (typeof target === 'string') ? $(target) : target;
+  if(!el) return;
+  if(glassHandles[key]){ try{ glassHandles[key].destroy(); }catch(e){} delete glassHandles[key]; }
+  try{
+    glassHandles[key] = LG.createLiquidGlass(el, glassOpts(extra));
+    if(glassDiag.applied.indexOf(key) < 0) glassDiag.applied.push(key);
+  }catch(e){ glassDiag.errors.push(key + ':' + (e && e.message || e)); }
+}
+/* 面板玻璃必须"按需创建"：收起态 panel 是 display:none，clientWidth=0，
+   此时建玻璃会拿到 100×100 的错误位移图。所以只在它可见时才建，建好后交给库的 ResizeObserver 跟随尺寸。 */
+function ensureTileGlass(){
+  if(!state.glass || !LG || !LG.createLiquidGlass) return;
+  if(glassHandles.tile){ refreshGlass('tile'); return; }
+  applyGlass('tile','#tile');
+}
+function ensurePanelGlass(){
+  if(!state.glass || !LG || !LG.createLiquidGlass) return;
+  if(glassHandles.panel){ refreshGlass('panel'); return; }
+  if(getComputedStyle(panel).display === 'none') return;
+  applyGlass('panel','#panel');
+}
+function refreshGlass(key){
+  const h = glassHandles[key];
+  if(h && h.refresh) { try{ h.refresh(); }catch(e){ glassDiag.errors.push('refresh '+key); } }
+}
+function destroyGlass(key){
+  const h = glassHandles[key];
+  if(h){ try{ h.destroy(); }catch(e){} delete glassHandles[key]; }
+}
+/* 后端探测：Chromium 才有 backdrop-filter:url()，其余浏览器只有模糊降级 */
+function probeBackend(){
+  if(!LG) { glassDiag.backend = 'library-missing'; return; }
+  if(LG.supportsBackdropFilter && LG.supportsBackdropFilter()) glassDiag.backend = 'svg-refraction';
+  else glassDiag.backend = 'blur-fallback';
+}
+function renderDiag(){
+  diag.textContent = 'glass=' + (state.glass?'on':'off') + ' | backend=' + glassDiag.backend +
+    ' | strength=' + state.strength + ' | applied=[' + glassDiag.applied.join(',') + ']' +
+    (glassDiag.errors.length ? ' | ERR=' + glassDiag.errors.join(';') : '');
+}
+
+/* ============================================================
+   背景装饰：让折射可辨（不含产品语义）
+   ============================================================ */
+(function deco(){
+  const d = $('#deco');
+  const blob = (x,y,s,c) => `<div class="blob" style="left:${x}px;top:${y}px;width:${s}px;height:${s}px;background:${c}"></div>`;
+  const rings = (x,y,s,w) => `<div class="ring" style="left:${x}px;top:${y}px;width:${s}px;height:${s}px;border-width:${w||10}px"></div>`;
+  /* 结构（圆环/条纹）刻意压在挂件与面板将要占据的区域上，否则折射看不出来 */
+  d.innerHTML =
+    blob(120, 300, 420, 'radial-gradient(circle at 35% 35%, #ff5f7e, rgba(255,95,126,0) 70%)') +
+    blob(240, 470, 360, 'radial-gradient(circle at 40% 40%, #ffd166, rgba(255,209,102,0) 70%)') +
+    blob(620, 330, 430, 'radial-gradient(circle at 40% 40%, #22d3ee, rgba(34,211,238,0) 70%)') +
+    blob(900, 210, 400, 'radial-gradient(circle at 40% 40%, #a78bfa, rgba(167,139,250,0) 70%)') +
+    rings(40, 340, 300, 12) +          /* 压住收起态图标 + 面板上半 */
+    rings(300, 470, 380, 9) +          /* 压住面板下半 */
+    rings(700, 110, 300, 10) +
+    `<div class="band" style="top:264px"></div>` +
+    `<div class="band" style="top:452px;transform:rotate(7deg)"></div>` +
+    `<div class="band" style="top:700px;transform:rotate(-6deg)"></div>` +
+    `<div class="txt" style="left:250px;top:520px;font-size:58px">LIQUID GLASS</div>`;
+})();
+
+/* ============================================================
+   布局计算（与 v1 完全一致：尺寸不变，只换材质）
+   ============================================================ */
+function cols(){ return parseInt(state.grid.split('x')[0],10); }
+function rows(){ return parseInt(state.grid.split('x')[1],10); }
+/* v2 修正：空态面板实测宽 224（2 格 + 间距 + 内边距），但 v1 的 panelW() 仍按列数返回 324，
+   导致"包围盒比面板宽 100 DIP"的空洞（影响命中测试与位置持久化）。这里让空态与实现一致。 */
+function panelW(){ if(state.empty) return 2*SZ.cell + SZ.gap + 2*SZ.pad; const c=cols(); return c*SZ.cell + (c-1)*SZ.gap + 2*SZ.pad; }
+function panelH(){ const r = state.empty ? 1 : rows(); return SZ.pad + r*SZ.cell + (r-1)*SZ.gap + SZ.panelBottom + SZ.dotsArea; }
+
+function applyLayout(){
+  const c=cols(), r=rows(), pw=panelW(), ph=panelH(), gap=SZ.gap, T=SZ.tile;
+  grid.style.gridTemplateColumns = state.empty ? 'auto' : `repeat(${c},${SZ.cell}px)`;
+  grid.style.gridTemplateRows    = state.empty ? 'auto' : `repeat(${r},${SZ.cell}px)`;
+  widget.style.setProperty('--panel-w', pw+'px');
+  widget.style.setProperty('--panel-h', ph+'px');
+  if(!state.expanded){ widget.style.width=T+'px'; widget.style.height=T+'px'; }
+  else if(state.dir==='down'){ widget.style.width=Math.max(pw,T)+'px'; widget.style.height=(T+gap+ph)+'px'; }
+  else { widget.style.width=(T+gap+pw)+'px'; widget.style.height=Math.max(T,ph)+'px'; }
+  widget.dataset.expand = state.dir;
+  requestAnimationFrame(()=>{ ensureTileGlass(); ensurePanelGlass(); });
+}
+
+/* ============================================================
+   渲染
+   ============================================================ */
+function renderTile(){
+  const cap = Math.min(CAP[state.grid], 9);
+  const list = state.empty ? [] : ITEMS.slice(0, cap);
+  /* ⚠⚠ 这里【绝不能】用 tile.innerHTML='' 重建图标 —— 这是一处已实测复现的点击缺陷根因：
+     那样会删掉用户正点中的那个 .mini 节点；click 事件随后冒泡到 document 时，
+     ev.target 已是"脱离文档的节点"，于是"点击外部收起"的判定 widget.contains(ev.target)
+     必然为 false → 刚展开就被立刻收起，表现为"点图标没反应、点间隙才灵"。
+     改为**原地更新**这 9 个 .mini：节点身份不变，库注入的玻璃层（.lg-inner/.lg-clone/svg）
+     也一并保留，顺带省掉每次展开重建玻璃的开销。
+     回归用例见 design/selftest-v2.ps1 的"点击展开"检查。 */
+  let minis = tile.querySelectorAll('.mini');
+  if(minis.length !== 9){
+    minis.forEach(m=>m.remove());
+    for(let i=0;i<9;i++){
+      const d=document.createElement('div'); d.className='mini'; tile.appendChild(d);
+    }
+    minis = tile.querySelectorAll('.mini');
+  }
+  for(let i=0;i<9;i++){
+    const d=minis[i], it=list[i];
+    d.className='mini'+(it?'':' empty');
+    d.style.background = it ? it.c : '';
+    d.textContent = it ? it.e : '';
+  }
+  tile.title = state.empty ? '空文件夹：把快捷方式拖进来' : `单击展开（${(state.empty?0:ITEMS.length)} 项）`;
+}
+function renderGrid(){
+  const per = CAP[state.grid];
+  const total = state.empty ? 0 : ITEMS.length;
+  const pages = Math.max(1, Math.ceil(total/per));
+  state.page = Math.min(state.page, pages-1);
+  grid.innerHTML='';
+  if(state.empty){
+    const e=document.createElement('div'); e.className='emptystate';
+    e.innerHTML='空文件夹<br><span style="opacity:.7">把桌面上的快捷方式拖进来</span>';
+    grid.appendChild(e); dots.innerHTML=''; renderLegend(); return;
+  }
+  const slice = ITEMS.slice(state.page*per, state.page*per+per);
+  slice.forEach((it,idx)=>{
+    const cell=document.createElement('div');
+    cell.className='cell'+(state.missing && idx===2 ? ' missing':'')+((state.kbFocus && state.focus===idx)?' focused':'');
+    cell.dataset.idx=idx;
+    const ic=document.createElement('div'); ic.className='ic'; ic.style.background=it.c; ic.textContent=it.e;
+    const nm=document.createElement('div'); nm.className='nm'; nm.textContent=it.n;
+    cell.appendChild(ic); cell.appendChild(nm);
+    wire(cell,it,idx);
+    grid.appendChild(cell);
+  });
+  dots.innerHTML='';
+  if(pages>1) for(let p=0;p<pages;p++){
+    const d=document.createElement('div'); d.className='dot'+(p===state.page?' on':'');
+    d.onclick=ev=>{ev.stopPropagation();state.page=p;renderGrid();};
+    dots.appendChild(d);
+  }
+  renderLegend();
+}
+function renderLegend(){
+  const total = state.empty?0:ITEMS.length;
+  const per=CAP[state.grid], pages=Math.max(1,Math.ceil(total/per));
+  const p = PRESETS[state.strength];
+  legend.innerHTML = `<b>MacFolder UI 样板 v2 · 液态玻璃</b> · 状态：<b>${state.expanded?'展开':'收起'}</b><br>
+    <span class="k">网格</span>${state.grid}（每页 ${per} 格，共 ${total} 项，第 ${state.page+1}/${pages} 页）<br>
+    <span class="k">主题</span>${state.theme==='dark'?'深色':'浅色'} ·
+    <span class="k">展开方向</span>${state.dir==='down'?'向下':'向右'} ·
+    <span class="k">锚点</span>图标左上角固定<br>
+    <span class="k">玻璃</span>${state.glass?'开':'关（对照）'} · ${state.strength==='soft'?'克制':'强折射'}：
+    n=${p.refractiveIndex} · 边缘带 ${p.bezelWidth} · 厚度 ${p.glassThickness} · blur ${p.blur} · sat ${p.saturation}<br>
+    <span class="k">后端</span>${glassDiag.backend}${glassDiag.backend==='blur-fallback'?'（该浏览器无位移折射，已降级）':''}<br>
+    <span class="k">动效</span>展开 300ms cubic-bezier(.16,1,.3,1) / 收起 220ms / 悬停 90ms · 控件用弹簧`;
+  legend.style.display = state.noLegend ? 'none' : 'block';
+  renderDiag();
+}
+
+/* ============================================================
+   交互逻辑（与 v1 一致）
+   ============================================================ */
+function wire(cell,it,idx){
+  cell.onclick = ev=>{ state.focus=idx; launch(it, ev); };
+  cell.oncontextmenu = ev=>{ ev.preventDefault(); ev.stopPropagation(); openItemMenu(ev,it,idx); };
+  cell.draggable = true;
+  cell.ondragstart = ev=>{ cell.classList.add('dragging'); ev.dataTransfer.setData('text/plain', String(idx)); };
+  cell.ondragend = ()=> cell.classList.remove('dragging');
+  cell.ondragover = ev=>{ ev.preventDefault(); const r=cell.getBoundingClientRect(); const before = ev.clientX < r.left+r.width/2; showDropLine(cell, before); };
+  cell.ondrop = ev=>{ ev.preventDefault(); hideDropLine(); toastMsg('已在面板内重新排序（插入到「'+it.n+'」之前）'); };
+}
+function launch(it, ev){
+  if(state.missing){ toastMsg('「'+it.n+'」目标已丢失：是否移除？'); return; }
+  let msg='启动「'+it.n+'」';
+  if(ev && ev.ctrlKey) msg='打开「'+it.n+'」所在文件夹';
+  if(ev && ev.shiftKey) msg='以管理员身份运行「'+it.n+'」（将弹 UAC）';
+  toastMsg(msg);
+  if(!(ev && (ev.ctrlKey||ev.shiftKey))) setTimeout(()=>setExpanded(false), 180);
+}
+function setExpanded(v){
+  if(state.expanded===v) return;
+  state.expanded=v;
+  if(v){ widget.classList.add('expanded','animating'); widget.classList.remove('settled');
+         requestAnimationFrame(()=>requestAnimationFrame(()=>{ widget.classList.remove('animating'); widget.classList.add('settled'); }));
+         renderTile(); renderGrid();
+  } else {
+    widget.classList.remove('expanded','settled','animating');
+    ctx.classList.remove('show'); hideDropLine();
+    renderTile();
+  }
+  applyLayout(); renderLegend();
+  if(v) ensurePanelGlass();
+}
+function toastMsg(t){
+  $('#toastText').textContent=t; toast.classList.add('show');
+  if(!glassHandles['toast']) applyGlass('toast','#toast'); else refreshGlass('toast');
+  clearTimeout(toastMsg._t); toastMsg._t=setTimeout(()=>toast.classList.remove('show'),1500);
+}
+function showDropLine(cell, before){
+  const dr=$('#dropline'), gr=grid.getBoundingClientRect(), r=cell.getBoundingClientRect();
+  dr.style.left=((before? r.left-gr.left-5 : r.right-gr.left+2))+'px'; dr.classList.add('show');
+}
+function hideDropLine(){ $('#dropline').classList.remove('show'); }
+
+function openItemMenu(ev,it,idx){
+  ctx.innerHTML = `
+    <div class="mi">打开「${esc(it.n)}」<span class="k">Enter</span></div>
+    <div class="mi">打开所在文件夹<span class="k">Ctrl+单击</span></div>
+    <div class="mi">以管理员身份运行<span class="k">Shift+单击</span></div>
+    <div class="sep"></div>
+    <div class="mi">重命名…</div>
+    <div class="mi">更换图标…</div>
+    <div class="mi">在面板内排序…</div>
+    <div class="sep"></div>
+    <div class="mi">从面板移除</div>
+    <div class="mi" style="color:#ff8080">删除快捷方式</div>`;
+  ctx.classList.add('show');
+  ctx.style.left=Math.min(ev.clientX, innerWidth-224)+'px';
+  ctx.style.top=Math.min(ev.clientY, innerHeight-320)+'px';
+  applyGlass('ctx','#ctx');
+  [...ctx.children].forEach(c=>c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); });
+}
+function openPanelMenu(ev){
+  ctx.innerHTML = `<div class="mi">展开 / 收起</div><div class="mi">新建程序文件夹…</div>
+    <div class="sep"></div><div class="mi">排序：自定义 / 名称 / 最近使用</div>
+    <div class="mi">设置…</div><div class="sep"></div><div class="mi">退出</div>`;
+  ctx.classList.add('show');
+  ctx.style.left=Math.min(ev.clientX, innerWidth-240)+'px';
+  ctx.style.top=Math.min(ev.clientY, innerHeight-300)+'px';
+  applyGlass('ctx','#ctx');
+  [...ctx.children].forEach(c=>c.onclick=()=>{ ctx.classList.remove('show'); toastMsg('菜单动作（样板仅演示）'); });
+}
+
+tile.onclick = ()=> setExpanded(!state.expanded);
+tile.oncontextmenu = ev=>{ ev.preventDefault(); if(state.expanded) openPanelMenu(ev); else toastMsg('右键菜单：展开 / 新建文件夹 / 设置（收起态在图标上右键）'); };
+panel.oncontextmenu = ev=>{ if(ev.target===panel||ev.target===grid){ ev.preventDefault(); openPanelMenu(ev);} };
+/* ⚠ "点击是否落在挂件/菜单/设置面板内部"必须用**事件派发时快照**的 composedPath() 判定。
+   原因：ev.target 可能在任何重渲染之后已经脱离文档，此时 node.contains(ev.target) 必然为 false，
+   会把"自己人"误判成"外部点击"→ 刚展开就被收起（v1/v2 都踩过，见 renderTile() 的注释）。
+   composedPath() 在派发瞬间固化路径，节点随后被移除也不影响判定。
+   无 composedPath 的老浏览器退回 contains(ev.target)（此时上面的原地更新已能兜住）。 */
+function pathHas(node, ev){
+  if(ev.composedPath) return ev.composedPath().indexOf(node) >= 0;
+  return node.contains(ev.target);
+}
+document.addEventListener('click', ev=>{
+  if(!pathHas(widget,ev) && !pathHas(ctx,ev) && !pathHas(settings,ev)) {
+    ctx.classList.remove('show');
+    if(state.expanded) setExpanded(false);
+  }
+});
+document.addEventListener('keydown', ev=>{
+  if(ev.target.closest('input,textarea,select,[contenteditable]')) return;
+  if(ev.key==='Escape'){ ctx.classList.remove('show'); hideSettings(); setExpanded(false); }
+  if(!state.expanded) return;
+  const per=CAP[state.grid], total=state.empty?0:ITEMS.length, pages=Math.max(1,Math.ceil(total/per));
+  if(ev.key==='ArrowRight'){ state.kbFocus=true; state.page=(state.page+1)%pages; renderGrid(); }
+  if(ev.key==='ArrowLeft'){ state.kbFocus=true; state.page=(state.page-1+pages)%pages; renderGrid(); }
+  if(ev.key==='ArrowDown'){ state.kbFocus=true; state.focus=(state.focus+cols())%Math.max(1,per); renderGrid(); }
+  if(ev.key==='ArrowUp'){ state.kbFocus=true; state.focus=(state.focus-cols()+per)%Math.max(1,per); renderGrid(); }
+  if(ev.key==='Enter'){ const it=ITEMS[state.page*per+state.focus]; if(it) launch(it); }
+  if(/^[1-9]$/.test(ev.key)){ const it=ITEMS[state.page*per+(+ev.key-1)]; if(it) launch(it); }
+});
+panel.addEventListener('wheel', ev=>{
+  const per=CAP[state.grid], pages=Math.max(1,Math.ceil((state.empty?0:ITEMS.length)/per));
+  if(pages<2) return;
+  ev.preventDefault();
+  state.page=(state.page+(ev.deltaY>0?1:-1)+pages)%pages; renderGrid();
+},{passive:false});
+let hoverTimer=null;
+tile.addEventListener('mouseenter',()=>{ if(state.hoverExpand && !state.expanded) hoverTimer=setTimeout(()=>setExpanded(true),400); });
+tile.addEventListener('mouseleave',()=>{ clearTimeout(hoverTimer); });
+
+/* ============================================================
+   设置面板（v2 新增）：玻璃底板 + 克制自绘控件
+   ============================================================ */
+function showSettings(v){
+  state.settings = (v===undefined) ? !state.settings : !!v;
+  settings.classList.toggle('show', state.settings);
+  if(state.settings){ applyGlass('settings','#settings'); }
+  $('#btnSettings').classList.toggle('on', state.settings);
+}
+function hideSettings(){ showSettings(false); }
+$('#swHover').onclick = ()=>{ $('#swHover').classList.toggle('on'); $('#btnHover').click(); };
+$('#swAuto').onclick  = ()=>{ $('#swAuto').classList.toggle('on'); toastMsg('开机自启：样板不写入系统（需你明确同意）'); };
+$('#segTheme').onclick = ev=>{ const v=ev.target.dataset.v; if(!v) return;
+  [...ev.currentTarget.children].forEach(x=>x.classList.toggle('on',x===ev.target));
+  if((v==='light') !== (state.theme==='light')) $('#btnTheme').click(); };
+$('#segGrid').onclick = ev=>{ const v=ev.target.dataset.v; if(!v) return;
+  [...ev.currentTarget.children].forEach(x=>x.classList.toggle('on',x===ev.target));
+  state.grid=v; state.page=0; state.focus=0;
+  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x.dataset.grid===v));
+  applyLayout(); renderTile(); renderGrid(); };
+$('#btnCancel').onclick = ()=> hideSettings();
+$('#btnSave').onclick = ()=>{ hideSettings(); toastMsg('设置已保存（样板仅演示）'); };
+(function slider(){
+  const sl=$('#slIor'), fill=sl.querySelector('.fill'), kn=sl.querySelector('.kn');
+  let v=35;
+  const paint=()=>{ fill.style.width=v+'%'; kn.style.left=v+'%';
+    const n=(1.20 + v/100*0.60).toFixed(2);
+    $('#iorTxt').textContent='折射率 n = '+n+' · 边缘带 '+Math.round(8+v/100*20)+' DIP'; };
+  const set=ev=>{ const r=sl.getBoundingClientRect(); v=Math.max(0,Math.min(100,(ev.clientX-r.left)/r.width*100)); paint(); };
+  sl.addEventListener('pointerdown',e=>{ sl.setPointerCapture(e.pointerId); set(e); 
+    const mv=e2=>set(e2), up=()=>{ sl.removeEventListener('pointermove',mv); sl.removeEventListener('pointerup',up); sl.removeEventListener('pointercancel',up); };
+    sl.addEventListener('pointermove',mv); sl.addEventListener('pointerup',up); sl.addEventListener('pointercancel',up); });
+  paint();
+})();
+
+/* ============================================================
+   开源玻璃控件演示条（直接套用第三方组件）
+   ============================================================ */
+function mountControls(){
+  if(!LG) return;
+  if(controls.dataset.mounted) return;
+  try{
+    if(LG.createLiquidSwitch){
+      const sw = LG.createLiquidSwitch('#ctlSwitch', {checked:false});
+      sw.on('change', ({checked})=> toastMsg('开源玻璃开关：'+(checked?'开':'关')));
+    }
+    if(LG.createLiquidSlider){
+      LG.createLiquidSlider('#ctlSlider', {min:0,max:100,value:45})
+        .on('change', ({value})=> toastMsg('开源玻璃滑块：'+Math.round(value)));
+    }
+    if(LG.createLiquidButton){
+      LG.createLiquidButton('#ctlButton', {label:'液态按钮'})
+        .on('click', ()=> toastMsg('开源玻璃按钮：clicked'));
+    }
+    if(LG.createLiquidInput){
+      LG.createLiquidInput('#ctlInput', {placeholder:'输入程序名…'});
+    }
+    controls.dataset.mounted='1';
+  }catch(e){ glassDiag.errors.push('controls:'+(e&&e.message||e)); }
+}
+function showControls(v){
+  state.controls = (v===undefined) ? !state.controls : !!v;
+  controls.classList.toggle('show', state.controls);
+  /* 本容器刻意不上玻璃（见 CSS 注释），只挂载开源控件让它们各自折射 */
+  if(state.controls){ mountControls(); }
+  $('#btnControls').classList.toggle('on', state.controls);
+}
+/* 材质对照：A = 传统毛玻璃（v1），B = 液态玻璃（v2） */
+function showMat(v){
+  state.mat = (v===undefined) ? !state.mat : !!v;
+  mat.classList.toggle('show', state.mat);
+  if(state.mat){ applyGlass('matB','#matB'); }
+  $('#btnMat').classList.toggle('on', state.mat);
+}
+
+/* ============================================================
+   HUD 控制
+   ============================================================ */
+$('#btnToggle').onclick = ()=> setExpanded(!state.expanded);
+document.querySelectorAll('#hud [data-grid]').forEach(b=>b.onclick=()=>{
+  state.grid=b.dataset.grid; state.page=0; state.focus=0;
+  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x===b));
+  applyLayout(); renderTile(); renderGrid();
+});
+$('#btnTheme').onclick = ()=>{ state.theme = state.theme==='dark'?'light':'dark';
+  document.body.classList.toggle('theme-light', state.theme==='light');
+  $('#btnTheme').textContent = state.theme==='dark'?'深色':'浅色';
+  [...$('#segTheme').children].forEach(x=>x.classList.toggle('on', x.dataset.v===state.theme));
+  reapplyAllGlass(); renderLegend(); };
+$('#btnExpandDir').onclick = ()=>{ state.dir = state.dir==='down'?'right':'down';
+  $('#btnExpandDir').textContent = state.dir==='down'?'向下展开':'向右展开'; applyLayout(); renderLegend(); };
+$('#btnHover').onclick = ()=>{ state.hoverExpand=!state.hoverExpand;
+  $('#btnHover').textContent='悬停展开：'+(state.hoverExpand?'开':'关'); $('#btnHover').classList.toggle('on',state.hoverExpand);
+  $('#swHover').classList.toggle('on', state.hoverExpand); };
+$('#btnWin').onclick = ()=>{ $('#fakewin').classList.toggle('show'); widget.classList.toggle('behind'); };
+$('#btnSpec').onclick = ()=>{ spec.classList.toggle('show'); drawSpec(); $('#btnSpec').classList.toggle('on', spec.classList.contains('show')); };
+$('#btnAdd').onclick = ()=>{ toastMsg('已加入 1 个快捷方式（样板演示）；实际由 IDropTarget 接收 CF_HDROP'); };
+$('#btnMissing').onclick = ()=>{ state.missing=!state.missing;
+  $('#btnMissing').textContent = state.missing?'恢复目标':'模拟目标丢失';
+  if(!state.expanded) setExpanded(true); else renderGrid(); };
+$('#btnEmpty').onclick = ()=>{ state.empty=!state.empty;
+  $('#btnEmpty').textContent = state.empty?'退出空态':'演示空态';
+  if(!state.expanded) setExpanded(true); else { renderTile(); renderGrid(); } };
+$('#btnStrength').onclick = ()=>{ state.strength = state.strength==='soft'?'strong':'soft';
+  $('#btnStrength').textContent = state.strength==='soft'?'折射：克制':'折射：强';
+  $('#btnStrength').classList.toggle('on', state.strength==='strong');
+  reapplyAllGlass(); renderLegend(); };
+$('#btnGlass').onclick = ()=>{ state.glass = !state.glass;
+  $('#btnGlass').textContent = state.glass?'折射：开':'折射：关';
+  $('#btnGlass').classList.toggle('on', !state.glass);
+  if(state.glass) reapplyAllGlass(); else { Object.keys(glassHandles).forEach(destroyGlass); glassDiag.applied=[]; }
+  renderLegend(); };
+$('#btnSettings').onclick = ()=> showSettings();
+$('#btnControls').onclick = ()=> showControls();
+$('#btnMat').onclick = ()=> showMat();
+
+/* 主题/强度变化后：玻璃需要重新生成（材质颜色与位移参数都变了） */
+function reapplyAllGlass(){
+  if(!state.glass) return;
+  const map = {tile:'#tile', panel:'#panel', taskbar:'#taskbar', ctx:'#ctx', toast:'#toast',
+               settings:'#settings', matB:'#matB'};
+  Object.keys(map).forEach(k=>{
+    const el=$(map[k]);
+    if(!el) return;
+    const visible = getComputedStyle(el).display !== 'none';
+    if(!visible) return;
+    if(glassHandles[k]) destroyGlass(k);
+    applyGlass(k, map[k]);
+  });
+}
+
+/* ============================================================
+   规格标注（v2：玻璃物理参数 + 产品端 Direct2D 效果映射）
+   ============================================================ */
+function drawSpec(){
+  if(!spec.classList.contains('show')){ spec.innerHTML=''; return; }
+  const t=tile.getBoundingClientRect();
+  const g=state.expanded? grid.getBoundingClientRect():null;
+  const cell=state.expanded? grid.querySelector('.cell'):null;
+  const cr=cell? cell.getBoundingClientRect():null;
+  const dr=dots.getBoundingClientRect();
+  const p=PRESETS[state.strength];
+  const parts=[];
+  const box=(r,cls='')=>`<div class="guide ${cls}" style="left:${r.left-3}px;top:${r.top-3}px;width:${r.width+6}px;height:${r.height+6}px"></div>`;
+  const line=(x1,y1,x2,y2,w=1)=>`<div class="gline" style="left:${Math.min(x1,x2)}px;top:${Math.min(y1,y2)}px;width:${Math.max(Math.abs(x2-x1),w)}px;height:${Math.max(Math.abs(y2-y1),w)}px"></div>`;
+  const lab=(x,y,txt,d2d)=>`<div class="glabel${d2d?' d2d':''}" style="left:${x}px;top:${y}px;transform:translate(0,-50%)">${txt}</div>`;
+
+  parts.push(box(t,'round'));
+  const list=[
+    ['图标 96×96 · 圆角 24（连续圆角）· 玻璃体 + 3×3 微预览（24/4/8）',0],
+    ['玻璃折射：bezelWidth '+p.bezelWidth+' · glassThickness '+p.glassThickness+' · n='+p.refractiveIndex,0],
+    ['→ Direct2D：CLSID_D2D1GaussianBlur → DISPLACEMENTMAP(scale='+Math.round(p.glassThickness*0.9)+', X=R, Y=G)',1],
+    ['表面：feColorMatrix saturate '+p.saturation+' → Direct2D CLSID_D2D1Saturation',1],
+    ['镜面边缘光 specularSlope '+p.specularSlope+' → Direct2D feComposite/feBlend 等价（Composite/Blend）',1],
+    ['阴影 0 14 38 rgba(0,0,0,.42) · 顶缘高光 inset 0 1 1 rgba(255,255,255,.60)',0],
+    ['锚点：图标左上角固定；下方空间不足则向上生长（位置逻辑不变）',0]
+  ];
+  if(g){
+    parts.push(box(g));
+    if(cr) parts.push(box(cr));
+    parts.push(box(dr));
+    list.push(
+      ['面板：单层玻璃（禁止玻璃叠玻璃）· 圆角 30 · 内边距 16 · 无实底色板',0],
+      ['网格 '+state.grid+' · 格子 '+SZ.cell+'×'+SZ.cell+' · 间距 '+SZ.gap+'（面板 '+panelW()+' × '+panelH()+' DIP，与 v1 尺寸完全一致）',0],
+      ['条目：图标 48 · 名称 11/14 两行 · 悬停=玻璃高光（内高光 + 7% 描边），不再叠第二层玻璃',0],
+      ['分页圆点 6 · 间距 8 · 当前页 scale 1.15',0],
+      ['动效：展开 300ms cubic-bezier(.16,1,.3,1)（弹簧感）· 收起 220ms · 悬停 90ms · 按压 .96',0],
+      ['产品端抓帧：玻璃需采样身后像素 → DXGI 桌面复制（IDXGIOutputDuplication）后按区域做上述效果链',1],
+      ['键盘焦点环 2px rgba(10,132,255,.95)（仅键盘导航时出现）',0]
+    );
+  } else {
+    list.push(['单击图标 → 展开；单击网格项 → 启动（启动后 180ms 自动收起）',0],
+              ['Esc / 单击面板外 → 收起；右键 → 菜单；滚轮 / ←→ → 翻页',0],
+              ['收起态图标含 3×3 微预览：保持"文件夹"身份（与 v1 一致）',0]);
+  }
+  const x0=(g? g.right : t.right)+18, y0=t.top;
+  parts.push(line((g? g.right : t.right)+2, y0, x0-6, y0, 2));
+  list.forEach((row,i)=> parts.push(lab(x0, y0+i*21, row[0], row[1])));
+  spec.innerHTML=parts.join('');
+}
+
+/* ============================================================
+   启动：URL 参数（兼容 v1，并新增 v2 参数）
+   ============================================================ */
+const q = new URLSearchParams(location.search);
+if(q.get('grid') && CAP[q.get('grid')]){ state.grid=q.get('grid');
+  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x.dataset.grid===state.grid));
+  [...$('#segGrid').children].forEach(x=>x.classList.toggle('on', x.dataset.v===state.grid)); }
+if(q.get('theme')==='light'){ state.theme='light'; document.body.classList.add('theme-light'); $('#btnTheme').textContent='浅色';
+  [...$('#segTheme').children].forEach(x=>x.classList.toggle('on', x.dataset.v==='light')); }
+if(q.get('expand')==='right'){ state.dir='right'; $('#btnExpandDir').textContent='向右展开'; }
+if(q.get('strength')==='strong'){ state.strength='strong'; $('#btnStrength').textContent='折射：强'; $('#btnStrength').classList.add('on'); }
+if(q.get('glass')==='0'){ state.glass=false; $('#btnGlass').textContent='折射：关'; $('#btnGlass').classList.add('on'); }
+const pos = (q.get('pos')||'120,430').split(',').map(Number);
+widget.style.left=pos[0]+'px'; widget.style.top=pos[1]+'px';
+
+probeBackend();
+applyLayout(); renderTile(); renderGrid();
+
+/* 顶层玻璃元素（#taskbar 始终可见；#toast 延迟到首次显示时再施加，避免对 opacity:0 元素白付一次滤镜成本） */
+if(state.glass){ applyGlass('taskbar','#taskbar'); }
+
+if(q.get('state')==='expanded'){ widget.classList.add('expanded','settled'); state.expanded=true; applyLayout(); renderTile(); renderGrid(); }
+if(q.get('hover')==='1'){ state.hoverExpand=true; $('#btnHover').textContent='悬停展开：开'; $('#btnHover').classList.add('on'); $('#swHover').classList.add('on'); }
+if(q.get('missing')==='1'){ state.missing=true; $('#btnMissing').textContent='恢复目标'; }
+if(q.get('empty')==='1'){ state.empty=true; $('#btnEmpty').textContent='退出空态'; }
+if(q.get('spec')==='1'){ spec.classList.add('show'); $('#btnSpec').classList.add('on'); }
+if(q.get('win')==='1'){ $('#fakewin').classList.add('show'); widget.classList.add('behind'); }
+if(q.get('settings')==='1'){ showSettings(true); }
+if(q.get('controls')==='1'){ showControls(true); }
+if(q.get('mat')==='1'){ showMat(true); }
+if(q.get('diag')==='1'){ diag.classList.add('show'); }
+if(q.get('legend')==='0'){ state.noLegend=true; legend.style.display='none'; }
+if(q.get('hud')==='0'){ $('#hud').style.display='none'; diag.style.display='none'; }
+
+/* 所有参数就位后统一重绘（保证截图反映最终状态） */
+applyLayout(); renderTile(); renderGrid(); ensureTileGlass(); ensurePanelGlass();
+if(spec.classList.contains('show')) drawSpec();
+window.addEventListener('resize', ()=>{ applyLayout(); if(spec.classList.contains('show')) drawSpec(); });
+setInterval(()=>{ const d=new Date(); $('#clock').textContent=d.toTimeString().slice(0,5); },1000);
+/* ---------- 内置点击回归自测（仅 ?clicktest=1 时运行；不影响任何截图） ----------
+   为什么必须内置：点击展开曾因"重渲染删掉被点节点 + contains(ev.target) 误判为外部点击"
+   而失效（v1/v2 同病，点图标无效、点间隙才灵）。这里把该缺陷钉成可复跑的用例，
+   design/selftest-v2.ps1 会调用它并把结果读回来。 */
+function runClickSelfTest(){
+  const w = widget, tileEl = tile;
+  const clickOn = el => el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));
+  const resetAll = () => document.body.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,view:window}));
+  const wasExpanded = state.expanded;
+  const out = { steps: [] };
+  const step = (name, prepare, expect) => {
+    resetAll();
+    const target = prepare();
+    clickOn(target);
+    const after = w.classList.contains('expanded');
+    out.steps.push({ name, after, expect, targetConnected: target.isConnected, pass: after === expect });
+  };
+  step('点 mini 图标 → 应展开',   () => tileEl.querySelector('.mini'), true);
+  step('点图标间隙(.tile) → 应展开', () => tileEl, true);
+  step('已展开时点 mini 图标 → 应收起', () => { setExpanded(true); return tileEl.querySelector('.mini'); }, false);
+  resetAll();
+  if(wasExpanded) setExpanded(true);
+  out.pass = out.steps.every(s => s.pass);
+  return out;
+}
+if(q.get('clicktest')==='1'){
+  setTimeout(()=>{
+    try { window.__MF.clickTest = runClickSelfTest(); }
+    catch(e){ window.__MF.clickTest = { pass:false, error:String((e && e.message) || e) }; }
+    document.title = 'MacFolder UI 样板 v2 | ' + JSON.stringify(window.__MF);
+  }, 900);
+}
+
+(function selfReport(){
+/* 供渲染脚本读取的运行时自证（DOM dump 可查）——自检用，不参与视觉 */
+  const inner = panel.querySelector('.lg-inner');
+  const cs = getComputedStyle(document.body);
+  window.__MF = { version:'v2', glass:state.glass, strength:state.strength,
+                  backend:glassDiag.backend, applied:glassDiag.applied.slice(), errors:glassDiag.errors.slice(),
+                  theme:state.theme, bodyClass:document.body.className || '(none)',
+                  label:cs.getPropertyValue('--label').trim(),
+                  glassTint:cs.getPropertyValue('--glass-tint').trim(),
+                  panelInnerBg: inner ? getComputedStyle(inner).backgroundColor : 'NO-INNER',
+                  panelInnerFilter: inner ? (getComputedStyle(inner).backdropFilter || getComputedStyle(inner).webkitBackdropFilter || 'none') : 'NO-INNER',
+                  matBInnerFilter: (function(){ var m=document.querySelector('#matB .lg-inner'); return m ? (getComputedStyle(m).backdropFilter || getComputedStyle(m).webkitBackdropFilter || 'none') : 'NO-INNER'; })(),
+                  panelBox:[ (inner?inner.clientWidth:0), (inner?inner.clientHeight:0) ],
+                  size:[panel.clientWidth, panel.clientHeight],
+                  gridCols:grid.style.gridTemplateColumns,
+                  nCells:grid.querySelectorAll('.cell').length };
+  document.title = 'MacFolder UI 样板 v2 | ' + JSON.stringify(window.__MF);
+})();
+</script>
+</body>
+</html>
