@@ -9,7 +9,13 @@
      出处与哈希见 third_party/liquid-glass/PROVENANCE.md
      作用域：仅本设计样板；产品端（C++/Direct2D）零依赖自绘
      ============================================================ -->
-<link rel="stylesheet" href="../third_party/liquid-glass/liquid-glass.css" integrity="sha256-u9T0r16Tr6T9l+OcFQW6dMu08/O3iDXu/rd8z+XctNU=">
+<!-- ⚠ 刻意【不加】integrity(SRI)：Chromium 会拦截 file:// 下带 SRI 的子资源
+     （响应属于 opaque origin，校验无法完成 → JS/CSS 整个不加载）。
+     实测后果：从磁盘直接打开本样板时 LiquidGlass=undefined、库 CSS 也不生效，
+     即"完全没有液态玻璃"。本样板的首要用法正是双击打开 + 无头渲染(file://)，故移除 SRI。
+     供应链完整性改由 third_party/liquid-glass/PROVENANCE.md 的哈希记录保证；
+     若将来改为经 HTTP 提供样板，可按该处哈希补回 integrity。详见 PROVENANCE.md §5。 -->
+<link rel="stylesheet" href="../third_party/liquid-glass/liquid-glass.css">
 
 <style>
 /* ============================================================
@@ -455,7 +461,7 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Microsoft YaHei UI",
   </div>
 </div>
 
-<script src="../third_party/liquid-glass/liquid-glass.umd.min.js" integrity="sha256-BlwfvduV/DGUXz1KQdhtdZC8ZHDLJroZrTthpddN+9g="></script>
+<script src="../third_party/liquid-glass/liquid-glass.umd.min.js"></script>
 <script>
 /* ============================================================
    状态机（与 v1 完全一致）

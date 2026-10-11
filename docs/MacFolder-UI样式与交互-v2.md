@@ -346,6 +346,17 @@
 ② 通过 `!important` 覆盖开关 / 滑块"滑块"的**背景不透明度**（§4 规则 2）。
 （另有一处浅色主题下的 `background` 颜色覆盖：`.theme-light .lg-switch-track` / `.lg-slider-track`，同样只改颜色不改尺寸。）
 
+> **⚠ 不要给第三方 JS/CSS 加 SRI（`integrity`）—— 2026-10-11 实测的回归教训。**
+> Chromium **会拦截 `file://` 下带 SRI 的子资源**（file:// 响应属 opaque origin，完整性校验无法完成），
+> 于是整份 JS/CSS 不加载：`typeof LiquidGlass === 'undefined'`、`backend=library-missing`、
+> 库 CSS 也不生效 —— 现象就是"样板完全没有液态玻璃"。
+> 受控实验（同一样板，唯一差别是有无 `integrity`）：去掉后 `backend=svg-refraction`、库 CSS 生效、
+> `document.styleSheets.length` 由 1 变 2；**而声明的哈希本身完全正确**，失效与内容无关。
+> 加上 SRI 的当时代价：自检 5/8 失败、已交付的 11 张效果图无法从源码复现。
+> 移除后自检恢复 **8/8 + 点击 3/3 全绿**、重出图与交付图**逐像素一致（平均 |Δ| = 0.000/765）**。
+> 供应链完整性由 [../third_party/liquid-glass/PROVENANCE.md](../third_party/liquid-glass/PROVENANCE.md) 的哈希记录保证；
+> **仅当样板改为经 HTTP 提供时**，才可按该处哈希补回 `integrity`。
+
 ---
 
 ## 9. 样板文件与复现方式

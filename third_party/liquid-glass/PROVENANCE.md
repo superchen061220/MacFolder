@@ -68,7 +68,28 @@
 - 其位移图算法是**纯 CPU 数学**（`compute1D` Snell 定律 128 采样 → `compute2D` 绕圆角矩形铺开 → `computeSpecular` 边缘镜面光 → `imageDataToURL`），
   无 GPU 依赖，可原样移植为 C++。**这是本库相对其他候选（React/WebGL/WebGPU 系）的关键优势。**
 
-## 5. 升级 / 移除指引
+## 5. 样板引用方式：**不要**给这两份文件加 SRI（`integrity`）
+
+**结论：本目录的 JS/CSS 在样板里必须用普通 `<script src>` / `<link rel="stylesheet">` 引用，不得添加 `integrity` 属性。**
+
+**原因（实测，2026-10-11）**：Chromium **会拦截 `file://` 下带 SRI 的子资源** —— file:// 的响应属于 opaque origin，完整性校验无法完成，于是整个资源不加载。
+
+受控实验（同一份样板，唯一差别是去掉 `integrity`）：
+
+| 版本 | `typeof LiquidGlass` | `window.__MF.backend` | 库 CSS 是否生效（`.lg-clone{contain:strict}`） | `document.styleSheets.length` |
+|---|---|---|---|---|
+| 带 `integrity`（哈希声明**完全正确**） | `undefined` | `library-missing` | 否（`contain:none`） | 1 |
+| 去掉 `integrity`（其余完全相同） | `object` | `svg-refraction` | 是（`contain:strict`） | 2 |
+
+> 声明的哈希本身没有写错：实测 `liquid-glass.umd.min.js` = `BlwfvduV/DGUXz1KQdhtdZC8ZHDLJroZrTthpddN+9g=`、`liquid-glass.css` = `u9T0r16Tr6T9l+OcFQW6dMu08/O3iDXu/rd8z+XctNU=`，与文件逐字节相符。
+> 失效纯粹来自 `file://` + SRI 的组合，与文件内容无关。
+
+**后果（当天真实发生过）**：加上 SRI 后，样板从磁盘直接打开时**完全没有液态玻璃**（只有 CSS 模糊降级），`design/selftest-v2.ps1` 出现 5/8 失败（`backend=library-missing`），且已交付的 11 张效果图**无法再从源码复现**。移除 SRI 后自检恢复 8/8 + 点击 3/3 全绿、退出码 0，重出图与交付图**逐像素一致（平均 |Δ| = 0.000/765）**。
+
+**供应链完整性由什么保证**：本文 §1–§2 的 tarball 与文件 SHA-256 记录（升级时逐项核对），而不是 SRI。
+**如果将来改为经 HTTP 提供样板**：可以按 §2 的哈希补回 `integrity`（HTTP 响应不透明性问题消失），此时 SRI 才是有效控制。
+
+## 6. 升级 / 移除指引
 
 - **升级**：重新下载对应版本 tarball，核对 tarball 与文件哈希后改写本文表格；**不得只替换文件而不改本记录**。
 - **移除**：删除本目录即可，样板将失去折射（会退化为 CSS 模糊降级），产品不受影响。
