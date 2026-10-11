@@ -48,30 +48,30 @@
 
 ### R1 · P0 止损（先修，修完门禁才可信）
 
-- [ ] **KI-001**（P0）收起路径抛异常 + 留 **324×440 透明吃点击矩形** + 拖拽插入线失效 → 清空 `#grid` 后挂回 `#dropline`（或只删 `.cell`）+ 两个 helper 加空值兜底 + `applyLayout();renderLegend();` 提到 `hideDropLine()` 之前
-- [ ] **KI-002**（P0）门禁可打印 `FAIL` 却 exit 0 → `selftest-v2.ps1:104` 补 `$bad++` + 断言 `steps.Count -ge 3`
-- [ ] **R1 判据**：`tools/prove-gate-can-fail.ps1` 输出 **PROOF PASS**（此刻为 PROOF FAIL），且 `tools/regression.ps1` 全绿
+- [x] **KI-001**（P0）收起路径抛异常 + 留 **324×440 透明吃点击矩形** + 拖拽插入线失效 → 清空 `#grid` 后挂回 `#dropline`（或只删 `.cell`）+ 两个 helper 加空值兜底 + `applyLayout();renderLegend();` 提到 `hideDropLine()` 之前
+- [x] **KI-002**（P0）门禁可打印 `FAIL` 却 exit 0 → `selftest-v2.ps1:104` 补 `$bad++` + 断言 `steps.Count -ge 3`
+- [x] **R1 判据**：`tools/prove-gate-can-fail.ps1` 输出 **PROOF PASS**（此刻为 PROOF FAIL），且 `tools/regression.ps1` 全绿
 
 ### R2 · 门禁可信化
 
-- [ ] **KI-004** 尺寸 / 网格断言缺失：`$j.size`、`$j.gridCols`、收起态尺寸做等式断言（期望值取 `panelW()/panelH()` 公式与规格表）
-- [ ] **KI-005** 用例 7 → **13 个 URL**（补 04 规格标注 / 06 窗口覆盖 / 07 目标丢失 / 08 向右展开 / 09 设置面板 / 10 玻璃控件）+ 数字陈述改为"13 用例 + 1 组点击回归"
-- [ ] **KI-012** 脚本健壮性 6 项：解析失败不得沿用上一条数据、`errors` 缺键即失败、空用例表即失败、`01` 换真断言、临时文件唯一名 + `try/finally`、Edge stderr 单独落盘
-- [ ] **KI-013** 渲染确定性：样板加 `?clock=HH:mm` 固定时钟，并把"逐像素一致"改为"除右下 24×9 px 时钟区外一致"
-- [ ] **R2 判据**：**三种故意破坏**（改期望尺寸 / 改期望主题 / 坏 `clickTest`）都能让门禁变红
+- [x] **KI-004** 尺寸 / 网格断言缺失：`$j.size`、`$j.gridCols`、收起态尺寸做等式断言（期望值取 `panelW()/panelH()` 公式与规格表）
+- [x] **KI-005** 用例 7 → **13 个 URL**（补 04 规格标注 / 06 窗口覆盖 / 07 目标丢失 / 08 向右展开 / 09 设置面板 / 10 玻璃控件）+ 数字陈述改为"13 用例 + 1 组点击回归"
+- [x] **KI-012** 脚本健壮性 6 项：解析失败不得沿用上一条数据、`errors` 缺键即失败、空用例表即失败、`01` 换真断言、临时文件唯一名 + `try/finally`、Edge stderr 单独落盘
+- [x] **KI-013** 渲染确定性：样板加 `?clock=HH:mm` 固定时钟，并把"逐像素一致"改为"除右下 24×9 px 时钟区外一致"
+- [x] **R2 判据**：**三种故意破坏**（改期望尺寸 / 改期望主题 / 坏 `clickTest`）都能让门禁变红
 
 ### R3 · 样板行为修复
 
-- [ ] **KI-003** HUD / 控件条 / 材质页纳入"内部点击"集合或各按钮 `stopPropagation` → 恢复展开/收起与网格/主题切换的净效果
-- [ ] **KI-014**（13 条）过渡动画从未运行 · `?grid=` 原型链绕过 · `missing` 全局状态按单条目渲染 · 设置面板读数与 `PRESETS` 不符且滑块不改参数 · z 序重叠 295×130 · `data-grid` 不同步 · "中间截断"标注与 `line-clamp` 不符 · `--t-page` 死 token · 拖放与 `#btnAdd` 只改提示不改数据 · `reapplyAllGlass` 可见性判据 · 键盘守卫 `closest` 兜底 · 自证串更新
-- [ ] **KI-018** 重复/冗余代码顺带清理（`applyLayout();renderTile();renderGrid();` 连续 3 次、`.mini` 重复声明）
-- [ ] **R3 判据**：13 用例 + 点击回归全绿；HUD 点"展开/收起"净效果非零；`?grid=constructor` 不再毁面板；过渡在 `--screenshot` 下实测存在（`--dump-dom` 结论须交叉验证）
+- [x] **KI-003** HUD / 控件条 / 材质页纳入"内部点击"集合或各按钮 `stopPropagation` → 恢复展开/收起与网格/主题切换的净效果
+- [x] **KI-014**（13 条）过渡动画从未运行 · `?grid=` 原型链绕过 · `missing` 全局状态按单条目渲染 · 设置面板读数与 `PRESETS` 不符且滑块不改参数 · z 序重叠 295×130 · `data-grid` 不同步 · "中间截断"标注与 `line-clamp` 不符 · `--t-page` 死 token · 拖放与 `#btnAdd` 只改提示不改数据 · `reapplyAllGlass` 可见性判据 · 键盘守卫 `closest` 兜底 · 自证串更新
+- [x] **KI-018** 重复/冗余代码顺带清理（`applyLayout();renderTile();renderGrid();` 连续 3 次、`.mini` 重复声明）
+- [x] **R3 判据**：13 用例 + 点击回归全绿；HUD 点"展开/收起"净效果非零；`?grid=constructor` 不再毁面板；过渡在 `--screenshot` 下实测存在（`--dump-dom` 结论须交叉验证）
 
 ### R4 · 契约与文档剩余项
 
 - [ ] **KI-009** `.gitattributes` 增 `third_party/** text eol=lf`，并在**全新克隆 + 工作区**两侧核对三份哈希与 PROVENANCE §2 相符
-- [ ] **KI-015** README 许可证口径与目录树、`.gitignore`（补 `*.dll`、删冗余行）、`LICENSE` 权利主体、PROVENANCE 补上游路径与 CSS 实际位置
-- [ ] **KI-020**（可选）在审查报告 v1 文件头补"三条更正"标注
+- [x] **KI-015** README 许可证口径与目录树、`.gitignore`（补 `*.dll`、删冗余行）、`LICENSE` 权利主体、PROVENANCE 补上游路径与 CSS 实际位置
+- [x] **KI-020**（可选）在审查报告 v1 文件头补"三条更正"标注
 - [ ] **R 轮收尾**：证据归档 + 打 tag **`v0.2-design-baseline`**
 
 > **有意延后**：KI-017 无障碍（`tabindex`/`role`/`aria`）—— 样板端不修，改在**产品端 B4/B7b** 验收；KI-019 DeskBox 残留自启项 —— 等你决定是否清理。

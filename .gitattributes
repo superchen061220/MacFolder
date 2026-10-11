@@ -37,3 +37,6 @@ CMakeLists.txt text eol=lf
 # 字体
 *.ttf   binary
 *.otf   binary
+
+# 第三方目录（npm 产物，钉 LF，防 autocrlf 产生整文件 diff）
+third_party/** text eol=lf

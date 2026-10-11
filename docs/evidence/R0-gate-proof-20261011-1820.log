@@ -1,0 +1,32 @@
+# 证据: R0-gate-proof
+命令: pwsh -NoProfile -File tools/prove-gate-can-fail.ps1 -Batch R0 -Break clicktest
+环境: PowerShell 7.6.6 / 夹具目录 C:\Users\19155\AppData\Local\Temp\mf-gate-proof-91a829c9
+时间: 2026-10-11 18:20
+--- 原始输出开始 ---
+注入: -Break clicktest → 已把 [window.__MF.clickTest = runClickSelfTest();] 替换为 throw（命中 1 次）
+
+[控制组] exit=2
+    | FAIL 11 材质对照          取不到自证字段
+    | FAIL 对照:折射关闭          取不到自证字段
+    | FAIL 5x4 网格           取不到自证字段
+    | 
+    | --- 点击回归（点图标是否真能展开）---
+    | FAIL 点击回归：取不到自证字段
+    | 
+    | 自检失败项: 14
+
+[实验组] exit=2
+    | FAIL 11 材质对照          取不到自证字段
+    | FAIL 对照:折射关闭          取不到自证字段
+    | FAIL 5x4 网格           取不到自证字段
+    | 
+    | --- 点击回归（点图标是否真能展开）---
+    | FAIL 点击回归：取不到自证字段
+    | 
+    | 自检失败项: 14
+
+控制组报绿（exit 0 且含 [自检全部通过]）: False
+实验组报红（exit ≠ 0）:                     True
+--- 原始输出结束 ---
+结论: fail（PROOF FAIL · 门禁不可信，登记 known-issues）
+  → 控制组未报绿：先修环境/样板基线，再看门禁结论

@@ -34,4 +34,3 @@ compile_commands.json
 /.workbuddy/
 # keep milestone evidence tracked
 !docs/evidence/**
-!docs/evidence/*.log

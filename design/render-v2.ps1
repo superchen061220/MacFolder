@@ -50,10 +50,15 @@ $fail = 0
 foreach ($s in $shots) {
   $out = Join-Path $PSScriptRoot $s.f
   if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Force }
-  $url = $base + $s.q
+  $errLog = Join-Path $env:TEMP ('mf-render-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.err')
+  # KI-013：统一挂固定时钟，重出图可与归档 PNG 逐像素对比（除右下 24x9 px 时钟区外一致）
+  $url = $base + $s.q + '&clock=12:26'
   & $edge '--headless=new' '--disable-gpu' '--hide-scrollbars' '--force-device-scale-factor=1' `
           '--virtual-time-budget=4000' ("--window-size={0},{1}" -f $Width, $Height) `
-          ("--user-data-dir={0}" -f $profile) ("--screenshot={0}" -f $out) $url 2>&1 | Out-Null
+          ("--user-data-dir={0}" -f $profile) ("--screenshot={0}" -f $out) $url 2> $errLog | Out-Null
+  Remove-Item -LiteralPath $errLog -Force -ErrorAction SilentlyContinue
+  # 渲染脚本健壮性：只看 Test-Path 不查退出码会被"Edge 已退出但没出图"骗过
+  if ($LASTEXITCODE -ne 0) { Write-Output ("FAIL {0,-44} — Edge 退出码 {1}" -f $s.f, $LASTEXITCODE); $fail++; continue }
   if (Test-Path -LiteralPath $out) {
     $f = Get-Item -LiteralPath $out
     Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue

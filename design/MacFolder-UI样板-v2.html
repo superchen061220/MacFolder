@@ -41,7 +41,7 @@
      见 docs/液态玻璃原生落地路径备忘-v1.md。 */
 
   /* ── 动效 tokens（v2：弹簧取代部分 bezier）────────────── */
-  --t-expand:300ms; --t-collapse:220ms; --t-hover:90ms; --t-press:120ms; --t-page:220ms;
+  --t-expand:300ms; --t-collapse:220ms; --t-hover:90ms; --t-press:120ms;
   --e-spring:cubic-bezier(.16,1,.3,1); --e-out:cubic-bezier(.4,0,.6,1); --e-soft:ease-out;
 
   /* ── 玻璃材质颜色 tokens —— 深色（默认）───────────────── */
@@ -168,9 +168,9 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Microsoft YaHei UI",
 .tile:active{transform:scale(.955);transition-duration:var(--t-press)}
 .mini{width:var(--mini);height:var(--mini);border-radius:6px;display:grid;place-items:center;font-size:14px;
   position:relative;z-index:5;                     /* 必须高于 .lg-inner(z-index:3) */
-  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);
+  transition:opacity 140ms var(--e-soft), transform 140ms var(--e-soft)}
 .mini.empty{background:rgba(255,255,255,.05);box-shadow:none}
-.mini{transition:opacity 140ms var(--e-soft), transform 140ms var(--e-soft)}
 
 /* 展开面板：单层玻璃（绝不在玻璃里再叠玻璃——Apple 同款约束，也是产品端成本约束） */
 .panel{position:absolute;display:none;border-radius:var(--panel-radius);
@@ -184,8 +184,8 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Microsoft YaHei UI",
 #widget[data-expand="down"] .panel{left:0;top:calc(var(--tile) + 8px)}
 #widget[data-expand="right"] .panel{left:calc(var(--tile) + 8px);top:0}
 #widget.expanded .panel{display:block}
-#widget.expanded.animating .panel{transition:opacity var(--t-expand) var(--e-spring), transform var(--t-expand) var(--e-spring)}
-#widget.expanded.animating .panel{opacity:1;transform:scale(1)}
+#widget.expanded.animating .panel{opacity:1;transform:scale(1);
+  transition:opacity var(--t-expand) var(--e-spring), transform var(--t-expand) var(--e-spring)}
 #widget.expanded.settled .panel{opacity:1;transform:scale(1)}
 
 .grid{display:grid;gap:var(--gap);position:relative;z-index:5}
@@ -281,7 +281,8 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Microsoft YaHei UI",
    所以这里只用普通半透明底板，让控件的折射采样到壁纸。
    ⚠ 也【不覆盖】库组件的尺寸：库把 160×67 / 330×60 / 340×60 等尺寸硬编码进
    位移图生成与弹簧位移，改 CSS 会让"位移图尺寸 ≠ 元素尺寸"而错位。 */
-#controls{position:absolute;left:34px;bottom:70px;z-index:52;display:none;padding:18px 20px 14px;border-radius:22px;
+#controls{position:absolute;left:34px;bottom:70px;z-index:85;display:none;padding:18px 20px 14px;border-radius:22px;
+  /* KI-014：z 从 52 提到 85，高于 #legend(80) —— 修"图例压住开源控件条 295×130"重叠 */
   background:rgba(10,14,26,.30);border:1px solid rgba(255,255,255,.14);box-shadow:0 10px 30px rgba(0,0,0,.30)}
 #controls.show{display:flex;gap:20px;align-items:flex-end}
 #controls .in{display:flex;gap:20px;align-items:flex-end}
@@ -310,9 +311,10 @@ html,body{margin:0;height:100%;overflow:hidden;font-family:"Microsoft YaHei UI",
 #mat .card{position:absolute;width:360px;height:230px;border-radius:26px;display:grid;place-items:center;
   color:#fff;font-size:15px;font-weight:600;text-align:center;line-height:1.9;text-shadow:0 2px 8px rgba(0,0,0,.7)}
 #mat .card small{display:block;font-size:11.5px;font-weight:400;opacity:.85}
-#matA{left:120px;top:300px;background:rgba(28,28,30,.55);backdrop-filter:blur(30px) saturate(180%);
+/* KI-014：卡片右移避开挂件默认位置(120,430)，消除"默认位置只剩 4 DIP 余量" */
+#matA{left:560px;top:300px;background:rgba(28,28,30,.55);backdrop-filter:blur(30px) saturate(180%);
   border:1px solid rgba(255,255,255,.14);box-shadow:var(--drop)}
-#matB{left:560px;top:300px;box-shadow:var(--drop)}
+#matB{left:1000px;top:300px;box-shadow:var(--drop)}
 
 /* 规格标注层 */
 #spec{position:absolute;inset:0;z-index:30;pointer-events:none;display:none}
@@ -651,7 +653,9 @@ function renderGrid(){
   const total = state.empty ? 0 : ITEMS.length;
   const pages = Math.max(1, Math.ceil(total/per));
   state.page = Math.min(state.page, pages-1);
+  const dr = $('#dropline');
   grid.innerHTML='';
+  grid.appendChild(dr);   /* KI-001：innerHTML 清空会删掉 #dropline，须在清空前保存引用再挂回（拖拽插入线/收起路径都依赖它） */
   if(state.empty){
     const e=document.createElement('div'); e.className='emptystate';
     e.innerHTML='空文件夹<br><span style="opacity:.7">把桌面上的快捷方式拖进来</span>';
@@ -660,7 +664,7 @@ function renderGrid(){
   const slice = ITEMS.slice(state.page*per, state.page*per+per);
   slice.forEach((it,idx)=>{
     const cell=document.createElement('div');
-    cell.className='cell'+(state.missing && idx===2 ? ' missing':'')+((state.kbFocus && state.focus===idx)?' focused':'');
+    cell.className='cell'+(state.missing ? ' missing':'')+((state.kbFocus && state.focus===idx)?' focused':'');
     cell.dataset.idx=idx;
     const ic=document.createElement('div'); ic.className='ic'; ic.style.background=it.c; ic.textContent=it.e;
     const nm=document.createElement('div'); nm.className='nm'; nm.textContent=it.n;
@@ -700,10 +704,23 @@ function wire(cell,it,idx){
   cell.onclick = ev=>{ state.focus=idx; launch(it, ev); };
   cell.oncontextmenu = ev=>{ ev.preventDefault(); ev.stopPropagation(); openItemMenu(ev,it,idx); };
   cell.draggable = true;
-  cell.ondragstart = ev=>{ cell.classList.add('dragging'); ev.dataTransfer.setData('text/plain', String(idx)); };
+  const per = CAP[state.grid];
+  const gidx = ()=> state.page*per + idx;              /* 页内 idx → 全局索引（跨页拖放语义正确） */
+  cell.ondragstart = ev=>{ cell.classList.add('dragging'); ev.dataTransfer.setData('text/plain', String(gidx())); };
   cell.ondragend = ()=> cell.classList.remove('dragging');
   cell.ondragover = ev=>{ ev.preventDefault(); const r=cell.getBoundingClientRect(); const before = ev.clientX < r.left+r.width/2; showDropLine(cell, before); };
-  cell.ondrop = ev=>{ ev.preventDefault(); hideDropLine(); toastMsg('已在面板内重新排序（插入到「'+it.n+'」之前）'); };
+  /* KI-014：拖放此前只改提示不改数据。这里按"插入到目标之前"真正重排 ITEMS（演示级，
+     产品端由 IDropTarget 接收 CF_HDROP 管理）。 */
+  cell.ondrop = ev=>{ ev.preventDefault(); hideDropLine();
+    const from = parseInt(ev.dataTransfer.getData('text/plain'),10);
+    const to = gidx();
+    if(!isNaN(from) && from!==to && from>=0 && from<ITEMS.length && to>=0 && to<ITEMS.length){
+      const [m]=ITEMS.splice(from,1);
+      ITEMS.splice(to - (from<to?1:0), 0, m);
+      renderGrid();
+      toastMsg('已在面板内重新排序（插入到「'+it.n+'」之前）');
+    }
+  };
 }
 function launch(it, ev){
   if(state.missing){ toastMsg('「'+it.n+'」目标已丢失：是否移除？'); return; }
@@ -716,16 +733,32 @@ function launch(it, ev){
 function setExpanded(v){
   if(state.expanded===v) return;
   state.expanded=v;
-  if(v){ widget.classList.add('expanded','animating'); widget.classList.remove('settled');
-         requestAnimationFrame(()=>requestAnimationFrame(()=>{ widget.classList.remove('animating'); widget.classList.add('settled'); }));
-         renderTile(); renderGrid();
+  if(v){
+    widget.classList.add('expanded','animating'); widget.classList.remove('settled');
+    /* KI-014：过渡动画此前从未真正运行 —— display:none→block 的同时 opacity 已按
+       .animating 规则置 1，没有起始帧可过渡。这里先强制起始帧（opacity 0/scale .93），
+       强制重排后再清内联样式，让 300ms 展开过渡真正发生；
+       .settled 在双 rAF 后加上（触发 cell 入场），.animating 保留到 340ms 动画结束再移除，
+       避免中途切回收起曲线导致动画"瞬跳完成"。 */
+    const p=panel;
+    p.style.opacity='0'; p.style.transform='scale(.93)';
+    void p.offsetWidth;
+    p.style.opacity=''; p.style.transform='';
+    requestAnimationFrame(()=>requestAnimationFrame(()=>{ widget.classList.add('settled'); }));
+    setTimeout(()=>widget.classList.remove('animating'), 340);
+    renderTile(); renderGrid();
+    applyLayout(); renderLegend();
+    ensurePanelGlass();
   } else {
     widget.classList.remove('expanded','settled','animating');
-    ctx.classList.remove('show'); hideDropLine();
+    ctx.classList.remove('show');
+    /* KI-001：收起路径先 applyLayout/renderLegend（把 widget 尺寸收回 96×96，消除展开态
+       324×440 透明命中盒对图标的遮挡），再隐藏插入线、重建图标。顺序反过来时若
+       dropline 缺失抛异常，尺寸将永远残留展开态。 */
+    applyLayout(); renderLegend();
+    hideDropLine();
     renderTile();
   }
-  applyLayout(); renderLegend();
-  if(v) ensurePanelGlass();
 }
 function toastMsg(t){
   $('#toastText').textContent=t; toast.classList.add('show');
@@ -733,10 +766,11 @@ function toastMsg(t){
   clearTimeout(toastMsg._t); toastMsg._t=setTimeout(()=>toast.classList.remove('show'),1500);
 }
 function showDropLine(cell, before){
-  const dr=$('#dropline'), gr=grid.getBoundingClientRect(), r=cell.getBoundingClientRect();
+  const dr=$('#dropline'); if(!dr) return;               /* KI-001：兜底，dropline 缺失时静默跳过 */
+  const gr=grid.getBoundingClientRect(), r=cell.getBoundingClientRect();
   dr.style.left=((before? r.left-gr.left-5 : r.right-gr.left+2))+'px'; dr.classList.add('show');
 }
-function hideDropLine(){ $('#dropline').classList.remove('show'); }
+function hideDropLine(){ const dr=$('#dropline'); if(dr) dr.classList.remove('show'); }
 
 function openItemMenu(ev,it,idx){
   ctx.innerHTML = `
@@ -780,13 +814,16 @@ function pathHas(node, ev){
   return node.contains(ev.target);
 }
 document.addEventListener('click', ev=>{
-  if(!pathHas(widget,ev) && !pathHas(ctx,ev) && !pathHas(settings,ev)) {
+  /* KI-003：HUD / 控件条 / 材质页属于"内部点击"集合，点它们不应触发外部收起 */
+  if(!pathHas(widget,ev) && !pathHas(ctx,ev) && !pathHas(settings,ev) &&
+     !pathHas($('#hud'),ev) && !pathHas($('#controls'),ev) && !pathHas($('#mat'),ev)) {
     ctx.classList.remove('show');
     if(state.expanded) setExpanded(false);
   }
 });
 document.addEventListener('keydown', ev=>{
-  if(ev.target.closest('input,textarea,select,[contenteditable]')) return;
+  const tgt = ev.target instanceof Element ? ev.target : document.activeElement;
+  if(tgt && tgt.closest && tgt.closest('input,textarea,select,[contenteditable]')) return;   /* KI-014：target 可能为文本节点，closest 需兜底 */
   if(ev.key==='Escape'){ ctx.classList.remove('show'); hideSettings(); setExpanded(false); }
   if(!state.expanded) return;
   const per=CAP[state.grid], total=state.empty?0:ITEMS.length, pages=Math.max(1,Math.ceil(total/per));
@@ -807,6 +844,15 @@ let hoverTimer=null;
 tile.addEventListener('mouseenter',()=>{ if(state.hoverExpand && !state.expanded) hoverTimer=setTimeout(()=>setExpanded(true),400); });
 tile.addEventListener('mouseleave',()=>{ clearTimeout(hoverTimer); });
 
+/* 网格切换的唯一入口（KI-014：data-grid 此前不同步；KI-018：三处重复的"改 grid+翻页+重绘"合并为一处） */
+function setGrid(v){
+  if(!v || !Object.prototype.hasOwnProperty.call(CAP, v)) return;
+  state.grid=v; state.page=0; state.focus=0;
+  widget.dataset.grid=v;
+  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x.dataset.grid===v));
+  [...$('#segGrid').children].forEach(x=>x.classList.toggle('on', x.dataset.v===v));
+  applyLayout(); renderTile(); renderGrid();
+}
 /* ============================================================
    设置面板（v2 新增）：玻璃底板 + 克制自绘控件
    ============================================================ */
@@ -824,18 +870,27 @@ $('#segTheme').onclick = ev=>{ const v=ev.target.dataset.v; if(!v) return;
   if((v==='light') !== (state.theme==='light')) $('#btnTheme').click(); };
 $('#segGrid').onclick = ev=>{ const v=ev.target.dataset.v; if(!v) return;
   [...ev.currentTarget.children].forEach(x=>x.classList.toggle('on',x===ev.target));
-  state.grid=v; state.page=0; state.focus=0;
-  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x.dataset.grid===v));
-  applyLayout(); renderTile(); renderGrid(); };
+  setGrid(v); };
 $('#btnCancel').onclick = ()=> hideSettings();
 $('#btnSave').onclick = ()=>{ hideSettings(); toastMsg('设置已保存（样板仅演示）'); };
 (function slider(){
   const sl=$('#slIor'), fill=sl.querySelector('.fill'), kn=sl.querySelector('.kn');
-  let v=35;
+  const nMin=1.20, nMax=1.80, bMin=8, bMax=28;
+  /* KI-014：滑块初始值从 PRESETS 反推（按 n 线性映射），未拖动时读数与 PRESETS 完全一致；
+     拖动后直接把折射率/边缘带写回当前预设并重建玻璃 —— 此前滑块只改文字、不改参数。 */
+  const fromN = n => Math.round((n-nMin)/(nMax-nMin)*100);
+  let v = fromN(PRESETS[state.strength].refractiveIndex);
+  let dirty = false;
   const paint=()=>{ fill.style.width=v+'%'; kn.style.left=v+'%';
-    const n=(1.20 + v/100*0.60).toFixed(2);
-    $('#iorTxt').textContent='折射率 n = '+n+' · 边缘带 '+Math.round(8+v/100*20)+' DIP'; };
-  const set=ev=>{ const r=sl.getBoundingClientRect(); v=Math.max(0,Math.min(100,(ev.clientX-r.left)/r.width*100)); paint(); };
+    const n=(nMin + v/100*(nMax-nMin)).toFixed(2);
+    const b = dirty ? Math.round(bMin + v/100*(bMax-bMin)) : PRESETS[state.strength].bezelWidth;
+    $('#iorTxt').textContent='折射率 n = '+n+' · 边缘带 '+b+' DIP'; };
+  const apply=()=>{ const p=PRESETS[state.strength];
+    const n=+(nMin + v/100*(nMax-nMin)).toFixed(2);
+    const b=Math.round(bMin + v/100*(bMax-bMin));
+    if(p.refractiveIndex!==n || p.bezelWidth!==b){ p.refractiveIndex=n; p.bezelWidth=b; if(state.glass) reapplyAllGlass(); }
+    renderLegend(); };
+  const set=ev=>{ const r=sl.getBoundingClientRect(); v=Math.max(0,Math.min(100,(ev.clientX-r.left)/r.width*100)); dirty=true; paint(); apply(); };
   sl.addEventListener('pointerdown',e=>{ sl.setPointerCapture(e.pointerId); set(e); 
     const mv=e2=>set(e2), up=()=>{ sl.removeEventListener('pointermove',mv); sl.removeEventListener('pointerup',up); sl.removeEventListener('pointercancel',up); };
     sl.addEventListener('pointermove',mv); sl.addEventListener('pointerup',up); sl.addEventListener('pointercancel',up); });
@@ -886,11 +941,7 @@ function showMat(v){
    HUD 控制
    ============================================================ */
 $('#btnToggle').onclick = ()=> setExpanded(!state.expanded);
-document.querySelectorAll('#hud [data-grid]').forEach(b=>b.onclick=()=>{
-  state.grid=b.dataset.grid; state.page=0; state.focus=0;
-  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x===b));
-  applyLayout(); renderTile(); renderGrid();
-});
+document.querySelectorAll('#hud [data-grid]').forEach(b=>b.onclick=()=>{ setGrid(b.dataset.grid); });
 $('#btnTheme').onclick = ()=>{ state.theme = state.theme==='dark'?'light':'dark';
   document.body.classList.toggle('theme-light', state.theme==='light');
   $('#btnTheme').textContent = state.theme==='dark'?'深色':'浅色';
@@ -903,7 +954,11 @@ $('#btnHover').onclick = ()=>{ state.hoverExpand=!state.hoverExpand;
   $('#swHover').classList.toggle('on', state.hoverExpand); };
 $('#btnWin').onclick = ()=>{ $('#fakewin').classList.toggle('show'); widget.classList.toggle('behind'); };
 $('#btnSpec').onclick = ()=>{ spec.classList.toggle('show'); drawSpec(); $('#btnSpec').classList.toggle('on', spec.classList.contains('show')); };
-$('#btnAdd').onclick = ()=>{ toastMsg('已加入 1 个快捷方式（样板演示）；实际由 IDropTarget 接收 CF_HDROP'); };
+/* KI-014：模拟拖入必须真正改数据（此前只改提示，与"拖放排序"同病） */
+$('#btnAdd').onclick = ()=>{ const n='新快捷方式 '+(ITEMS.length+1);
+  ITEMS.push({n:n, e:'📄', c:'linear-gradient(160deg,#9aa5b1,#55606b)'});
+  state.page=0; renderTile(); renderGrid();
+  toastMsg('已加入 1 个快捷方式（'+n+'）'); };
 $('#btnMissing').onclick = ()=>{ state.missing=!state.missing;
   $('#btnMissing').textContent = state.missing?'恢复目标':'模拟目标丢失';
   if(!state.expanded) setExpanded(true); else renderGrid(); };
@@ -931,8 +986,10 @@ function reapplyAllGlass(){
   Object.keys(map).forEach(k=>{
     const el=$(map[k]);
     if(!el) return;
-    const visible = getComputedStyle(el).display !== 'none';
-    if(!visible) return;
+    /* KI-014：可见性判据补 isConnected + visibility + opacity —— 此前只查 display，
+       #toast（display:block 但 opacity:0）与 display:none 容器内的 #matB 会被误建玻璃 */
+    const cs = getComputedStyle(el);
+    if(!el.isConnected || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return;
     if(glassHandles[k]) destroyGlass(k);
     applyGlass(k, map[k]);
   });
@@ -992,9 +1049,8 @@ function drawSpec(){
    启动：URL 参数（兼容 v1，并新增 v2 参数）
    ============================================================ */
 const q = new URLSearchParams(location.search);
-if(q.get('grid') && CAP[q.get('grid')]){ state.grid=q.get('grid');
-  document.querySelectorAll('#hud [data-grid]').forEach(x=>x.classList.toggle('on',x.dataset.grid===state.grid));
-  [...$('#segGrid').children].forEach(x=>x.classList.toggle('on', x.dataset.v===state.grid)); }
+/* KI-014：?grid= 统一走 setGrid（白名单 hasOwnProperty 校验，防原型链绕过） */
+if(q.get('grid')){ setGrid(q.get('grid')); }
 if(q.get('theme')==='light'){ state.theme='light'; document.body.classList.add('theme-light'); $('#btnTheme').textContent='浅色';
   [...$('#segTheme').children].forEach(x=>x.classList.toggle('on', x.dataset.v==='light')); }
 if(q.get('expand')==='right'){ state.dir='right'; $('#btnExpandDir').textContent='向右展开'; }
@@ -1026,7 +1082,10 @@ if(q.get('hud')==='0'){ $('#hud').style.display='none'; diag.style.display='none
 applyLayout(); renderTile(); renderGrid(); ensureTileGlass(); ensurePanelGlass();
 if(spec.classList.contains('show')) drawSpec();
 window.addEventListener('resize', ()=>{ applyLayout(); if(spec.classList.contains('show')) drawSpec(); });
-setInterval(()=>{ const d=new Date(); $('#clock').textContent=d.toTimeString().slice(0,5); },1000);
+/* KI-013：时钟确定性 —— ?clock= 冻结时钟（截图可复现），否则实时更新 */
+const clockSeed = q.get('clock');
+if(clockSeed){ $('#clock').textContent = clockSeed; }
+else { setInterval(()=>{ const d=new Date(); $('#clock').textContent=d.toTimeString().slice(0,5); },1000); }
 /* ---------- 内置点击回归自测（仅 ?clicktest=1 时运行；不影响任何截图） ----------
    为什么必须内置：点击展开曾因"重渲染删掉被点节点 + contains(ev.target) 误判为外部点击"
    而失效（v1/v2 同病，点图标无效、点间隙才灵）。这里把该缺陷钉成可复跑的用例，
@@ -1075,7 +1134,10 @@ if(q.get('clicktest')==='1'){
                   panelBox:[ (inner?inner.clientWidth:0), (inner?inner.clientHeight:0) ],
                   size:[panel.clientWidth, panel.clientHeight],
                   gridCols:grid.style.gridTemplateColumns,
-                  nCells:grid.querySelectorAll('.cell').length };
+                  nCells:grid.querySelectorAll('.cell').length,
+                  grid:state.grid, dataGrid:widget.dataset.grid, missing:state.missing, empty:state.empty,
+                  settings:state.settings, controls:state.controls, mat:state.mat,
+                  clockText:document.getElementById('clock').textContent };
   document.title = 'MacFolder UI 样板 v2 | ' + JSON.stringify(window.__MF);
 })();
 </script>

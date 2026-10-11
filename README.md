@@ -14,7 +14,7 @@
 | 技术栈 | C++20 / Win32 + Direct2D + DirectWrite + WIC |
 | 构建 | CMake + Ninja（VS 18 自带，**零新装**） |
 | 交付形态 | 免安装单文件 `MacFolder.exe`（可选安装器） |
-| 许可证 | 计划 MIT |
+| 许可证 | **MIT**（根 [LICENSE](LICENSE) 已提交，全文完整；第三方库 MIT 见 `third_party/liquid-glass/LICENSE`） |
 
 ## 设计文档
 
@@ -72,6 +72,8 @@
 ```
 MacFolder/
 ├─ README.md                 本文件
+├─ LICENSE                  MIT 许可证全文
+├─ .gitattributes            换行与二进制属性锁定（含 third_party/** eol=lf）
 ├─ .gitignore
 ├─ docs/
 │  ├─ Windows桌面程序文件夹-设计-v2.md（**当前**）

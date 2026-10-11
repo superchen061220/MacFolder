@@ -1,0 +1,104 @@
+﻿# 证据: R2-break-proof
+命令: 三种故意破坏 → selftest-v2.ps1 必须变红（exit != 0）
+时间: 2026-10-11 19:0X
+1) 坏 clickTest : tools/prove-gate-can-fail.ps1 -Break clicktest → PROOF PASS（控制组 exit=0 报绿 / 实验组 exit=2 报红）
+2) 改期望尺寸  : selftest-v2.ps1 期望尺寸 324x336→325x336 → exit=2（见 R2-break-size.log）
+3) 改期望主题  : selftest-v2.ps1 期望主题 dark→light → exit=2（见 R2-break-theme.log）
+修改后均已还原（文件恢复，size=@(324,336) 命中 7 处与原始一致）。
+--- 原始输出开始 ---
+OK   01 收起态-深色        主题✓  玻璃✓  网格态✓(3x3)  收起态无面板玻璃✓  尺寸✓(0x0)  无异常✓
+     尺寸: panel=0x0 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[taskbar,tile] bodyClass='(none)'
+FAIL 02 展开态-深色        主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✗(得到324x336 期望325x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+OK   03 浅色4x4         主题✓  玻璃✓  网格态✓(4x4)  面板折射✓  格数✓(14)  尺寸✓(424x436)  网格✓(repeat(4, 92px))  无异常✓
+     尺寸: panel=424x436 inner=422x434 | cols=repeat(4, 92px) | label=#1c1c1e | tint=rgba(255,255,255,.34) | innerBg=rgba(255, 255, 255, 0.34)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='theme-light'
+FAIL 04 规格标注          主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✗(得到324x336 期望325x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+OK   05 空态            主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(0)  尺寸✓(224x136)  网格✓(auto)  无异常✓
+     尺寸: panel=224x136 inner=222x134 | cols=auto | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+FAIL 06 窗口覆盖          主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✗(得到324x336 期望325x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+FAIL 07 目标丢失          主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✗(得到324x336 期望325x336)  网格✓(repeat(3, 92px))  missing✓(True)  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+FAIL 08 向右展开          主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✗(得到324x336 期望325x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+FAIL 09 设置面板          主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✗(得到324x336 期望325x336)  网格✓(repeat(3, 92px))  settings✓(True)  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,settings,tile,panel] bodyClass='(none)'
+OK   10 玻璃控件          主题✓  玻璃✓  网格态✓(3x3)  收起态无面板玻璃✓  尺寸✓(0x0)  controls✓(True)  无异常✓
+     尺寸: panel=0x0 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[taskbar,tile] bodyClass='(none)'
+OK   11 材质对照          主题✓  玻璃✓  网格态✓(3x3)  对照卡折射✓  matB已施加✓  尺寸✓(0x0)  mat✓(True)  无异常✓
+     尺寸: panel=0x0 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[taskbar,matB,tile] bodyClass='(none)'
+FAIL 对照:折射关闭          主题✓  玻璃✓  网格态✓(3x3)  无折射✓  格数✓(9)  尺寸✗(得到324x336 期望325x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[] bodyClass='(none)'
+OK   5x4 网格           主题✓  玻璃✓  网格态✓(5x4)  面板折射✓  格数✓(14)  尺寸✓(524x436)  网格✓(repeat(5, 92px))  无异常✓
+     尺寸: panel=524x436 inner=522x434 | cols=repeat(5, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+
+--- 点击回归（点图标是否真能展开）---
+OK   点 mini 图标 → 应展开            after=True  expect=True  被点节点仍在文档=True
+OK   点图标间隙(.tile) → 应展开         after=True  expect=True  被点节点仍在文档=True
+OK   已展开时点 mini 图标 → 应收起        after=False expect=False 被点节点仍在文档=True
+
+自检失败项: 7
+
+--- BREAK-THEME ---
+OK   01 收起态-深色        主题✓  玻璃✓  网格态✓(3x3)  收起态无面板玻璃✓  尺寸✓(0x0)  无异常✓
+     尺寸: panel=0x0 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[taskbar,tile] bodyClass='(none)'
+FAIL 02 展开态-深色        主题✗(得到dark)  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+OK   03 浅色4x4         主题✓  玻璃✓  网格态✓(4x4)  面板折射✓  格数✓(14)  尺寸✓(424x436)  网格✓(repeat(4, 92px))  无异常✓
+     尺寸: panel=424x436 inner=422x434 | cols=repeat(4, 92px) | label=#1c1c1e | tint=rgba(255,255,255,.34) | innerBg=rgba(255, 255, 255, 0.34)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='theme-light'
+FAIL 04 规格标注          主题✗(得到dark)  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+OK   05 空态            主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(0)  尺寸✓(224x136)  网格✓(auto)  无异常✓
+     尺寸: panel=224x136 inner=222x134 | cols=auto | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+FAIL 06 窗口覆盖          主题✗(得到dark)  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+OK   07 目标丢失          主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  missing✓(True)  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+FAIL 08 向右展开          主题✗(得到dark)  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+OK   09 设置面板          主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  settings✓(True)  无异常✓
+     尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,settings,tile,panel] bodyClass='(none)'
+OK   10 玻璃控件          主题✓  玻璃✓  网格态✓(3x3)  收起态无面板玻璃✓  尺寸✓(0x0)  controls✓(True)  无异常✓
+     尺寸: panel=0x0 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[taskbar,tile] bodyClass='(none)'
+OK   11 材质对照          主题✓  玻璃✓  网格态✓(3x3)  对照卡折射✓  matB已施加✓  尺寸✓(0x0)  mat✓(True)  无异常✓
+     尺寸: panel=0x0 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[taskbar,matB,tile] bodyClass='(none)'
+OK   对照:折射关闭          主题✓  玻璃✓  网格态✓(3x3)  无折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  无异常✓
+     尺寸: panel=324x336 inner=0x0 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=NO-INNER
+     backend=svg-refraction applied=[] bodyClass='(none)'
+OK   5x4 网格           主题✓  玻璃✓  网格态✓(5x4)  面板折射✓  格数✓(14)  尺寸✓(524x436)  网格✓(repeat(5, 92px))  无异常✓
+     尺寸: panel=524x436 inner=522x434 | cols=repeat(5, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+     backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+
+--- 点击回归（点图标是否真能展开）---
+OK   点 mini 图标 → 应展开            after=True  expect=True  被点节点仍在文档=True
+OK   点图标间隙(.tile) → 应展开         after=True  expect=True  被点节点仍在文档=True
+OK   已展开时点 mini 图标 → 应收起        after=False expect=False 被点节点仍在文档=True
+
+自检失败项: 4
+
+--- 原始输出结束 ---

@@ -23,11 +23,15 @@
 
 ## 2. 收编文件与哈希（改动即视为供应链变更，须重新核对）
 
-| 文件 | 大小 | SHA-256 |
-|---|---|---|
-| `liquid-glass.umd.min.js` | 44 274 B | `065C1FBDDB95FC31945F3D4A41D86D7590BC6470CB26BA19AD3B61A5D74DFBD8` |
-| `liquid-glass.css` | 16 371 B | `BBD4F4AF5E93AFA4FD97E39C1505BA74CBB4F3F3B78835EEFEB77CCFE5DCB4D5` |
-| `LICENSE` | 1 066 B | `90D8062A09F1CE07229374ECE66000DD1A8ED318F77E0A54F2934FEA21A61A1A` |
+> 上游路径为 npm tarball 内实际路径（2026-10-11 子审计下载 `9D99F351…` 逐字节核对，与本表哈希一致）。
+
+| 文件 | 大小 | SHA-256 | 上游路径（tarball 内） |
+|---|---|---|---|
+| `liquid-glass.umd.min.js` | 44 274 B | `065C1FBDDB95FC31945F3D4A41D86D7590BC6470CB26BA19AD3B61A5D74DFBD8` | `dist/liquid-glass.umd.min.js` |
+| `liquid-glass.css` | 16 371 B | `BBD4F4AF5E93AFA4FD97E39C1505BA74CBB4F3F3B78835EEFEB77CCFE5DCB4D5` | `package/styles/liquid-glass.css`（**不在 `dist/`**） |
+| `LICENSE` | 1 066 B | `90D8062A09F1CE07229374ECE66000DD1A8ED318F77E0A54F2934FEA21A61A1A` | `LICENSE` |
+
+> vendored 两份产物自身无版本 / 包名 / banner 注释，版本声明以 §1 记录为准；需要复核时重新下载 §1 的 tarball 核对哈希与上述路径。
 
 > 上游 `dist/` 里另有 `*.esm.js` / `*.cjs.js` / sourcemap / d.ts。本目录**只收编样板实际用到的两份产物 + 许可证**，不引入 sourcemap 与未使用的构建产物。
 
@@ -84,7 +88,7 @@
 > 声明的哈希本身没有写错：实测 `liquid-glass.umd.min.js` = `BlwfvduV/DGUXz1KQdhtdZC8ZHDLJroZrTthpddN+9g=`、`liquid-glass.css` = `u9T0r16Tr6T9l+OcFQW6dMu08/O3iDXu/rd8z+XctNU=`，与文件逐字节相符。
 > 失效纯粹来自 `file://` + SRI 的组合，与文件内容无关。
 
-**后果（当天真实发生过）**：加上 SRI 后，样板从磁盘直接打开时**完全没有液态玻璃**（只有 CSS 模糊降级），`design/selftest-v2.ps1` 出现 5/8 失败（`backend=library-missing`），且已交付的 11 张效果图**无法再从源码复现**。移除 SRI 后自检恢复 8/8 + 点击 3/3 全绿、退出码 0，重出图与交付图**逐像素一致（平均 |Δ| = 0.000/765）**。
+**后果（当天真实发生过）**：加上 SRI 后，样板从磁盘直接打开时**完全没有液态玻璃**（只有 CSS 模糊降级），`design/selftest-v2.ps1` 出现 5/8 失败（`backend=library-missing`），且已交付的 11 张效果图**无法再从源码复现**。移除 SRI 后自检恢复 8/8 + 点击 3/3 全绿、退出码 0，重出图与交付图一致（**除右下 24×9 px 时钟区外逐像素一致**，KI-013 口径；`?clock=` 已可冻结时钟）。
 
 **供应链完整性由什么保证**：本文 §1–§2 的 tarball 与文件 SHA-256 记录（升级时逐项核对），而不是 SRI。
 **如果将来改为经 HTTP 提供样板**：可以按 §2 的哈希补回 `integrity`（HTTP 响应不透明性问题消失），此时 SRI 才是有效控制。
