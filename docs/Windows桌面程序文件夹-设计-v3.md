@@ -5,7 +5,7 @@
 | 版本 | **v3**（＝ v2 全文 + **功能设计审查 FD-01…FD-25 与 6 项 P3 观察项的落文档修订**；取代 v2） |
 | 日期 | 2026-10-11 |
 | 状态 | **设计已定稿**（[decisions.md](decisions.md) **D1–D20 全部有结论**，2026-10-11 按推荐默认闭合）**—— 尚未编写任何代码** |
-| 取代 | `Windows桌面程序文件夹-设计-v2.md`（**保留可回溯**，未删除）；更早的 v1 已于 2026-10-11 删除 |
+| 取代 | `Windows桌面程序文件夹-设计-v2.md`（**已于 2026-10-11 按用户指示删除**；回溯 `git show v0.3-design-fixed:docs/Windows桌面程序文件夹-设计-v2.md`）；更早的 v1 已于 R0 删除 |
 | 关联 | [MacFolder-UI样式与交互-v3.md](MacFolder-UI样式与交互-v3.md) · [MacFolder-工作流程与批次计划-v4.md](MacFolder-工作流程与批次计划-v4.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [decisions.md](decisions.md) · [known-issues.md](known-issues.md) · [MacFolder-功能增量建议-v2.md](MacFolder-功能增量建议-v2.md) |
 | 目标平台 | Windows 10 22H2 / Windows 11 x64（本机实测 Windows 11 Pro for Workstations 25H2, build 26220.9606） |
 | 选定路线 | **全新自研**（不使用 GPL / 无许可证项目的代码） |

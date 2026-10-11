@@ -5,7 +5,7 @@
 | 版本 | v3（＝ v2 全文 + **功能设计审查 FD-07…FD-25 的 UI 侧落文档修订**；取代 v2） |
 | 日期 | 2026-10-11 |
 | 状态 | **设计已定稿**（[decisions.md](decisions.md) D1–D20 全部有结论）；样板已产出（HTML + **11 张 PNG**），**尚未编写产品代码** |
-| 取代 | `MacFolder-UI样式与交互-v2.md`（**保留可回溯**，未删除） |
+| 取代 | `MacFolder-UI样式与交互-v2.md`（**已于 2026-10-11 按用户指示删除**；回溯 `git show v0.3-design-fixed:docs/MacFolder-UI样式与交互-v2.md`） |
 | 样板文件 | [../design/MacFolder-UI样板-v2.html](../design/MacFolder-UI样板-v2.html)（可交互）· [../design/render-v2.ps1](../design/render-v2.ps1)（渲染脚本） |
 | 关联 | [Windows桌面程序文件夹-设计-v3.md](Windows桌面程序文件夹-设计-v3.md) · [MacFolder-工作流程与批次计划-v4.md](MacFolder-工作流程与批次计划-v4.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [decisions.md](decisions.md) · [../third_party/liquid-glass/PROVENANCE.md](../third_party/liquid-glass/PROVENANCE.md) |
 

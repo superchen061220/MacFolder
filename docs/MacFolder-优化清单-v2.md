@@ -6,6 +6,7 @@
 | 日期 | 2026-10-11 |
 | 用途 | **一处看全**：已完成哪些优化、还剩哪些、每项归谁做、怎么算完成、涉及哪些文件 |
 | 状态 | 已完成 **32 项**（R0 15 + R 轮 12 + **R5 5 组**）· 待办 **8 项**（B 批；B0 已完成）· **决策已全部定稿**（D1–D20，不再有待拍板项） |
+| 旧版 | **R5 后被取代的旧版已按用户指示删除**（设计-v2 / UI-v2 / 批次计划-v3 与 v2 / 功能增量建议-v1 / 优化清单-v1）；回溯 `git show v0.3-design-fixed:docs/<文件名>` |
 | 配套 | [批次计划-v4](MacFolder-工作流程与批次计划-v4.md)（流程与批次） · [known-issues](known-issues.md)（KI-xxx） · [decisions](decisions.md)（**D1–D20 已定稿**） · [设计-v3](Windows桌面程序文件夹-设计-v3.md) · [UI-v3](MacFolder-UI样式与交互-v3.md) · `docs/evidence/`（证据） |
 | 勾选规则 | 完成即改 `[x]`，并在同一次改动里更新 `known-issues.md` 状态与证据文件；**未完成/取消的项保留 `[ ]` 并写明原因，不许从清单里删掉** |
 
@@ -187,18 +188,20 @@
 | [docs/decisions.md](decisions.md) | 转**已定稿**：D1–D20 全部有结论（状态列改"已定稿"、备选列改"留档"）+ 新增 **D20** + D9 追认 + **FD-23 数字统一注**（总量 41.5–65.5h / B1 4–7h） |
 | [docs/known-issues.md](known-issues.md) | 表头状态更新；KI-022 落定（用户决定保持现状）；**新增 §7：KI-031（无障碍再次悬空）/ KI-032（schema 迁移未实现）/ KI-033（UWP 指示点不做）** |
 
-**保留不删（可回溯）**：设计-v2 · UI-v2 · 批次计划-v2/v3 · 功能增量建议-v1 · 优化清单-v1 —— **是否删除听你的**。
+**已删除的旧版（2026-10-11 按你的指示删除，回溯见下方命令）**：设计-v2 · UI-v2 · 批次计划-v3 与 v2 · 功能增量建议-v1 · 优化清单-v1。
+> **回溯命令**：`git show v0.3-design-fixed:docs/<文件名>`（该 tag 指向删除前的提交）。
+> **为什么删**：用户 2026-10-11 明确指示"删除旧版文档"；取代关系与变更原因已完整记录在各新版文件头与 [批次计划-v4 §0.0](MacFolder-工作流程与批次计划-v4.md)，不再需要旧文件在位。
 
-**证据**：`docs/evidence/R5-*.log`（回归 + 门禁 0 + 环境自检）。
+**证据**：`docs/evidence/R5-*.log`（回归 + 门禁 0 + 负向证明 + 结论头）。
 
 ### 5.1 新增（10）· R0 历史记录
 
 | 文件 | 作用 |
 |---|---|
-| [docs/MacFolder-工作流程与批次计划-v2.md](MacFolder-工作流程与批次计划-v2.md) | 当时的施工流程（门禁 0 + 五门禁 + R0–R4 + B0–B8 + A1–A12）—— **已被 v3/v4 取代** |
+| ~~docs/MacFolder-工作流程与批次计划-v2.md~~ | 当时的施工流程（门禁 0 + 五门禁 + R0–R4 + B0–B8 + A1–A12）—— **已被 v3/v4 取代，R5 后已删除** |
 | [docs/decisions.md](decisions.md) | B0 决策表（当时 D1–D13）—— **现为 D1–D20 定稿** |
 | [docs/known-issues.md](known-issues.md) | 缺陷登记（当时 KI-001…KI-020）—— **现为 KI-001…KI-033** |
-| [docs/MacFolder-优化清单-v1.md](MacFolder-优化清单-v1.md) | R0 当时的本文件 —— **已被本 v2 取代** |
+| ~~docs/MacFolder-优化清单-v1.md~~ | R0 当时的本文件 —— **已被本 v2 取代，R5 后已删除** |
 | [tools/env-check.ps1](../tools/env-check.ps1) | 环境自检（11 项） |
 | [tools/regression.ps1](../tools/regression.ps1) | 批次第 0 步基线回归 |
 | [tools/prove-gate-can-fail.ps1](../tools/prove-gate-can-fail.ps1) | 门禁 0 夹具（双向证明） |
@@ -211,18 +214,22 @@
 | 文件 | 改动 |
 |---|---|
 | [README.md](../README.md) | 状态段、设计文档段、样板段、目录树、里程碑（A1–A10→A1–A12）、待确认段 |
-| [docs/MacFolder-UI样式与交互-v2.md](MacFolder-UI样式与交互-v2.md) | 关联行改指 v2；v1 样板相关说明改为"已删除 + 如何回溯" |
-| [docs/液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) | 关联行；`M1-*` → `B1-*` 命名；`设计 §6.3` → **§7.6**；B7 拆分说明 |
+| ~~docs/MacFolder-UI样式与交互-v2.md~~ | 关联行改指当时的现行版；v1 样板相关说明改为"已删除 + 如何回溯"—— **该文件 R5 后被 v3 取代并删除** |
+| [docs/液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) | 关联行；`M1-*` → `B1-*` 命名；`设计 §6.3` → **§7.6**；B7 拆分说明（R5 又把关联行改指 v3/v4） |
 | [docs/known-issues.md](known-issues.md) | KI-006/007/008/010/011/016 关闭，KI-013 收敛，表头状态改为逐条维护 |
 | `.workbuddy/memory/2026-10-11.md`（git 忽略） | 追加 R0 清理与更正条目 |
 
-### 5.3 删除（11）
+### 5.3 删除（R0 删 11 项 + R5 删 6 项 = 17 项）
 
-`docs/MacFolder-工作流程与批次计划-v1.md` · `docs/MacFolder-UI样式与交互-v1.md` · `design/MacFolder-UI样板-v1.html` · `design/MacFolder-UI样板-v1-01…08-*.png`（8 张）· `design/render.ps1`
+**R0 删除（11）**：`docs/MacFolder-工作流程与批次计划-v1.md` · `docs/MacFolder-UI样式与交互-v1.md` · `design/MacFolder-UI样板-v1.html` · `design/MacFolder-UI样板-v1-01…08-*.png`（8 张）· `design/render.ps1`
 
-### 5.4 迁移 / 升级（R5 新增 5 项）
+**R5 删除（6，2026-10-11 用户指示）**：
+`docs/Windows桌面程序文件夹-设计-v2.md` · `docs/MacFolder-UI样式与交互-v2.md` · `docs/MacFolder-工作流程与批次计划-v3.md` · `docs/MacFolder-工作流程与批次计划-v2.md` · `docs/MacFolder-功能增量建议-v1.md` · `docs/MacFolder-优化清单-v1.md`
+> 删除前已把**全部指向它们的引用**改为指向现行版或用删除线留档（否则会留下断链）；删除后全库相对链接复核 **0 失效**。
 
-| 旧版 | → 新版 | 说明 |
+### 5.4 迁移 / 升级（R5 · 5 项）
+
+| 旧版（**已删除**） | → 现行版 | 说明 |
 |---|---|---|
 | `docs/Windows桌面程序文件夹-设计-v2.md` | [**-v3.md**](Windows桌面程序文件夹-设计-v3.md) | FD-01/02/03/04/05/06/08/09/12/13/15/17/18/19/20/21/22/25 的落文档 |
 | `docs/MacFolder-UI样式与交互-v2.md` | [**-v3.md**](MacFolder-UI样式与交互-v3.md) | FD-07/09/11/14/16/21/24 + P3-2/P3-3 |
@@ -230,7 +237,8 @@
 | `docs/MacFolder-功能增量建议-v1.md` | [**-v2.md**](MacFolder-功能增量建议-v2.md) | F1–F20 逐条结论 |
 | `docs/MacFolder-优化清单-v1.md` | [**-v2.md**](MacFolder-优化清单-v2.md) | **本文件** |
 
-> **R0 的历史迁移（原 5.4 内容）**：`docs/Windows桌面程序文件夹-设计-v1.md` → `-v2.md`（v1 全文 + 18 处更正；git 识别为重命名，历史可追）。**v1 已于 R0 删除，v2 于 R5 被 v3 取代但保留。**
+> **回溯方式**：上述 5 份 + 批次计划-v2 均可用 `git show v0.3-design-fixed:docs/<文件名>` 取回（该 tag 指向删除前提交）。
+> 更早的 R0 历史迁移：`docs/Windows桌面程序文件夹-设计-v1.md` → v2（v1 全文 + 18 处更正）；v1 已于 R0 删除，v2 于 R5 删除。
 
 ### 5.5 临时工件（可清理，等你点头）
 
