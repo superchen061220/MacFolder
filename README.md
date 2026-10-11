@@ -32,6 +32,8 @@
   A1–A12 验收矩阵、4 个参与点、状态词表与缺陷回流。
 - [decisions.md](docs/decisions.md) —— **B0 决策表**：原设计 8 问 + 新增 5 项（D1–D13），每项含推荐默认、备选代价与影响批次。
 - [known-issues.md](docs/known-issues.md) —— **缺陷登记**：审查 v2 的 P0×2 / P1×9 / P2 与环境遗留，逐条指派 R1–R4，含状态更新规则。
+- [MacFolder-优化清单-v1.md](docs/MacFolder-优化清单-v1.md) —— **一处看全**：已完成 15 项优化 / 待办 21 项（R 轮 12 + B 批 9）/ 待你拍板 13 项，
+  外加本次优化涉及的文件清单（新增 10 / 修改 5 / 删除 11 / 迁移 1）。
 
 ## UI 样板（可交互 + 效果图）
 
@@ -78,6 +80,7 @@ MacFolder/
 │  ├─ 液态玻璃原生落地路径备忘-v1.md
 │  ├─ decisions.md           B0 决策表（D1–D13，待拍板）
 │  ├─ known-issues.md        缺陷登记（KI-001…）
+│  ├─ MacFolder-优化清单-v1.md  优化清单（已完成 / 待办 / 待拍板）
 │  └─ evidence/              批次证据（探针日志、截图、门禁输出）
 ├─ design/                   UI 样板 v2（液态玻璃）：HTML + 11 张图 + render-v2 / selftest-v2（v1 已删）
 ├─ src/
