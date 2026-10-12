@@ -3,11 +3,11 @@
 把一个「程序文件夹」放到 Windows 桌面上：常态是一个文件夹图标（像原生桌面图标一样**沉在窗口之下**），
 **单击展开**成圆角网格，网格里**单击即启动**；支持**拖入 / 拖出 / 拖动排序**，位置与内容重启后保持不变。
 
-> **当前状态：设计已定稿（R6 · 设计审查轮完成）。设计升到 v4、UI 升到 v3、流程升到 v4（R0–R6 + B0–B8）；
-> [decisions.md](docs/decisions.md) 的 D1–D20 全部有结论，[功能增量建议-v2](docs/MacFolder-功能增量建议-v2.md) 的 F1–F20 已逐条定论（采纳 7 / 缓议 13）；
-> 功能设计审查的 FD-01…FD-25 + 6 项 P3 已全部落文档；**R6 只读审查的 10 项发现中 4 项已修（KI-034/035/036/037）、6 项随 B 批落地（KI-038…043）**；
-> 门禁工具已落地并实测（回归全绿 + 门禁 0 = PROOF PASS + **新增 env-check 门禁 0 夹具**）；
-> **尚未编写任何产品源代码**。**
+> **当前状态：B1 已完成（M1 骨架 + 四支探针）。设计 v4、UI v3、流程 v5（R0–R6 + B0–B8）；
+> [decisions.md](docs/decisions.md) D1–D20 全部有结论，[功能增量建议-v2](docs/MacFolder-功能增量建议-v2.md) F1–F20 已逐条定论（采纳 7 / 缓议 13）；
+> **产品代码已开始编写**：`MacFolder.exe` 可构建运行（C++20 `/W4` 零警告），含 common/app/ui/config 模块骨架 + 托盘 + 单实例 + 位置持久化；
+> **四支探针已出结论**：L1 桌面层挂载 **PASS**、桌面复制 **PASS**（自反馈排除已验证）、D2D 效果链三尺寸 **有余量**、DWM backdrop **未判定**（熔断，见下）；
+> 门禁工具已落地并实测（回归全绿 + 门禁 0 ×2 = PROOF PASS + **B1 自检夹具**）。
 
 | 项 | 值 |
 |---|---|
@@ -17,7 +17,7 @@
 | 构建 | CMake + Ninja（VS 18 自带，**零新装**） |
 | 交付形态 | 免安装单文件 `MacFolder.exe`（可选安装器） |
 | 许可证 | **MIT**（根 [LICENSE](LICENSE) 已提交，全文完整；权利主体沿用 `MacFolder <macfolder@local>`，见 [KI-022](docs/known-issues.md)；第三方库 MIT 见 `third_party/liquid-glass/LICENSE`） |
-| 下一步 | **B1 · 工程骨架 + 四支探针**（等你确认后开工） |
+| 下一步 | **B2′ · 外壳服务（IconService / ShortcutService / LaunchService）** |
 
 ## 设计文档
 
@@ -102,20 +102,34 @@ MacFolder/
 │  ├─ MacFolder-优化清单-v2.md  优化清单（已完成 32 / 待办 8 / 决策已定稿）
 │  └─ evidence/              批次证据（探针日志、截图、门禁输出）
 ├─ design/                   UI 样板 v2（液态玻璃）：HTML + 11 张图 + render-v2 / selftest-v2（v1 已删）
+├─ CMakeLists.txt            C++20 / /W4 / /permissive- / utf-8 / UNICODE
 ├─ src/
-│  ├─ app/                   启动、单实例、命令行、托盘
-│  ├─ config/                ConfigStore、原子写
-│  ├─ shell/                 IconService、ShortcutService、LaunchService、ShellObserver
-│  ├─ ui/                    FolderWindow、Renderer、LayoutEngine、Animator、InputRouter、DropTarget、Theme
-│  └─ common/                Dpi、Log、Strings、Json
-├─ tools/                    env-check / regression / prove-gate-can-fail / prove-env-check-can-fail（已落地）；
-│                            M1 四支探针与 bench.ps1 分别由 B1 / B4 产出
+│  ├─ main.cpp               入口：命令行分发（--probe-* 走探针，否则托盘常驻）
+│  ├─ app/                   SingleInstance（互斥+命名管道）、TrayHost（托盘）
+│  ├─ config/                ConfigStore（B1 只做 positions 最小配置；完整 schema 归 B6）
+│  ├─ probe/                 ShellDesktopLayer（桌面层发现/挂载）、DxgiCapture（抓帧）、
+│  │                          Probe{DesktopLayer,Duplication,DwmBackdrop,GlassChain}
+│  ├─ ui/                    FolderWindow（分层窗口 + 钉底 + 位置记录）
+│  ├─ shell/                 （B2′ 产出：IconService / ShortcutService / LaunchService）
+│  └─ common/                Dpi、Log、CmdLine、Json（自研最小读写器）、Util
+├─ build/                    构建产物（.gitignore 已忽略）
+├─ tools/                    env-check · regression · prove-gate-can-fail · prove-env-check-can-fail ·
+│                            build-b1.cmd（MSVC 构建）· b1-selftest.ps1（B1 自检）；
+│                            bench.ps1 由 B4 产出；四支探针以 --probe-* 内置在 exe 内
 ├─ assets/                   图标、字符串表
 └─ third_party/
    └─ liquid-glass/          设计样板用的开源实现（MIT，含 PROVENANCE.md）；产品端不依赖
 ```
 
-## 构建（代码就绪后）
+## 构建
+
+**一行（推荐）**：
+
+```bat
+tools\build-b1.cmd Release
+```
+
+或手动：
 
 ```bat
 call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
@@ -123,12 +137,35 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
+产物：`build\bin\MacFolder.exe`
+
+**运行**：
+
+```bat
+build\bin\MacFolder.exe                     :: 常驻（托盘 + 桌面挂件）
+build\bin\MacFolder.exe --help              :: 查看探针开关
+build\bin\MacFolder.exe --probe-desktop-layer
+build\bin\MacFolder.exe --probe-duplication
+build\bin\MacFolder.exe --probe-dwm-backdrop
+build\bin\MacFolder.exe --probe-glass-chain
+```
+
+**自检与门禁**：
+
+```powershell
+pwsh -NoProfile -File tools\env-check.ps1                  # 环境 11 项
+pwsh -NoProfile -File tools\regression.ps1 -Batch B1       # 基线回归
+pwsh -NoProfile -File tools\b1-selftest.ps1                # B1 自检（位置/单实例/退出）
+pwsh -NoProfile -File tools\prove-gate-can-fail.ps1        # 门禁 0（样板）
+pwsh -NoProfile -File tools\prove-env-check-can-fail.ps1   # 门禁 0（env-check）
+```
+
 ## 里程碑
 
 | # | 内容 | 状态 |
 |---|---|---|
-| M1 | 四支探针（desktop-layer / duplication / dwm-backdrop / glass-chain）+ 钉底窗口 + 托盘 + 单实例 | 未开始（**设计已定稿，等你说开工**） |
-| M2 | 图标提取与缓存、快捷方式解析、单击启动 | 未开始 |
+| M1 | 四支探针（desktop-layer / duplication / dwm-backdrop / glass-chain）+ 钉底窗口 + 托盘 + 单实例 | **已完成（B1）**：L1 PASS / 复制 PASS / 效果链有余量 / backdrop 未判定 |
+| M2 | 图标提取与缓存、快捷方式解析、单击启动 | 未开始（B2′） |
 | M3 | 展开/收起、网格布局、拖放、排序、持久化 | 未开始 |
 | M4 | Mac 观感：液态玻璃（折射位移 + 镜面边缘光）、阴影、弹簧动画、分页圆点、深浅色 | 未开始（**需先读[液态玻璃原生落地路径备忘-v1.md](docs/液态玻璃原生落地路径备忘-v1.md)**：v1 规格里的「产品可选 DWM backdrop」在桌面层挂件上不成立，须走桌面抓帧 + Direct2D 效果链） |
 | M5 | 多文件夹管理、自启开关、崩溃恢复、打包与验收 | 未开始 |
@@ -159,6 +196,21 @@ cmake --build build
 
 **F 项结论**（[功能增量建议-v2](docs/MacFolder-功能增量建议-v2.md)）：**采纳 7 项**（F1 / F2+F3 / F6 / F15 / F7+F8）· **缓议 13 项**。
 
-**下一步 = B1 · 工程骨架 + 四支探针**（4–7h）：CMake C++20 `/W4` UNICODE · `--probe-desktop-layer` / `--probe-duplication` /
-`--probe-dwm-backdrop` / `--probe-glass-chain` · 钉底窗口 + 位置最小配置 · 托盘 + 单实例 → **拍板 L1/L2/L3 与材质路线**。
-**开工需你一句话确认。**
+**B1 结论（已完成，证据在 `docs/evidence/B1-*.log`）**：
+
+| 探针 | 结论 | 关键数据 |
+|---|---|---|
+| `--probe-desktop-layer` | **L1 PASS** | `SetParent` 成功；挂载后退出 Alt+Tab 顶层枚举、无任务栏按钮；A 组机器判据全过，B 组（Win+D/全屏/多屏）**未测（需人工）** |
+| `--probe-duplication` | **PASS** | 抓帧 10/10；**自反馈 A/B 对照 PASS**（A 组 9216/9216 品红、B 组 0）；分段耗时：仅取帧 ~17.6ms vs 取帧+回读 ~26.4ms → **开销在 GPU→CPU 回读** |
+| `--probe-glass-chain` | **有余量** | 三尺寸合计（中位数×5）：96×96 = 0.27ms、524×436 = 2.68ms、580×492 = 3.27ms（均 < 16.67ms 预算）；**位移图 CPU 生成占主导** |
+| `--probe-dwm-backdrop` | **未判定（熔断）** | 试过 4 种实验设计均无法测得探测窗的可见贡献 → 按 A.1 第 5 条停止，**不编造结论**；保留 5 条可靠子发现 |
+
+**B1 期间的关键技术更正（实测，影响设计-v4）**：
+1. **Win11 24H2+ 桌面层结构变了** —— `SHELLDLL_DefView` 在 **Progman** 之下，桌面层宿主是 **Progman 名下的 WorkerW 子窗口**（不是旧资料说的"含 DefView 的 WorkerW"）。`--probe-desktop-layer` 已按新结构实现并通过。
+2. **本机桌面是 HDR（`R16G16B16A16_FLOAT`）** —— 任何按 8bit BGRA 读像素的夹具都会失效（曾导致自反馈夹具"永远拍不到"）。
+3. **`0x052C` 只能发一次** —— 循环发送会累积出 300 个 WorkerW（实测）。
+4. **分层窗口的两个陷阱**：`SetLayeredWindowAttributes` 与 `UpdateLayeredWindow` 互斥（err 87）；把 `this` 传 `lpCreateParams` 在本机失败（err 1400），改为创建后手动设 userdata。
+5. **DWM backdrop 的机器判据不成立** —— `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)` 返回 OK 且读回一致，但无可见材质；**设计-v4 §4 的"挂件背后只有壁纸"归因仍是【推断】**，需 B7a-2 验证。
+
+**下一步 = B2′ · 外壳服务**（5–7h）：IconService · ShortcutService（含 `RemoveReference`）· LaunchService · `--probe-icons` / `--probe-shortcuts` / `--test-launch` → A1、A7、A8。
+

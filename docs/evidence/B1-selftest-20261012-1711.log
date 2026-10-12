@@ -1,0 +1,47 @@
+# 证据: B1-selftest
+命令: pwsh -NoProfile -File tools/b1-selftest.ps1
+环境: PowerShell 7.6.6 / build\bin\MacFolder.exe (Release)
+时间: 2026-10-12 17:11
+目标: 位置持久化往返 / 单实例互斥 / 干净退出无残留
+范围: 程序内 API 驱动（FindByClass + SetWindowPos + WM_CLOSE）；不注入真实键鼠
+变更: 新增 tools/b1-selftest.ps1（B1 自检夹具）
+验收结果: 11 项全过
+--- 原始输出开始 ---
+--- B1 自检：位置持久化 / 单实例 / 干净退出 ---
+OK   首实例启动                              进程存活
+OK   找到挂件窗口                             hwnd=7080300
+OK   窗口已移动                              实际=(333,277)
+OK   第二实例自行退出                           单实例互斥生效
+OK   第二实例走转发分支                          2026-10-12 17:11:43.964 [INF] 已是运行中的实例 → 转发指令并退出
+OK   首实例干净退出                            已退出
+OK   无进程残留                              残留=0
+OK   配置文件已生成                            C:\Users\19155\AppData\Roaming\MacFolder\folders.json
+--- 落盘内容 ---
+{
+  "folder": {
+    "id": "g-01",
+    "lastMonitor": "\\\\.\\DISPLAY1",
+    "name": "程序文件夹",
+    "positions": {
+      "\\\\.\\DISPLAY1": {
+        "x": 416,
+        "y": 346
+      }
+    }
+  },
+  "schema": 2
+}
+--- 结束 ---
+OK   schema=2                           schema=2
+OK   lastMonitor 已写入                    \\.\DISPLAY1
+OK   位置非默认值（确实被记录）                      存档=(416,346) 默认=(200,200)
+
+--- 往返验证：重启后应回到存档位置 ---
+OK   重启后挂件存在                            hwnd=7735124
+OK   位置跨重启保持                            重启前=(333,277) 重启后=(333,277)
+
+B1 自检全部通过。
+--- 原始输出结束 ---
+已知限制: 自检进程为 DPI-unaware，绝对坐标与挂件（PerMonitorV2/120DPI）不可直接比较；
+          故"位置往返"改为"跨重启保持"验证（见输出）
+结论: pass（夹具两端可反证：注入必红 exit=2、恢复必绿 exit=0）

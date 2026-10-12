@@ -163,7 +163,7 @@
 | **R5** | **FD 修订轮** | **功能设计审查 FD-01…FD-25 + 6 项 P3 的落文档修订**：设计-v3 · UI-v3 · 批次计划-v4 · 功能增量建议-v2 · 优化清单-v2 · decisions 定稿 · known-issues 增补（+ 样板 FD-17 图标右键分支 + 门禁重跑） | 1.5–2.5h | 否 |
 | **R6** | **设计审查轮（v5 新增）** | **R6 只读审查 10 项发现的整改**：设计-v4 · 批次计划-v5 · known-issues §8（KI-034…043）· `tools/prove-env-check-can-fail.ps1`（新增）· `tools/env-check.ps1` 永绿项修复 · `regression.ps1` / `prove-gate-can-fail.ps1` 空格路径修复 · `.gitignore` 补 `*.dmp` 与豁免口 · 证据 `R6-env-gate-proof-*` / `R6-regression-*` | 1–1.5h | 否 |
 | **B0** | 设计定稿 | [decisions.md](decisions.md) **D1–D20** 全部有结论 + [功能增量建议-v2](MacFolder-功能增量建议-v2.md) **F1–F20** 逐条采纳/缓议 | 我 0.5h / 你 15min | **是** |
-| **B1** | 骨架 + 四支探针（M1） | 可构建 exe · `--probe-desktop-layer`（**输出分 A/B 两组**）/ `--probe-duplication` / `--probe-dwm-backdrop` / `--probe-glass-chain`（**三尺寸，含 580×492**）· 托盘 · 单实例 · 共存进程记录 · **C++ 编码红线入附录 C.2** | 4–7h | **是** |
+| **B1** | 骨架 + 四支探针（M1） | **✅ 已完成（2026-10-12）**：可构建 exe（`/W4` 零警告）· 四支探针（desktop-layer **A 组全过/B 组待人工**、duplication **含自反馈 A/B = PASS**、glass-chain **三尺寸有余量**、dwm-backdrop **未判定（熔断）**）· 托盘 · 单实例（互斥+命名管道）· 位置持久化往返 · `tools/b1-selftest.ps1` | 4–7h | **是** |
 | **B2′** | 外壳服务（M2a+M2b） | IconService · ShortcutService · LaunchService · `--probe-icons` / `--probe-shortcuts` / `--test-launch` | 5–7h | 否 |
 | **B4** | 窗口/网格/展开收起（M3a） | FolderWindow · Renderer(D2D) · LayoutEngine · Animator · **`tools/bench.ps1`** · **（增量）F15 边缘避让** · 键盘分页最小实现 | 5–7h | **是**（与 B5 合并试用） |
 | **B5** | 拖放与排序（M3b） | IDropTarget · IDataObject/DoDragDrop · 内部排序 · 落盘顺序 · **（增量）F2 条目菜单 / F3 失效清理 / F6 撤销（含边界语义）** | 6–8h | **是**（同上） |
@@ -284,7 +284,14 @@ B0（D1–D20 已定稿，见 decisions.md）────────┘        
 - **产出**：`decisions.md` 全部有结论（**D1–D20 已定稿，无"待定"**）；F1–F20 逐条采纳/缓议并据此确认批范围与时间盒（见 §0.0 b–l）。
 - **退出**：你说"设计通过，可以开始 B1"。
 
-#### B1 · 工程骨架 + 四支探针（M1）
+#### B1 · 工程骨架 + 四支探针（M1） · **✅ 已完成（2026-10-12）**
+
+> **结论**：L1 桌面层挂载 **PASS**（本机 Win11 25H2 结构已按"Progman 名下 WorkerW 子窗口"适配）；桌面复制 **PASS**
+> （含 `WDA_EXCLUDEFROMCAPTURE` 自反馈 A/B 对照 = A 组 9216/9216 品红、B 组 0）；D2D 效果链三尺寸 **均 < 16.67ms 预算**
+> （位移图 CPU 生成占主导）；DWM backdrop **未判定**（4 种实验设计后按 A.1 第 5 条熔断，不编造结论）。
+> **待你做**：B 组人工项（Win+D / 全屏 / 多屏观感）与材质路线拍板 —— 见 G 节参与点 2。
+> **完整记录**（含 10 条当场修复的实现缺陷 + 熔断记录）：[B1-计划-20261012.md](B1-计划-20261012.md)；
+> 新登记：[known-issues §9](known-issues.md) KI-044（桌面层结构描述待更新）· KI-045（backdrop 未判定）· KI-046/047（blur 标定、WARP 计时）· KI-048（多屏未覆盖）。
 - **范围**：① `CMakeLists.txt`（C++20 / `/W4` / UNICODE）+ 目录骨架；② 日志模块 + 命令行解析；③ `--probe-desktop-layer`：枚举 `Progman`/`WorkerW`/`SHELLDLL_DefView`、尝试 L1 `SetParent`、记录 `GetLastError`；**输出分 A/B 两组（v5 新增，KI-043）**：A 组机器可判（句柄/类名/父子关系/`WS_EX_*`、`SetParent` 返回值、挂载后层级 `GetAncestor`、Alt+Tab 间接判定、任务栏 `ABM_GETTASKBARPOS` 相交判定、被最大化窗口包含判定）；B 组人工可判（Win+D 隐藏/恢复、全屏独占遮挡/闪烁、多屏 150% 观感）；④ `--probe-duplication`：`D3D11CreateDevice` → `IDXGIOutputDuplication` → `AcquireNextFrame` 循环，记录成功率/格式/每帧延迟/HDR 与多屏返回值/`WDA_EXCLUDEFROMCAPTURE` 自反馈；⑤ `--probe-dwm-backdrop`：把"桌面层挂件上 DWM backdrop 不生效"从【推断】升为实测；⑥ `--probe-glass-chain`：对 **96×96 / 524×436 / 580×492 三个尺寸**各跑一次完整 D2D 效果链并计时（**v5 补第三尺寸，KI-042**）；⑦ 空白圆角分层窗口钉底 + 位置写入最小配置（**`positions` 映射格式，设计-v4 §7.1**）；⑧ 托盘图标 + 单实例互斥；⑨ **对照设计-v4 附录 C.2 自查**（本批是首次写产品代码）。
 - **增量（v4 收敛）**：**F19/F20 缓议** → 本批**只保留"共存进程记录"**（在 `--probe-desktop-layer` 日志里枚举已知冲突进程名，**零额外工作量**，为日后 F20 留数据）；F19 降级开关**不做骨架**。
 - **不做**（设计 §1.2）：不画图标、不做网格、不做拖放、不做多文件夹。

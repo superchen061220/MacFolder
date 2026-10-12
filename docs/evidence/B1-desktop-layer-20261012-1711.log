@@ -1,0 +1,59 @@
+# 证据: B1-desktop-layer
+命令: build\bin\MacFolder.exe --probe-desktop-layer   （工作目录：C:\Users\19155\Desktop\MacFolder）
+环境: PowerShell 7.6.6 / Release / CMake+Ninja+MSVC 14.51.36231 / Windows 11 25H2 build 26220.9606 / ACP=936
+时间: 2026-10-12 17:11
+目标: 桌面层 Z 序实验（A 组机器可判 / B 组人工可判）→ 拍板 L1/L2/L3
+范围: 只读探测；小尺寸窗口、自动退出、不注入任何键鼠输入（附录 C）
+变更: 无（首次产出）
+验收结果: 见下方原始输出；机器判据行以 PROBE- 前缀标注
+--- 原始输出开始 ---
+2026-10-12 17:11:14.954 [INF] ===== --probe-desktop-layer 开始 =====
+2026-10-12 17:11:16.249 [INF] Progman: 找到
+2026-10-12 17:11:16.249 [INF] WorkerW 数量: 16
+2026-10-12 17:11:16.249 [INF] SHELLDLL_DefView 在 Progman 之下（Win11 24H2+ 结构）；挂载目标=Progman 名下的 WorkerW 子窗口
+2026-10-12 17:11:16.249 [INF] 挂载目标: 找到
+2026-10-12 17:11:16.249 [INF] SHELLDLL_DefView hwnd=000000000001014E cls=SHELLDLL_DefView pid=36632 style=0x56010000 ex=0x00080000 rect=(0,0)-(1920,1200) vis=1
+2026-10-12 17:11:16.249 [INF] Progman hwnd=000000000001014A cls=Progman pid=36632 style=0x96000000 ex=0x00200080 rect=(0,0)-(1920,1200) vis=1
+2026-10-12 17:11:16.249 [INF] WorkerW[0] hwnd=00000000000709A6 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[1] hwnd=0000000000460800 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[2] hwnd=0000000000010748 cls=WorkerW pid=48240 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[3] hwnd=0000000000050654 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[4] hwnd=000000000001049E cls=WorkerW pid=47856 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[5] hwnd=000000000002010E cls=WorkerW pid=30152 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[6] hwnd=00000000000102D2 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[7] hwnd=0000000000010256 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[8] hwnd=0000000000010210 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.249 [INF] WorkerW[9] hwnd=0000000000010212 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.256 [INF] WorkerW[10] hwnd=0000000000010164 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.256 [INF] WorkerW[11] hwnd=0000000000010162 cls=WorkerW pid=36632 style=0x84000000 ex=0x08000080 rect=(0,0)-(0,0) vis=0
+2026-10-12 17:11:16.256 [INF] WorkerW[12] hwnd=000000000001015A cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.256 [INF] WorkerW[13] hwnd=0000000000010144 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.256 [INF] WorkerW[14] hwnd=0000000000010142 cls=WorkerW pid=36632 style=0x04C00000 ex=0x00000100 rect=(0,0)-(170,47) vis=0
+2026-10-12 17:11:16.256 [INF] WorkerW[15] hwnd=00000000000101CC cls=WorkerW pid=36632 style=0x58000000 ex=0x080000A0 rect=(0,0)-(1920,1200) vis=1
+2026-10-12 17:11:16.256 [INF] probe-desktop-layer: 工作区=(0,0)-(1920,1200) 计划位置=(80,80)
+2026-10-12 17:11:16.256 [INF] FolderWindow: RegisterClassExW atom=49954 lastErr=183 cls=MacFolder.FolderWidget hInst=00007FF64B7C0000
+2026-10-12 17:11:16.256 [INF] FolderWindow: 准备 CreateWindowExW cls=MacFolder.FolderWidget hInst=00007FF64B7C0000 pos=(80,80) size=120 ex=0x08080080 style=0x80000000
+2026-10-12 17:11:16.264 [INF] FolderWindow: 已创建 120px @ dpi=120 pos=(80,80)
+2026-10-12 17:11:16.266 [INF] 探测窗(挂载前) hwnd=000000000063096C cls=MacFolder.FolderWidget pid=36712 style=0x84000000 ex=0x08080080 rect=(80,80)-(200,200) vis=0
+2026-10-12 17:11:16.267 [INF] --- A 组（机器可判）---
+2026-10-12 17:11:16.267 [INF] A1 挂载前位于顶层窗口枚举(≈Alt+Tab 候选): 是
+2026-10-12 17:11:16.267 [INF] A2 L1 SetParent 成功，旧父(GA_PARENT)=65548
+2026-10-12 17:11:16.267 [INF] 探测窗(挂载后) hwnd=000000000063096C cls=MacFolder.FolderWidget pid=36712 style=0x94000000 ex=0x08080080 rect=(0,0)-(120,120) vis=1
+2026-10-12 17:11:16.267 [INF] A3 GetParent=0 GetAncestor(GA_PARENT)=65996 期望=65996（挂到桌面层后 GetParent 可能返回 0，属正常；以 GetAncestor 为准）
+2026-10-12 17:11:16.267 [INF] A3 exStyle 现为 0x134742144（WS_EX_TOOLWINDOW=0x128）
+2026-10-12 17:11:16.267 [INF] A4 挂载后位于顶层窗口枚举(≈Alt+Tab 候选): 否（符合预期）
+2026-10-12 17:11:16.267 [INF] A5 任务栏=(0,1140)-(1920,1200) 探测窗=(0,0)-(120,120) 相交=否
+2026-10-12 17:11:16.267 [INF] A5 说明：挂载后本窗口已是 WorkerW 子窗口，不再产生任务栏按钮；相交只反映坐标位置，不是"占任务栏"的证据
+2026-10-12 17:11:16.267 [INF] A6 被最大化窗口覆盖：未自动开窗（避免打扰桌面），记为 B 组人工项
+2026-10-12 17:11:16.267 [INF] --- B 组（人工可判）---
+2026-10-12 17:11:16.267 [INF] B1 Win+D（显示桌面）后是否随桌面一起隐藏/恢复：未测（需人工）
+2026-10-12 17:11:16.267 [INF] B2 打开全屏独占应用后是否被遮挡或闪烁：未测（需人工）
+2026-10-12 17:11:16.267 [INF] B3 多显示器 + 150% 缩放下观感与层级：未测（需人工；本机当前单屏）
+2026-10-12 17:11:16.267 [INF] 已解除 SetParent（恢复为顶层）
+2026-10-12 17:11:16.280 [INF] 探测窗已销毁
+2026-10-12 17:11:16.280 [INF] PROBE-DESKTOP-LAYER-RESULT l1=PASS mountTarget=FOUND setParentErr=0
+2026-10-12 17:11:16.280 [INF] ===== --probe-desktop-layer 结束 =====
+
+--- 原始输出结束 ---
+已知限制: 见输出内"未测（需人工）"与"未判定"行；退出码 = 0
+结论: pass（探针执行完毕并产出可判数据）

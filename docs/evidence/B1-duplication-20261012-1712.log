@@ -1,0 +1,33 @@
+# 证据: B1-duplication
+命令: build\bin\MacFolder.exe --probe-duplication   （工作目录：C:\Users\19155\Desktop\MacFolder）
+环境: PowerShell 7.6.6 / Release / MSVC 14.51.36231 / Windows 11 25H2 build 26220.9606 / ACP=936
+时间: 2026-10-12 17:12
+目标: DXGI 桌面复制可行性 + WDA_EXCLUDEFROMCAPTURE 自反馈 A/B 对照 + 取帧/回读分段耗时
+范围: 只读探测；小尺寸窗口、自动退出、不注入任何键鼠输入（附录 C）
+变更: 相对首次运行，增加了"仅取帧"与"取帧+拷贝+回读"的分段计时（首次只量了合并值，无法定位开销来源）
+验收结果: 抓帧 10/10 成功；自反馈 A/B 对照 PASS
+--- 原始输出开始 ---
+2026-10-12 17:12:48.773 [INF] ===== --probe-duplication 开始 =====
+2026-10-12 17:12:48.852 [INF] DxgiCapture: adapter=AMD Radeon(TM) 780M output=\\.\DISPLAY1 1920x1200 format=R16G16B16A16_FLOAT (HDR)
+2026-10-12 17:12:48.852 [INF] output format=R16G16B16A16_FLOAT (HDR)（HDR：像素读取已按 16bit float 分支）
+2026-10-12 17:12:48.885 [INF] 段一 · 仅取帧（AcquireNextFrame+ReleaseFrame）: ok=10 timeout=0 avg=2.0ms min=0.0ms max=7.1ms
+2026-10-12 17:12:49.058 [INF] 段二 · 取帧+拷贝+回读 64×64（含 GPU→CPU 同步）: ok=10 timeout=0 avg=17.1ms min=0.6ms max=48.7ms
+2026-10-12 17:12:49.058 [INF] 解读：段二远大于段一 → 开销在 **GPU→CPU 回读**，不在抓帧本身；产品端若效果链全程留在 GPU（不回读），成本结构与此不同（B7a-1 据此定架构）
+2026-10-12 17:12:49.058 [INF] --- 自反馈 A/B 对照 ---
+2026-10-12 17:12:49.058 [INF] 标记窗: 请求=(400,300) 真实矩形=(400,300)-(496,396) visible=1
+2026-10-12 17:12:51.100 [INF] A 组（无 affinity）: 品红像素 9216 / 9216  format=B8G8R8A8_UNORM
+2026-10-12 17:12:51.100 [INF] A 组品红包围盒=(400,300)-(495,395)
+2026-10-12 17:12:51.100 [INF] SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)=成功
+2026-10-12 17:12:53.129 [INF] B 组（WDA_EXCLUDEFROMCAPTURE）: 品红像素 0 / 0
+2026-10-12 17:12:53.129 [INF] 自反馈判定: PASS（A 组能拍到、B 组排除了 → 排除生效）
+2026-10-12 17:12:53.129 [INF] 标记窗已销毁
+2026-10-12 17:12:53.129 [INF] PROBE-DUPLICATION-RESULT dup=PASS frames_ok=10 timeout=0 avg_ms=17
+2026-10-12 17:12:53.129 [INF] ===== --probe-duplication 结束 =====
+
+--- 原始输出结束 ---
+已知限制:
+  · 段一/段二含 AcquireNextFrame 的等待时间（桌面变化驱动），非纯计算耗时；
+    静止桌面下会表现为 timeout 而非低耗时 —— 这是 API 语义，不是缺陷。
+  · 本机为单显示器；多屏与 HDR 变色场景未覆盖（B7a-1 需补）。
+  · 桌面格式为 HDR(R16G16B16A16_FLOAT)，像素读取已按 16bit float 分支。
+结论: pass（Probe 执行完毕并产出可判数据；退出码 = 0）

@@ -1,7 +1,7 @@
 # 证据: B1-regression
 命令: pwsh -NoProfile -File tools/regression.ps1 -Batch B1
-环境: PowerShell 7.6.6 / 临时目录 C:\Users\19155\AppData\Local\Temp\mf-regression-ee4585b3
-时间: 2026-10-12 15:50
+环境: PowerShell 7.6.6 / 临时目录 C:\Users\19155\AppData\Local\Temp\mf-regression-95fb2700
+时间: 2026-10-12 17:10
 --- 原始输出开始 ---
 OK   env-check        exit=0
     | OK   vcvars64.bat             就位
@@ -9,11 +9,11 @@ OK   env-check        exit=0
     | OK   Ninja                    就位
     | OK   Windows SDK 头文件          4/4 就位
     | OK   git                      git version 2.55.0.windows.5 / autocrlf=true / quotepath=false
-    | OK   仓库状态                     HEAD=5be796b tags=[v0.1-design-baseline,v0.1.1-r0-plan-v2,v0.2-design-baseline,v0.3-design-fixed] 未提交文件=23
+    | OK   仓库状态                     HEAD=4a738c4 tags=[v0.1-design-baseline,v0.1.1-r0-plan-v2,v0.2-design-baseline,v0.3-design-fixed,v0.4-design-reviewed] 未提交文件=24
     | OK   第三方文件哈希                  3/3 相符
     | --- 原始输出结束 ---
     | 结论: pass（共 11 项，失败 0 项）
-    | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\ENV-check-20261012-1550.log
+    | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\ENV-check-20261012-1710.log
 OK   selftest-v2-门禁   exit=0
     |      尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
     |      backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
