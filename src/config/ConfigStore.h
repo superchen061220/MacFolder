@@ -33,15 +33,27 @@ class ConfigStore {
   bool Load(std::wstring* err = nullptr);
   bool Save(std::wstring* err = nullptr) const;
 
-  // 原子写：临时文件 + ReplaceFile（设计-v4 §7.1）；保留 .bak
+  // 原子写：同目录临时文件 → 写全 + FlushFileBuffers → MoveFileEx 原子替换。
+  //   （B1 复检修正：原实现名为 Atomic、实为 CREATE_ALWAYS 直接截断目标文件，
+  //     写一半时进程被杀/断电会损坏 folders.json —— 违反附录 C.2 红线⑤，
+  //     也是设计-v4 §2 A5「强杀进程后位置零丢失」要防的场景。）
   bool SaveAtomic(std::wstring* err = nullptr) const;
 
   MiniConfig cfg;
   std::wstring path;  // 完整文件路径
 
  private:
+  // 读取结果的**四态**（B1 复检修正）：
+  //   原先用 bool，"读不到"与"不存在"同归 false → 不可读/超限的配置被当成首次运行，
+  //   紧接着 Save 会用默认值覆盖用户配置（静默数据丢失）。
+  enum class ReadResult { Ok, Missing, Empty, TooLarge, Unreadable };
+
   // 不叫 ReadFile：那是 Win32 API 名，会与 ::ReadFile 冲突（B1 实测踩过）
-  bool ReadFileText(std::wstring* out) const;
+  ReadResult ReadFileText(std::wstring* out) const;
+
+  // 真正的"临时文件 + MoveFileEx 原子替换"实现（附录 C.2 红线⑤）
+  bool WriteFileAtomic(const std::wstring& target, const std::string& utf8,
+                       std::wstring* err) const;
 };
 
 }  // namespace mf

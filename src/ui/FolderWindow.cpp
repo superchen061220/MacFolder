@@ -98,6 +98,18 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   // DPI 变化时重算（PerMonitorV2）
   ApplyDpiForWindow();
 
+  // ⚠⚠ B1 复检补做截图时实测（2026-10-12）—— 这是一个**产品级缺陷**，务必保留本注释：
+  //   原实现把首次绘制放在 WM_CREATE 里 `PostMessageW(WM_APP + 10)`，靠消息循环来画。
+  //   在常驻路径（RunApp 有消息循环）没问题；但**任何不走消息循环的调用方**
+  //   （探针、测试、将来的 --test-* 程序内驱动）拿到的都是一个
+  //   **没有内容、且 IsWindowVisible()=0** 的窗口 —— 实测日志里就是
+  //   `探测窗(挂载前) ... vis=0`，截图因此拍到的是窗口背后的桌面图标。
+  //   分层窗口没有 UpdateLayeredWindow 内容 = 完全透明，人眼与截图都看不到。
+  //   ⇒ 修复：Create() 自己保证"返回即已可见且已绘制"，不依赖调用方有没有消息循环。
+  //     （保留 WM_APP+10 分支作为兼容，重复绘制无副作用。）
+  ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  UpdateLayeredContent();
+
   hitTable_.clear();
   RECT r{0, 0, px, px};
   hitTable_.push_back(r);
@@ -173,14 +185,40 @@ void FolderWindow::UpdateLayeredContent() {
   DeleteObject(brush);
   DeleteObject(pen);
 
-  POINT ptPos{0, 0};   // 分层窗口的位置由窗口自身决定，ptPos 传 0
+  // ⚠⚠ B1 复检实测（2026-10-12）：**GDI 绘制不会写 alpha 通道**。
+  //   `RoundRect` 只改 RGB，DIB 里 4 字节的 alpha 仍保持我们 memset 的 0。
+  //   而 `UpdateLayeredWindow(..., ULW_ALPHA)` 用 AC_SRC_ALPHA 时**按 alpha 决定可见度**：
+  //   alpha=0 ⇒ **整窗全透明**（内容画了等于没画）。这正是"截图拍不到挂件"的真凶之一。
+  //   （另一半真凶是上面 pptDst 传 {0,0} 把窗口搬到了左上角；两个缺陷叠加，
+  //     表现完全一样：屏幕上什么都看不到。）
+  //   修法：GDI 画完后，把**非纯黑**的像素 alpha 统一置为 255（占位图形是实心圆角矩形，
+  //        没有半透明需求；真正的半透明留给 B4/B7a-2 的 D2D 渲染）。
+  {
+    unsigned char* p = static_cast<unsigned char*>(bits);
+    const size_t n = (size_t)w * h;
+    for (size_t i = 0; i < n; ++i) {
+      unsigned char* px = p + i * 4;
+      if (px[0] || px[1] || px[2]) px[3] = 255;
+    }
+  }
+
+  POINT ptPos{0, 0};
   SIZE sz{(LONG)w, (LONG)h};
   POINT ptSrc{0, 0};
   BLENDFUNCTION bf{};
   bf.BlendOp = AC_SRC_OVER;
   bf.SourceConstantAlpha = kPlaceholderAlpha;
   bf.AlphaFormat = AC_SRC_ALPHA;
-  BOOL ok = UpdateLayeredWindow(hwnd_, screen, &ptPos, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
+
+  // ⚠⚠ B1 复检实测（2026-10-12）—— 这是一个**此前一直没被发现的产品级缺陷**：
+  //   `UpdateLayeredWindow` 的 `pptDst` **非 NULL 时会连同位置一起设置**（MSDN 语义）。
+  //   原实现恒传 `{0,0}`（注释还写着"位置由窗口自身决定"—— 那句是错的），
+  //   于是**每一次重绘都把窗口搬回屏幕左上角 (0,0)**。
+  //   实测证据：探针里 Create(pos=80,80) 之后窗口矩形立刻变成 (0,0)-(120,120)；
+  //   全屏截图可见桌面，但挂件并不在用户/程序指定的位置（被按到左上角，压在桌面图标区）。
+  //   修法：pptDst 传 **NULL** —— 只更新内容与尺寸，**不动位置**（位置由 CreateWindowEx /
+  //   SetWindowPos 决定，这正是我们想要的语义）。
+  BOOL ok = UpdateLayeredWindow(hwnd_, screen, nullptr, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
   if (!ok) {
     mf::Log::Error(std::wstring(L"FolderWindow: UpdateLayeredWindow 失败 err=") +
                    std::to_wstring(GetLastError()));
@@ -278,7 +316,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
       // ⚠ 不在 WM_CREATE 里直接 UpdateLayeredWindow：此时窗口尚未完全建立，
       //    GetDC 可能拿到无效 DC（B1 实测 UpdateLayeredWindow 返回 ERROR_INVALID_PARAMETER）。
-      //    改为投递一条自定义消息，等创建流程走完再画。
+      //    这里仍是"创建流程走完后再补一次绘制"，但**首绘不再只依赖它** ——
+      //    Create() 末尾会自己 ShowWindow + UpdateLayeredContent（见那里的说明）。
       PostMessageW(hwnd_, WM_APP + 10, 0, 0);
       return 0;
 

@@ -20,6 +20,7 @@
 #include "common/Dpi.h"
 #include "common/Log.h"
 #include "common/Util.h"
+#include "probe/CoexistScan.h"
 #include "probe/ShellDesktopLayer.h"
 #include "ui/FolderWindow.h"
 
@@ -71,6 +72,44 @@ bool RectsIntersect(const RECT& a, const RECT& b) {
 int RunProbeDesktopLayer() {
   mf::Log::Info(L"===== --probe-desktop-layer 开始 =====");
 
+  // ---- 0) 共存进程记录（B1 卡片承诺的零额外工作量项，为 F19/F20 留数据）----
+  //   纯只读（进程快照 + 窗口归属）；不打开进程句柄以外的任何操作、不注入、不干预。
+  //   本项**只记录事实**，不做提示、不做降级 —— 那是 F19/F20（均缓议）。
+  {
+    CoexistReport cr = ScanCoexistTools();
+    mf::Log::Info(L"--- 共存进程记录（F19/F20 预留数据；只读，不干预）---");
+    {
+      wchar_t buf[256]{};
+      _snwprintf_s(buf, _TRUNCATE, L"扫描进程数=%d，枚举到 WorkerW=%d 个",
+                   cr.procsScanned, cr.workerWsSeen);
+      mf::Log::Info(buf);
+    }
+    if (cr.tools.empty()) {
+      mf::Log::Info(L"已知同类桌面工具：未命中（注意：按进程名匹配，改名/绿色版会漏）");
+    } else {
+      for (auto& t : cr.tools) {
+        wchar_t buf[512]{};
+        _snwprintf_s(buf, _TRUNCATE, L"已知同类工具命中: %s (pid=%lu) —— %s",
+                     t.exeName.c_str(), t.pid, t.why.c_str());
+        mf::Log::Info(buf);
+      }
+    }
+    if (cr.workerOwners.empty()) {
+      mf::Log::Info(L"非 explorer 且拥有 WorkerW 的进程：无（桌面层未被第三方接管）");
+    } else {
+      for (auto& w : cr.workerOwners) {
+        wchar_t buf[384]{};
+        _snwprintf_s(buf, _TRUNCATE,
+                     L"⚠ 非 explorer 进程拥有 WorkerW: %s (pid=%lu, 数量=%d) —— "
+                     L"疑似第三方接管桌面层（经验判据，仅为线索）",
+                     w.exeName.c_str(), w.pid, w.workerCount);
+        mf::Log::Warn(buf);
+      }
+    }
+    mf::Log::Info(L"注：此表按进程名匹配且不含 UWP（宿主 ApplicationFrameHost 会误报，见 KI-033）；"
+                  L"命中≠冲突，是否真抢 Z 序需 B4 实测。");
+  }
+
   // 1) 枚举 shell 窗口
   ShellDesktop sh = DiscoverShellDesktop();
   mf::Log::Info(sh.progman ? L"Progman: 找到" : L"Progman: 未找到");
@@ -109,12 +148,37 @@ int RunProbeDesktopLayer() {
 
   // A2: SetParent 尝试（L1）
   bool l1Ok = false;
+  bool relocOk = false;
   DWORD setParentErr = 0;
+  RECT rectBefore{};
+  GetWindowRect(w.hwnd(), &rectBefore);
   if (sh.ok()) {
     HWND old = GetAncestor(w.hwnd(), GA_PARENT);
     l1Ok = MountToDesktopLayer(w.hwnd(), sh.mountTarget);
     if (l1Ok) {
       mf::Log::Info(std::wstring(L"A2 L1 SetParent 成功，旧父(GA_PARENT)=") + std::to_wstring((UINT_PTR)old));
+      // ⚠ A2b（B1 复检新增，2026-10-12）：SetParent 会把窗口搬到 (0,0)，且 explorer 的
+      //   异步布局晚于 SetParent 返回 —— 位置必须在**挂载返回之后**重新摆回并外部复核。
+      //   原先探针没测这一项，于是"挂件停在用户放的位置"这个产品前提一直没被验证过。
+      RECT raw{};
+      GetWindowRect(w.hwnd(), &raw);
+      {
+        wchar_t b[320]{};
+        _snwprintf_s(b, _TRUNCATE,
+                     L"A2b 挂载后未复原时 rect=(%d,%d)-(%d,%d)（挂载前=(%d,%d)-(%d,%d)）",
+                     raw.left, raw.top, raw.right, raw.bottom, rectBefore.left, rectBefore.top,
+                     rectBefore.right, rectBefore.bottom);
+        mf::Log::Info(b);
+      }
+      relocOk = RelocateAfterMount(w.hwnd(), rectBefore.left, rectBefore.top);
+      RECT fixed{};
+      GetWindowRect(w.hwnd(), &fixed);
+      {
+        wchar_t b[320]{};
+        _snwprintf_s(b, _TRUNCATE, L"A2b 位置复原%s：目标=(%d,%d) 实际=(%d,%d)", relocOk ? L"成功" : L"失败",
+                     rectBefore.left, rectBefore.top, fixed.left, fixed.top);
+        if (relocOk) mf::Log::Info(b); else mf::Log::Warn(b);
+      }
     } else {
       setParentErr = GetLastError();
       mf::Log::Error(std::wstring(L"A2 L1 SetParent 失败 err=") + mf::HrText(HRESULT_FROM_WIN32(setParentErr)));
@@ -176,7 +240,8 @@ int RunProbeDesktopLayer() {
   // 4) 结论行（便于 grep）
   mf::Log::Info(std::wstring(L"PROBE-DESKTOP-LAYER-RESULT l1=") + (l1Ok ? L"PASS" : L"FAIL") +
                 L" mountTarget=" + (sh.ok() ? L"FOUND" : L"MISSING") +
-                L" setParentErr=" + (setParentErr ? std::to_wstring(setParentErr) : L"0"));
+                L" setParentErr=" + (setParentErr ? std::to_wstring(setParentErr) : L"0") +
+                L" positionRestored=" + (l1Ok ? (relocOk ? L"PASS" : L"FAIL") : L"N/A"));
   mf::Log::Info(L"===== --probe-desktop-layer 结束 =====");
   return 0;
 }

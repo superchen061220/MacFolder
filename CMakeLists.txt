@@ -41,7 +41,7 @@ target_include_directories(MacFolder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(MacFolder PRIVATE
   d2d1 d3d11 dxgi dxguid dcomp dwmapi
   windowscodecs
-  shell32 comctl32 advapi32
+  shell32 comctl32 advapi32 shlwapi ole32
 )
 
 # 每批新增源文件后 Ninja 会自动重跑 glob（CONFIGURE_DEPENDS）

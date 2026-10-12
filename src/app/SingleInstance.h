@@ -24,6 +24,12 @@ class SingleInstance {
   // primary：起一个线程收管道消息，回调给 App
   static void StartServer(std::function<void(std::wstring)> onCommand);
 
+  // primary：停服务线程并 **join**。
+  //   ⚠ 必须在进程退出前调用：管道线程是全局 std::thread，若退出时仍 joinable，
+  //   其静态析构会走 std::terminate → abort（实测退出码 0xC0000409）。
+  //   B1 复检发现：此前从无调用点，所以"正常关闭"其实一直是崩溃退出。
+  static void StopServer();
+
   // secondary：发送一条指令，返回是否送达
   static bool SendToPrimary(const std::wstring& cmd);
 };

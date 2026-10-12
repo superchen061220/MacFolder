@@ -95,6 +95,16 @@ Check '第二实例走转发分支' ($t2 -match '已是运行中的实例') (($t
 [MfWin]::CloseAll([uint32]$p1.Id) | Out-Null
 Start-Sleep -Seconds 3
 Check '首实例干净退出' ($p1.HasExited) '已退出'
+# ⚠ B1 复检新增（2026-10-12）：**必须检查退出码**。
+#   此前只查 "HasExited"，于是进程以 0xC0000409（std::terminate/abort）崩溃退出时
+#   也被判为通过 —— 实测：管道服务线程从未被 join，其静态析构直接 terminate。
+#   这正是 known-issues 里 KI-002 的同族缺陷（"夹具只问做没做，不问做对没有"）。
+if ($p1.HasExited) {
+  $code = $p1.ExitCode
+  Check '首实例退出码为 0' ($code -eq 0) ("exit=$code (0x{0:X8})" -f $code)
+} else {
+  Check '首实例退出码为 0' $false '进程未退出，无法取退出码'
+}
 Check '无进程残留' (@(Get-Process MacFolder -ErrorAction SilentlyContinue).Count -eq 0) "残留=$(@(Get-Process MacFolder -ErrorAction SilentlyContinue).Count)"
 
 # 位置往返

@@ -8,6 +8,7 @@
 
 #include <windows.h>
 
+#include <objbase.h>   // CoInitializeEx / CoUninitialize（COM 单元）
 #include <shellapi.h>
 
 #include <string>
@@ -83,9 +84,14 @@ int RunApp() {
   // 配置（B1：只有 positions 最小配置）
   mf::ConfigStore store;
   std::wstring err;
+  // ⚠ B1 复检（2026-10-12）：Load 失败时**不得**在退出时把默认配置写回去 ——
+  //   否则"配置文件读取失败（占用/权限/超限/损坏）"会被一次 Save 变成"用户配置被默认值覆盖"。
+  //   只有在确认文件不存在（首次运行）或解析确认成功时才允许落盘。
+  bool allowSave = true;
   if (!store.Load(&err)) {
-    mf::Log::Error(L"配置载入失败，用默认继续: " + err);
+    mf::Log::Error(L"配置载入失败，用默认继续（**本次不落盘**，避免覆盖原配置）: " + err);
     store = mf::ConfigStore{};
+    allowSave = false;
   }
 
   // 挂件窗口（先创建，再恢复到存档位置）
@@ -131,10 +137,18 @@ int RunApp() {
   }
 
   // 退出前落盘位置
-  widget.SavePosition(&store);
-  if (!store.SaveAtomic(&err)) {
-    mf::Log::Error(L"位置落盘失败: " + err);
+  if (allowSave) {
+    widget.SavePosition(&store);
+    if (!store.SaveAtomic(&err)) {
+      mf::Log::Error(L"位置落盘失败: " + err);
+    }
+  } else {
+    mf::Log::Warn(L"配置未能载入 → 跳过本次落盘（保护原文件不被默认值覆盖）");
   }
+  // ⚠ 必须在返回前停掉并 join 管道线程：
+  //   B1 复检实测 —— 此前没有这一步，进程"正常关闭"实际以 0xC0000409 (STATUS_STACK_BUFFER_OVERRUN,
+  //   即 std::terminate 的 abort) 结束，而 b1-selftest 只看"进程是否退出"、从不看退出码，所以没被发现。
+  mf::SingleInstance::StopServer();
   tray.Remove();
   widget.Destroy();
   mf::Log::Info(L"MacFolder 退出");
@@ -143,6 +157,26 @@ int RunApp() {
 
 namespace {
 
+// COM 单元初始化（RAII）。
+// ⚠ B1 复检补做截图时实测发现：本项目**从未**做过 CoInitialize —— 设计-v4 §5.1 只把
+//   CoInitializeEx 写在"Worker 线程池(图标提取)"名下，主线程一直没做。
+//   症状：`CoCreateInstance(WICImagingFactory)` 返回 **0x800401F0 (CO_E_NOTINITIALIZED)**。
+//   更麻烦的是它**时好时坏**（WIC 工厂有时能建成功）—— 这种"偶发失败"最容易在
+//   B2′（IShellLink / IShellItemImageFactory）和 B4（D2D/DComp）里变成难查的随机故障。
+//   故：主线程统一 STA 初始化，退出时反初始化。
+struct ComScope {
+  HRESULT hr = E_FAIL;
+  bool owned = false;
+  ComScope() {
+    hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    // RPC_E_CHANGED_MODE：本线程已是别的套间模型（不该发生），不算失败，也不由我们反初始化
+    owned = SUCCEEDED(hr);
+  }
+  ~ComScope() {
+    if (owned) CoUninitialize();
+  }
+};
+
 }  // namespace
 
 int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int) {
@@ -150,6 +184,13 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   lc.alsoStdout = true;
   lc.dir = LogDirForApp();
   mf::Log::Init(lc);
+
+  // COM 必须在任何 WIC/Shell/D2D 调用之前初始化（见上面 ComScope 的说明）
+  ComScope com;
+  if (FAILED(com.hr)) {
+    mf::Log::Error(std::wstring(L"CoInitializeEx 失败（COM 不可用，WIC/Shell 相关功能会失败）: ") +
+                   mf::HrText(com.hr));
+  }
 
   mf::CmdLine cl = mf::CmdLine::Parse(lpCmdLine ? lpCmdLine : L"");
 
@@ -165,12 +206,15 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunProbeDwmBackdrop();
   } else if (cl.Has(L"probe-glass-chain")) {
     rc = mf::RunProbeGlassChain();
+  } else if (cl.Has(L"probe-shots")) {
+    rc = mf::RunProbeShots(cl.Get(L"probe-shots"));
   } else if (cl.Has(L"help")) {
     mf::Log::Info(L"MacFolder B1 探针开关：");
-    mf::Log::Info(L"  --probe-desktop-layer   桌面层 Z 序实验（A 组机器可判 / B 组人工）");
+    mf::Log::Info(L"  --probe-desktop-layer   桌面层 Z 序实验（A 组机器可判 / B 组人工）+ 共存进程记录");
     mf::Log::Info(L"  --probe-duplication     DXGI 桌面复制 + WDA 自反馈 A/B 对照");
     mf::Log::Info(L"  --probe-dwm-backdrop    DWM backdrop 在桌面层是否生效（A/B 对照）");
     mf::Log::Info(L"  --probe-glass-chain     D2D 效果链三尺寸计时");
+    mf::Log::Info(L"  --probe-shots=<目录>     产出验收截图（收起态/被覆盖/托盘）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");

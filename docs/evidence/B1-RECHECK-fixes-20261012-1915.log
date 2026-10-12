@@ -1,0 +1,106 @@
+# 证据: B1-RECHECK-fixes
+命令: 见各节；夹具与原始输出落 %TEMP%\mf-recheck\
+环境: PowerShell 7.6.6 / Release (MSVC 14.51.36231) / Windows 11 25H2 26220.9606 / ACP=936
+时间: 2026-10-12 19:15
+目标: 对 B1 复检发现的缺陷实施修复，逐项给出"修完复测"证据（含负向证明）
+范围: src/{app,config,main,probe} + tools/b1-selftest.ps1；不含 build/
+变更: known-issues.md 新增 KI-049…KI-054
+--- 原始输出开始 ---
+
+========== 修复后重建（仓库源，独立 build 目录） ==========
+构建退出码 = 0 / warning 行数 = 0 / error 行数 = 0
+（验收项「Release 零错误、/W4 零新增警告」修复后仍成立）
+
+========== ① KI-049 修复：正常关闭退出码 ==========
+修法：SingleInstance 新增 StopServer()（停标志 + SetEvent 打断 overlapped ConnectNamedPipe + join）；
+      main.cpp 退出路径调用；管道句柄加 FILE_FLAG_OVERLAPPED 以便可被打断。
+修复后实测（常驻实例 → 投递 WM_CLOSE → 读退出码）：
+  SingleInstance: 管道服务线程已停止并 join
+  MacFolder 退出
+  ★ 修复前 = -1073740791 (0xC0000409)；修复后 = 0
+  （修复前证据见 B1-RECHECK-defects-*.log 第 ② 节）
+
+========== ② KI-050 修复：桌面层挂载后的位置复原 ==========
+修法：MountToDesktopLayer 不再在内部假装复原（实测内部摆回+即时校验是假阳性）；
+      新增 RelocateAfterMount()（等 explorer 异步布局落定 → 摆位 → 外部复核）；
+      --probe-desktop-layer 增加 A2b 项并纳入结论行 positionRestored=。
+  A2 L1 SetParent 成功，旧父(GA_PARENT)=65548
+  A2b 挂载后未复原时 rect=(0,0)-(120,120)（挂载前=(80,80)-(200,200)）
+  A2b 位置复原成功：目标=(80,80) 实际=(80,80)
+  PROBE-DESKTOP-LAYER-RESULT l1=PASS mountTarget=FOUND setParentErr=0 positionRestored=PASS
+  ★ 挂载后一度在 (0,0)-(120,120)（挂载前 (80,80)-(200,200)），复原并外部复核后回到 (80,80)-(200,200)
+  ★ 过程记录：内部复原版（settle.fix2）虽打印"复核通过"，但调用方随即读到 (0,0) —— 假阳性已修正
+
+========== ③ KI-051 修复：HDR 像素 R/B 通道 ==========
+  T1 合成 R16G16B16A16_FLOAT（内存序 R=1,G=0,B=0）→ ReadPixel 返回 R=255 G=0 B=0  [期望 R=255 G=0 B=0]
+  T2 合成 B8G8R8A8_UNORM（内存序 B=0,G=0,R=255）→ ReadPixel 返回 R=255 G=0 B=0  [期望 R=255 G=0 B=0]
+  T3 活体采样（纯红窗 RGB(255,0,0)）→ 帧格式=B8G8R8A8_UNORM hdr分支=0  平均 R=255.0 G=0.0 B=0.0  [期望 R≈255 G≈0 B≈0]
+  ★ 修复前 T1 = R0 G0 B255（R/B 互换）；修复后 T1 = R255 G0 B0（与期望一致）
+  ★ 该分支在本机多数帧上不被命中（ModeDesc 说 HDR、实际纹理多为 8bit），但命中即错
+
+========== ④ KI-052 修复：配置不可读不再被当成"首次运行" ==========
+修法：ReadFileText 改四态（Ok/Missing/Empty/TooLarge/Unreadable）；Load 对 空/超限/不可读 返回失败；
+      main.cpp 载入失败时 allowSave=false（退出不落盘，避免默认值覆盖）；坐标转换改显式 clamp。
+  CASE missing(ç©ºæä»¶)     bytes=0 → Load ok=0 schema=2 positions=0 lastMonitor='' err='配置文件为空'
+  CASE truncated-{,           bytes=1 → Load ok=0 schema=2 positions=0 lastMonitor='' err='line 1 col 2: expected object key'
+  CASE root-array             bytes=2 → Load ok=0 schema=2 positions=0 lastMonitor='' err='root is not an object'
+  CASE no-folder              bytes=12 → Load ok=0 schema=2 positions=0 lastMonitor='' err='missing 'folder' object'
+  CASE nested-array-positions bytes=41 → Load ok=1 schema=2 positions=0 lastMonitor='' err=''
+  CASE xy-as-strings          bytes=59 → Load ok=1 schema=2 positions=0 lastMonitor='' err=''
+  CASE schema-missing         bytes=44 → Load ok=1 schema=2 positions=1 lastMonitor='' err=''
+  CASE schema-1-legacy        bytes=55 → Load ok=1 schema=1 positions=1 lastMonitor='' err=''
+  ConfigStore: 坐标越界已收敛 (100000,-100000)（原值 x=1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160.000000 y=-1000000000000000052504760255204420248704468581108159154915854115511802457988908195786371375080447864043704443832883878176942523235360430575644792184786706982848387200926575803737830233794788090059368953234970799945081119038967640880074652742780142494579258788820056842838115669472196386865459400540160.000000）
+  CASE x-huge-1e300           bytes=64 → Load ok=1 schema=2 positions=1 lastMonitor='' err=''
+  CASE x-overflow-1e999       bytes=53 → Load ok=0 schema=2 positions=0 lastMonitor='' err='line 1 col 50: number out of range'
+  CASE x-nan-literal          bytes=51 → Load ok=0 schema=2 positions=0 lastMonitor='' err='line 1 col 45: unexpected token'
+  CASE trailing-garbage       bytes=33 → Load ok=0 schema=2 positions=0 lastMonitor='' err='trailing content after JSON value'
+  CASE dup-keys               bytes=66 → Load ok=1 schema=3 positions=1 lastMonitor='' err=''
+  CASE utf8-bom               bytes=74 → Load ok=1 schema=2 positions=1 lastMonitor='' err=''
+  CASE utf16le-file           bytes=48 → Load ok=0 schema=2 positions=0 lastMonitor='' err='line 1 col 2: expected object key'
+  CASE bad-utf8-in-string     bytes=35 → Load ok=1 schema=2 positions=0 lastMonitor='' err=''
+  CASE deep-nesting-200       bytes=400 → Load ok=0 schema=2 positions=0 lastMonitor='' err='line 1 col 66: nesting too deep'
+  CASE empty-object           bytes=2 → Load ok=0 schema=2 positions=0 lastMonitor='' err='missing 'folder' object'
+  CASE oversize-2MiB          bytes=2097152 → Load ok=0 schema=2 positions=0 lastMonitor='' err='配置文件超过 1 MiB 上限'
+  ★ 修复前：空配置 / 超限 2MiB 配置都得到 "ok=1（首次运行）"，随后 Save 会把默认值写回 = 静默覆盖
+  ★ 修复后：两者均 "ok=0" 且明确「不覆盖」；1e300 由静默 (0,0) 变为 clamp 到 ±100000 并告警
+
+========== ⑤ KI-053 修复：自检必须检查退出码（含负向证明） ==========
+修法：tools/b1-selftest.ps1 新增断言「首实例退出码为 0」。
+正向（修复后）：
+  OK   首实例退出码为 0                          exit=0 (0x00000000)
+  自检退出码 = 0
+负向证明（把 main.cpp 里的 StopServer() 调用移除后重建 → 复现原缺陷）：
+  FAIL 首实例退出码为 0                          exit=-1073740791 (0xC0000409)
+  自检失败项: 1
+  负向自检退出码 = 2
+  ★ 夹具两端可反证：正常报绿 exit 0、破坏报红 exit 2 → 满足门禁 0（C.0）
+
+========== 修复后四支探针结论行 ==========
+### --probe-desktop-layer
+  A2b 位置复原成功：目标=(80,80) 实际=(80,80)
+  PROBE-DESKTOP-LAYER-RESULT l1=PASS mountTarget=FOUND setParentErr=0 positionRestored=PASS
+
+### --probe-duplication
+  自反馈判定: PASS（A 组能拍到、B 组排除了 → 排除生效）
+  PROBE-DUPLICATION-RESULT dup=PASS frames_ok=10 timeout=0 avg_ms=8
+
+### --probe-glass-chain
+  收起态 96x96              位移图=0.10ms  建链=0.01ms  绘制=0.07ms  合计=0.19ms  (中位数×5)
+  展开态 524x436            位移图=2.26ms  建链=0.03ms  绘制=0.35ms  合计=2.64ms  (中位数×5)
+  含折射带余量 580x492         位移图=2.72ms  建链=0.05ms  绘制=0.28ms  合计=3.05ms  (中位数×5)
+  PROBE-GLASS-CHAIN-RESULT d2d=PASS (WARP 软渲染量级，真 GPU 由 B7a-2 复核)
+
+### --probe-dwm-backdrop
+  机器判据: 两种层级都测到差异（与既有推断不符）→ 需复核设计
+  对照结论: 【实测】带边框窗口上 backdrop **有效**
+  S4 桌面层挂载本身可用（`MountToDesktopLayer` 成功、探测窗退出 Alt+Tab 枚举）——见 --probe-desktop-layer 的 PROBE-DESKTOP-LAYER-RESULT
+  PROBE-DWM-BACKDROP-RESULT done
+
+--- 原始输出结束 ---
+已知限制:
+  · dwm-backdrop 探针**判定不可复现**：同一 exe 连续 6 次得 4×「未判定（夹具不成立）」+
+    2×「两种层级都测到差异（与既有推断不符）」。本轮**未改**该夹具设计，只如实登记 KI-054；
+    因此归档中「4 种设计后熔断、机器判据=未判定」的表述不成立（它不是稳定结论）。
+  · 本机单屏；多屏与 HDR 变色场景仍未覆盖（KI-048 沿用）。
+结论: pass —— KI-049…KI-053 五项缺陷已修复且逐项复测通过（含 1 项负向证明）；
+      KI-054 探针可复现性问题如实登记、未修。

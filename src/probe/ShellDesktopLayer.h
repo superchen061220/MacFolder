@@ -28,7 +28,16 @@ ShellDesktop DiscoverShellDesktop();
 // 把窗口挂到桌面层；成功后它会成为"壁纸之上、普通窗口之下"的层级。
 // 返回 true 表示 SetParent 成功。挂载后会重新 ShowWindow 一次
 //   （B1 实测：SetParent 后 IsWindowVisible 可能变 0，需重新显示）。
+//
+// ⚠ B1 复检（2026-10-12）实测：**挂载会把窗口搬到 (0,0)**，而且 explorer 的这次
+//   异步布局发生在 SetParent 返回之后 —— 本函数**内部无法可靠复原位置**
+//   （内部摆回+即时校验会得到假阳性）。调用方必须在返回后调用 RelocateAfterMount()，
+//   否则"图标停在用户放的位置"这一产品前提不成立。
 bool MountToDesktopLayer(HWND hwnd, HWND mountTarget);
+
+// 挂载后的位置复原：等 explorer 异步布局落定 → 摆到 (x,y) → **外部复核**稳定。
+// 返回 true 表示复核通过（间隔 200ms 连读两次均为 (x,y)）。
+bool RelocateAfterMount(HWND hwnd, int x, int y);
 
 // 从桌面层摘下来（恢复为顶层）
 bool UnmountFromDesktopLayer(HWND hwnd);

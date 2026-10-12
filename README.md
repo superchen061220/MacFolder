@@ -3,11 +3,18 @@
 把一个「程序文件夹」放到 Windows 桌面上：常态是一个文件夹图标（像原生桌面图标一样**沉在窗口之下**），
 **单击展开**成圆角网格，网格里**单击即启动**；支持**拖入 / 拖出 / 拖动排序**，位置与内容重启后保持不变。
 
-> **当前状态：B1 已完成（M1 骨架 + 四支探针）。设计 v4、UI v3、流程 v5（R0–R6 + B0–B8）；
+> **当前状态：B1 已完成（M1 骨架 + 四支探针），并经 2026-10-12 独立复检修掉 5 项缺陷。设计 v4、UI v3、流程 v5（R0–R6 + B0–B8）；
 > [decisions.md](docs/decisions.md) D1–D20 全部有结论，[功能增量建议-v2](docs/MacFolder-功能增量建议-v2.md) F1–F20 已逐条定论（采纳 7 / 缓议 13）；
 > **产品代码已开始编写**：`MacFolder.exe` 可构建运行（C++20 `/W4` 零警告），含 common/app/ui/config 模块骨架 + 托盘 + 单实例 + 位置持久化；
-> **四支探针已出结论**：L1 桌面层挂载 **PASS**、桌面复制 **PASS**（自反馈排除已验证）、D2D 效果链三尺寸 **有余量**、DWM backdrop **未判定**（熔断，见下）；
-> 门禁工具已落地并实测（回归全绿 + 门禁 0 ×2 = PROOF PASS + **B1 自检夹具**）。
+> **四支探针结论**：L1 桌面层挂载 **PASS**（**含挂载后位置复原 `positionRestored=PASS`**）、桌面复制 **PASS**（自反馈排除已验证）、
+> D2D 效果链三尺寸 **有余量**、DWM backdrop **判定不可复现（不是稳定结论，见下）**；
+> 门禁工具已落地并实测（回归全绿 + 门禁 0 ×2 = PROOF PASS + **B1 自检夹具含退出码断言与负向证明**）。
+>
+> ⚠ **B1 复检（2026-10-12）作废/更正了三条原始结论**：① 「正常关闭」实为 **`0xC0000409` 崩溃退出**（已修，退出码现为 0）；
+> ② **挂载到桌面层会把窗口搬到 (0,0)**，位置复原此前从未被验证（已修，探针新增 `A2b`/`positionRestored`）；
+> ③ **dwm-backdrop 探针判定不可复现**（同机连跑 6 次得 4×未判定 / 2×两种层级都有差异），
+> 故「backdrop 不生效」及其归因**仍是【推断】**，不得当实测结论引用。
+> 详见 [known-issues §10](docs/known-issues.md) KI-049…KI-054 与证据 [B1-RECHECK-defects](docs/evidence/B1-RECHECK-defects-20261012-1914.log) / [B1-RECHECK-fixes](docs/evidence/B1-RECHECK-fixes-20261012-1915.log)。
 
 | 项 | 值 |
 |---|---|
@@ -196,21 +203,22 @@ pwsh -NoProfile -File tools\prove-env-check-can-fail.ps1   # 门禁 0（env-chec
 
 **F 项结论**（[功能增量建议-v2](docs/MacFolder-功能增量建议-v2.md)）：**采纳 7 项**（F1 / F2+F3 / F6 / F15 / F7+F8）· **缓议 13 项**。
 
-**B1 结论（已完成，证据在 `docs/evidence/B1-*.log`）**：
+**B1 结论（已完成，证据在 `docs/evidence/B1-*.log`；**下表已按 2026-10-12 复检更正**）**：
 
 | 探针 | 结论 | 关键数据 |
 |---|---|---|
-| `--probe-desktop-layer` | **L1 PASS** | `SetParent` 成功；挂载后退出 Alt+Tab 顶层枚举、无任务栏按钮；A 组机器判据全过，B 组（Win+D/全屏/多屏）**未测（需人工）** |
+| `--probe-desktop-layer` | **L1 PASS**（位置复原亦 PASS） | `SetParent` 成功；挂载后退出 Alt+Tab 顶层枚举、无任务栏按钮；A 组机器判据全过；**新增 A2b：挂载会把窗口搬到 (0,0)，`RelocateAfterMount` 复原并外部复核 = PASS**；B 组（Win+D/全屏/多屏）**未测（需人工）** |
 | `--probe-duplication` | **PASS** | 抓帧 10/10；**自反馈 A/B 对照 PASS**（A 组 9216/9216 品红、B 组 0）；分段耗时：仅取帧 ~17.6ms vs 取帧+回读 ~26.4ms → **开销在 GPU→CPU 回读** |
-| `--probe-glass-chain` | **有余量** | 三尺寸合计（中位数×5）：96×96 = 0.27ms、524×436 = 2.68ms、580×492 = 3.27ms（均 < 16.67ms 预算）；**位移图 CPU 生成占主导** |
-| `--probe-dwm-backdrop` | **未判定（熔断）** | 试过 4 种实验设计均无法测得探测窗的可见贡献 → 按 A.1 第 5 条停止，**不编造结论**；保留 5 条可靠子发现 |
+| `--probe-glass-chain` | **有余量** | 三尺寸合计（中位数×5）：96×96 ≈0.2–0.3ms、524×436 ≈2.6–2.8ms、580×492 ≈3.0–3.4ms（均 < 16.67ms 预算）；**位移图 CPU 生成占主导** |
+| `--probe-dwm-backdrop` | **⚠ 判定不可复现（原「未判定（熔断）」已作废）** | 同一 exe 连跑 6 次：**4×「未判定（夹具不成立）」+ 2×「两种层级都测到差异（与既有推断不符）」** —— 互斥结论 → 该探针不支撑机器判据（KI-054，未修）。**「backdrop 不生效」及其归因仍是【推断】** |
 
 **B1 期间的关键技术更正（实测，影响设计-v4）**：
 1. **Win11 24H2+ 桌面层结构变了** —— `SHELLDLL_DefView` 在 **Progman** 之下，桌面层宿主是 **Progman 名下的 WorkerW 子窗口**（不是旧资料说的"含 DefView 的 WorkerW"）。`--probe-desktop-layer` 已按新结构实现并通过。
-2. **本机桌面是 HDR（`R16G16B16A16_FLOAT`）** —— 任何按 8bit BGRA 读像素的夹具都会失效（曾导致自反馈夹具"永远拍不到"）。
+2. **桌面复制的帧格式不稳定（复检更正）** —— `ModeDesc` 报 `R16G16B16A16_FLOAT`，但**实际帧在 HDR 与 `B8G8R8A8_UNORM` 之间来回**（12 帧中 4/8）。夹具必须**逐帧按帧格式分支**；B7a-1 的抓帧常驻循环不能假设一次 `GetDesc` 管到底。
 3. **`0x052C` 只能发一次** —— 循环发送会累积出 300 个 WorkerW（实测）。
 4. **分层窗口的两个陷阱**：`SetLayeredWindowAttributes` 与 `UpdateLayeredWindow` 互斥（err 87）；把 `this` 传 `lpCreateParams` 在本机失败（err 1400），改为创建后手动设 userdata。
-5. **DWM backdrop 的机器判据不成立** —— `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)` 返回 OK 且读回一致，但无可见材质；**设计-v4 §4 的"挂件背后只有壁纸"归因仍是【推断】**，需 B7a-2 验证。
+5. **`SetParent` 到桌面层会搬走窗口（复检新增）** —— 且 explorer 的异步重定位晚于返回，**函数内部复原是假阳性**；必须在返回后重新定位并外部复核（`RelocateAfterMount`）。
+6. **DWM backdrop 的机器判据不成立** —— `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)` 返回 OK 且读回一致，但无可见材质；**复检进一步发现该探针判定不可复现**（KI-054），故设计-v4 §4 的归因仍属【推断】，需 B7a-2 用真材质链验证。
 
 **下一步 = B2′ · 外壳服务**（5–7h）：IconService · ShortcutService（含 `RemoveReference`）· LaunchService · `--probe-icons` / `--probe-shortcuts` / `--test-launch` → A1、A7、A8。
 

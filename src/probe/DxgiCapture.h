@@ -12,6 +12,7 @@
 #include <dxgi1_2.h>
 
 #include <string>
+#include <vector>
 
 namespace mf {
 
@@ -53,6 +54,12 @@ class DxgiCapture {
   // 强制桌面产生一次变化（把给定窗口挪 1px 再挪回）。
   // 不传窗口时用 SendInput 之外的办法：这里只做 Sleep，靠调用方给窗口。
   static void NudgeWindow(HWND hwnd);
+
+  // 抓一帧并返回指定区域的像素（**统一输出 BGRA8**，供截图用）。
+  //   · 源帧是 HDR(R16G16B16A16_FLOAT) 时按 base-read 分支解码后降到 8bit；
+  //   · 源帧是 8bit 时直接搬。
+  // 注意：本机**逐帧格式不稳定**（实测 12 帧中 4 HDR / 8 SDR），故必须按帧格式分支。
+  bool CaptureBgra(const RECT& region, std::vector<unsigned char>* bgra, int* w, int* h);
 
  private:
   bool CaptureToStaging(const RECT& region, ID3D11Texture2D** staging, D3D11_MAPPED_SUBRESOURCE* map,

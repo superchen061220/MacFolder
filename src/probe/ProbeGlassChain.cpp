@@ -279,6 +279,17 @@ int RunProbeGlassChain() {
     CreateBitmapFromBytes(rt, c.w, c.h, disp, &dispBmp);
     CreateBitmapFromBytes(rt, c.w, c.h, spec, &specBmp);
 
+    // ⚠ B1 复检（2026-10-12）：srcBmp/dispBmp/specBmp 此前**从不释放**——
+    //   附录 C.2 红线⑧明确要求"D2D 资源必须有明确的释放点"。
+    //   三个尺寸 × 每尺寸 3 张位图 × 5 次重复 → 每次跑这个探针都泄漏
+    //   9 + 285360×4×3 字节级数量的 GPU/系统内存。探针是一次性进程，
+    //   后果不致命，但这是红线，且 B7a-2 会把这段代码当模板照抄。
+    //   ⇒ 用 RAII 封装，作用域结束自动释放。
+    struct BmpGuard {
+      ID2D1Bitmap* p = nullptr;
+      ~BmpGuard() { if (p) p->Release(); }
+    } srcG{srcBmp}, dispG{dispBmp}, specG{specBmp};
+
     // 计时：CPU 位移图生成 + 建链 + 绘制分离测量（B7a-2 要知道钱花在哪）
     //   每项重复 kRepeat 次取中位数，避免单次抖动（首版只测一次，得到互相矛盾的数字）。
     constexpr int kRepeat = 5;

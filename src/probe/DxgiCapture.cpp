@@ -32,8 +32,13 @@ struct Rgb { unsigned char r, g, b; };
 inline Rgb ReadPixel(const unsigned char* base, int rowPitch, int x, int y, bool hdr) {
   const unsigned char* p = base + (size_t)y * rowPitch;
   if (hdr) {
-    return Rgb{HalfToByte(p + x * 8 + 4), HalfToByte(p + x * 8 + 2), HalfToByte(p + x * 8 + 0)};
+    // DXGI_FORMAT_R16G16B16A16_FLOAT 的内存序就是 R,G,B,A（各 16 bit = 2 字节）。
+    // ⚠ B1 复检实测：此处原先写成 (R=+4, G=+2, B=+0)，把 R/B 读反了 —— 用纯红窗口
+    //   （R=255,G=0,B=0）会读成 R=0,B=255。品红(R=B=255)是对称色，掩盖了这个错误；
+    //   duplication 探针的自反馈恰好只用品红，所以归档证据里没暴露。
+    return Rgb{HalfToByte(p + x * 8 + 0), HalfToByte(p + x * 8 + 2), HalfToByte(p + x * 8 + 4)};
   }
+  // B8G8R8A8_UNORM 的内存序是 B,G,R,A
   return Rgb{p[x * 4 + 2], p[x * 4 + 1], p[x * 4 + 0]};
 }
 
@@ -286,6 +291,38 @@ bool DxgiCapture::CountMagenta(const RECT& region, int* magentaCount, int* total
   }
   ctx_->Unmap(stg, 0);
   stg->Release();
+  return true;
+}
+
+bool DxgiCapture::CaptureBgra(const RECT& region, std::vector<unsigned char>* bgra, int* w, int* h) {
+  if (!bgra || !w || !h) return false;
+  bgra->clear();
+
+  ID3D11Texture2D* stg = nullptr;
+  D3D11_MAPPED_SUBRESOURCE map{};
+  int rw = 0, rh = 0;
+  DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+  if (!CaptureToStaging(region, &stg, &map, &rw, &rh, &fmt)) return false;
+
+  const bool hdr = (fmt == DXGI_FORMAT_R16G16B16A16_FLOAT);
+  const unsigned char* base = (const unsigned char*)map.pData;
+
+  bgra->assign((size_t)rw * rh * 4, 0);
+  for (int y = 0; y < rh; ++y) {
+    for (int x = 0; x < rw; ++x) {
+      Rgb c = ReadPixel(base, (int)map.RowPitch, x, y, hdr);
+      size_t o = ((size_t)y * rw + x) * 4;
+      (*bgra)[o + 0] = c.b;   // PNG/WIC 用 BGRA8 字节序
+      (*bgra)[o + 1] = c.g;
+      (*bgra)[o + 2] = c.r;
+      (*bgra)[o + 3] = 255;
+    }
+  }
+  ctx_->Unmap(stg, 0);
+  stg->Release();
+
+  *w = rw;
+  *h = rh;
   return true;
 }
 
