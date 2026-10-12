@@ -90,7 +90,12 @@ void Log::Write(LogLevel lvl, std::wstring_view msg) {
   }
 
   if (g_file) {
-    fwrite(line.data(), sizeof(wchar_t), line.size(), g_file);
+    // ⚠ B2′（2026-10-12 实测缺陷）：此前直接 fwrite wchar_t 宽字节，日志文件实际是
+    //   UTF-16LE 无 BOM——违反"给机器消费的文件一律 UTF-8 无 BOM"契约（Format-Hex 实证
+    //   `32 00 30 00 …`），且无 BOM 时连 PS7 都读不出（AGENTS.md 编码协议第 4 条）。
+    //   改为按 UTF-8 窄字节落盘；逐条转，不在启动时做全局编码切换。
+    std::string u8 = Narrow(line);
+    fwrite(u8.data(), 1, u8.size(), g_file);
     fflush(g_file);
   }
 }
@@ -112,11 +117,31 @@ void Log::EnsureFile() {
   HRESULT hr = SHCreateDirectoryExW(nullptr, cfg_.dir.c_str(), nullptr);
   if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) return;
 
+  // 追加写，按 UTF-8 窄字节落盘（Write 里已转）。
+  // ⚠ B2′ 实测缺陷：当日志文件里残留旧版写入的 UTF-16LE 内容时，追加 UTF-8 会变成
+  //   "半 UTF-16 半 UTF-8"的混合文件。检测：首两字节呈 UTF-16LE 字节模式（第 2 字节为 0）
+  //   且今天还没写过 → 换新文件名 -u8 后缀，不覆写旧文件、不再往里追加。
   std::wstring path = cfg_.dir;
   if (path.back() != L'\\') path += L'\\';
   path += (cfg_.prefix.empty() ? L"MacFolder" : cfg_.prefix) + L"-" + TodayName() + L".log";
-
-  // 追加写；UTF-16LE 由 fwrite(wchar_t) 天然保证，读取方需知情
+  {
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 0) {
+      HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, 0, nullptr);
+      if (h != INVALID_HANDLE_VALUE) {
+        unsigned char head[4] = {0, 0, 0, 0};
+        DWORD rd = 0;
+        ReadFile(h, head, 4, &rd, nullptr);
+        CloseHandle(h);
+        bool oldWasUtf16 = (head[1] == 0 && head[0] != 0);   // UTF-16LE ASCII 段特征
+        if (oldWasUtf16) {
+          path = cfg_.dir + L"\\" + (cfg_.prefix.empty() ? L"MacFolder" : cfg_.prefix) +
+                 L"-" + TodayName() + L"-u8.log";
+        }
+      }
+    }
+  }
   g_file = _wfsopen(path.c_str(), L"ab", _SH_DENYWR);
   g_ownFile = (g_file != nullptr);
 }

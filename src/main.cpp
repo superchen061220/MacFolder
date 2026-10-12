@@ -208,13 +208,25 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunProbeGlassChain();
   } else if (cl.Has(L"probe-shots")) {
     rc = mf::RunProbeShots(cl.Get(L"probe-shots"));
+  } else if (cl.Has(L"probe-icons")) {
+    rc = mf::RunProbeIcons(cl.Get(L"probe-icons", L"icons-out"));
+  } else if (cl.Has(L"probe-shortcuts")) {
+    rc = mf::RunProbeShortcuts(cl.Get(L"probe-shortcuts", L"shortcuts-out"));
+  } else if (cl.Has(L"test-launch")) {
+    int n = 100;
+    std::wstring v = cl.Get(L"test-launch");
+    if (!v.empty()) n = _wtoi(v.c_str());
+    rc = mf::RunTestLaunch(n);
   } else if (cl.Has(L"help")) {
-    mf::Log::Info(L"MacFolder B1 探针开关：");
+    mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′）：");
     mf::Log::Info(L"  --probe-desktop-layer   桌面层 Z 序实验（A 组机器可判 / B 组人工）+ 共存进程记录");
     mf::Log::Info(L"  --probe-duplication     DXGI 桌面复制 + WDA 自反馈 A/B 对照");
     mf::Log::Info(L"  --probe-dwm-backdrop    DWM backdrop 在桌面层是否生效（A/B 对照）");
     mf::Log::Info(L"  --probe-glass-chain     D2D 效果链三尺寸计时");
     mf::Log::Info(L"  --probe-shots=<目录>     产出验收截图（收起态/被覆盖/托盘）");
+    mf::Log::Info(L"  --probe-icons=<目录>     20 异构条目图标导出 + 解析耗时表（B2′）");
+    mf::Log::Info(L"  --probe-shortcuts=<目录>  .lnk 解析表（B2′）");
+    mf::Log::Info(L"  --test-launch=<次数>     程序内 API 启动 N 次 + 残留核对（B2′）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");

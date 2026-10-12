@@ -1,0 +1,166 @@
+// MacFolder · shell/IconService.cpp
+// B2′ 实现。要点：
+//  · IShellItemImageFactory::GetImage 直接吃 exe/lnk/文档/UWP 路径（parser 已挂载的 shell 命名空间）
+//  · PNG 缓存键 = 路径哈希 + 尺寸 + 源 mtime；键不符（源变了）→ 重建覆盖
+//  · HBITMAP → PNG 走 WIC（主线程 STA，KI-057 已保证 CoInitialize）
+//  · 红线④：位图尺寸 > kMaxImageDim 拒绝解码（防御异常源）
+
+#include "shell/IconService.h"
+
+#include <shobjidl.h>
+#include <shlwapi.h>
+#include <wincodec.h>
+
+#include <cstdio>
+#include <fstream>
+#include <vector>
+
+#include "common/Log.h"
+#include "common/Util.h"
+
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "windowscodecs.lib")
+
+namespace mf {
+namespace {
+
+std::wstring Sha1Lite(const std::wstring& s) {
+  // 不是加密哈希：缓存键只需稳定 + 分布均匀。FNV-1a 64 位足够，避免引入加密库。
+  unsigned long long h = 1469598103934665603ULL;
+  for (wchar_t c : s) {
+    h ^= (unsigned long long)(unsigned short)c;
+    h *= 1099511628211ULL;
+  }
+  wchar_t buf[32];
+  swprintf_s(buf, L"%016llx", h);
+  return buf;
+}
+
+long long FileMtime(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return 0;
+  ULARGE_INTEGER u{fa.ftLastWriteTime.dwLowDateTime, fa.ftLastWriteTime.dwHighDateTime};
+  return (long long)u.QuadPart;
+}
+
+std::wstring SanitizeName(const std::wstring& path) {
+  // 缓存文件名用键哈希，不需保留原名；这里只做诊断辅助（存一个短的净化原名）
+  std::wstring s;
+  for (wchar_t c : path) {
+    if (iswalnum(c) || c == L'.' || c == L'_') s.push_back(c);
+    else s.push_back(L'_');
+    if (s.size() >= 24) break;
+  }
+  return s;
+}
+
+struct WicFactoryScope {
+  IWICImagingFactory* f = nullptr;
+  bool ok = false;
+  WicFactoryScope() { ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                                                      CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))); }
+  ~WicFactoryScope() { if (f) f->Release(); }
+};
+
+bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, const std::wstring& pngPath) {
+  if (w > kMaxImageDim || h > kMaxImageDim || w <= 0 || h <= 0) {
+    Log::Error(L"SaveHbitmapAsPng: 尺寸越界（红线④）: " + std::to_wstring(w) + L"x" + std::to_wstring(h));
+    return false;
+  }
+  WicFactoryScope wic;
+  if (!wic.ok || !wic.f) return false;
+  IWICBitmap* bmp = nullptr;
+  if (FAILED(wic.f->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &bmp)) || !bmp)
+    return false;
+  bool ok = false;
+  IWICStream* stream = nullptr;
+  IWICBitmapEncoder* enc = nullptr;
+  IWICBitmapFrameEncode* frame = nullptr;
+  do {
+    if (FAILED(wic.f->CreateStream(&stream)) || !stream) break;
+    if (FAILED(stream->InitializeFromFilename(pngPath.c_str(), GENERIC_WRITE))) break;
+    if (FAILED(wic.f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || !enc) break;
+    if (FAILED(enc->Initialize(stream, WICBitmapEncoderNoCache))) break;
+    if (FAILED(enc->CreateNewFrame(&frame, nullptr)) || !frame) break;
+    if (FAILED(frame->Initialize(nullptr))) break;
+    if (FAILED(frame->SetSize((UINT)w, (UINT)h))) break;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    frame->SetPixelFormat(&fmt);
+    if (FAILED(frame->WriteSource(bmp, nullptr))) break;
+    if (FAILED(frame->Commit())) break;
+    if (FAILED(enc->Commit())) break;
+    ok = true;
+  } while (false);
+  if (frame) frame->Release();
+  if (enc) enc->Release();
+  if (stream) stream->Release();
+  bmp->Release();
+  return ok;
+}
+
+}  // namespace
+
+IconService::IconService(std::wstring cacheDir) : cacheDir_(std::move(cacheDir)) {
+  if (!cacheDir_.empty()) {
+    // 逐级创建（SHCreateDirectoryEx 更省事，但避免依赖顺序问题，手动逐级）
+    std::wstring acc;
+    for (size_t i = 0; i < cacheDir_.size(); ++i) {
+      wchar_t c = cacheDir_[i];
+      acc.push_back(c);
+      if (c == L'\\' && i > 2) CreateDirectoryW(acc.c_str(), nullptr);
+    }
+    CreateDirectoryW(cacheDir_.c_str(), nullptr);
+  }
+}
+
+IconService::~IconService() = default;
+
+std::wstring IconService::CacheKey(const std::wstring& path, int dim, long long srcMtime) {
+  return Sha1Lite(path + L"|" + std::to_wstring(dim) + L"|" + std::to_wstring(srcMtime));
+}
+
+IconResult IconService::GetPng(const std::wstring& path, int dim) {
+  IconResult r;
+  double t0 = NowMs();
+
+  std::wstring key = CacheKey(path, dim, FileMtime(path));
+  std::wstring png = cacheDir_ + L"\\" + key + L"-" + SanitizeName(path) + L".png";
+  r.pngPath = png;
+
+  if (FileExists(png)) {          // 缓存命中（键含 mtime，源变了键就变，自然重建）
+    r.ok = true;
+    r.fromCache = true;
+    r.ms = NowMs() - t0;
+    return r;
+  }
+
+  IShellItemImageFactory* fac = nullptr;
+  HRESULT hr = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&fac));
+  if (FAILED(hr) || !fac) {
+    r.hr = hr;
+    r.ms = NowMs() - t0;
+    Log::Warn(L"IconService: SHCreateItemFromParsingName 失败 " + HrText(hr) + L" — " + path);
+    return r;
+  }
+
+  HBITMAP hbmp = nullptr;
+  // SIIGBF_ICONONLY：只取图标（不缩略图），缓存与"条目图标"语义一致
+  hr = fac->GetImage(SIZE{dim, dim}, SIIGBF_ICONONLY, &hbmp);
+  fac->Release();
+  if (FAILED(hr) || !hbmp) {
+    r.hr = hr;
+    r.ms = NowMs() - t0;
+    Log::Warn(L"IconService: GetImage 失败 " + HrText(hr) + L" — " + path);
+    return r;
+  }
+
+  BITMAP bm{};
+  GetObjectW(hbmp, sizeof(bm), &bm);
+  r.ok = SaveHbitmapAsPng(hbmp, bm.bmWidth, bm.bmHeight, png);
+  if (!r.ok) r.hr = E_FAIL;
+  DeleteObject(hbmp);
+  r.ms = NowMs() - t0;
+  return r;
+}
+
+}  // namespace mf
