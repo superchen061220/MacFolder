@@ -1,4 +1,4 @@
-﻿#requires -Version 7.0
+#requires -Version 7.0
 # 门禁 0 · 夹具可被反证（批次计划 v2 · C.0）
 # 做两件事，缺一不可：
 #   控制组：未改动的样板副本 → 门禁必须 exit 0（证明"环境正常时会报绿"）
@@ -70,7 +70,9 @@ function Invoke-Gate {
   $gate = Join-Path $FixtureRoot 'design\selftest-v2.ps1'
   $o = Join-Path $tmp ($Tag + '.out.txt')
   $e = Join-Path $tmp ($Tag + '.err.txt')
-  $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-File', $gate) -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+  # SEC-04（P2）：-File 的脚本路径显式加引号 —— -ArgumentList 以空格拼接，含空格路径会被拆参。
+  #   2026-10-12 实测：含空格路径下子进程 exit=64（项目根当前无空格，属潜在缺陷）。
+  $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-File', ('"' + $gate + '"')) -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
   return @{ code = $p.ExitCode; out = $o; err = $e }
 }
 

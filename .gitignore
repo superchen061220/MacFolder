@@ -10,7 +10,11 @@
 *.lib
 *.exe
 *.dll
-!docs/**/*.exe
+# R6-03：回退点 exe / 证据内 exe 是否入库由你定（默认不开这个口子，
+#        只在证据里记录 sha256 + 本机路径；要入库时取消下一行注释并评估体积）。
+# !docs/evidence/**/*.exe
+# R6-03：崩溃转储一律不入库 —— .dmp 可能含路径与内存内容（代码审查 §4 第 8 条）
+*.dmp
 
 # ---- CMake ----
 CMakeCache.txt
@@ -34,4 +38,5 @@ compile_commands.json
 # agent working data (not project content)
 /.workbuddy/
 # keep milestone evidence tracked
+# R6-03：证据日志必须可提交（*.log 是全库级规则，此处是唯一豁免口）
 !docs/evidence/**

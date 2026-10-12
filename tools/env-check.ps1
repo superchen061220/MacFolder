@@ -1,4 +1,4 @@
-﻿#requires -Version 7.0
+#requires -Version 7.0
 # 环境自检：确认本机工具链 / 编码 / 仓库前提仍然成立
 # 用途：批次第 0 步（基线回归）与排障时各跑一次；结论写入 docs/evidence/ENV-check-<yyyyMMdd-HHmm>.log
 # 用法：pwsh -NoProfile -File tools/env-check.ps1
@@ -8,21 +8,38 @@ $ErrorActionPreference = 'Continue'
 
 $root  = Split-Path $PSScriptRoot -Parent
 $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
-$logPath = Join-Path $root ("docs\evidence\ENV-check-{0}.log" -f $stamp)
+# R6-01：支持 MF_EVIDENCE_DIR 覆盖证据目录 —— 门禁 0 夹具（prove-env-check-can-fail.ps1）
+#   用它把证据导到临时夹具目录，避免两组对照在同一秒内互相覆盖、也不污染 docs/evidence。
+$evDir = if ($env:MF_EVIDENCE_DIR) { $env:MF_EVIDENCE_DIR } else { (Join-Path $root 'docs\evidence') }
+$logPath = Join-Path $evDir ("ENV-check-{0}.log" -f $stamp)
 
 $lines = [System.Collections.Generic.List[string]]::new()
 $script:fails = 0
 $script:total = 0
 function Emit([string]$s) { $lines.Add($s); Write-Output $s }
-function Check([string]$name, [scriptblock]$body) {
+# R6-01（P1）：Check 内部把 $ErrorActionPreference 设为 Stop，并对返回值做非空断言。
+#   原因（2026-10-12 实测）：'Continue' 下【原生程序】（如 git.exe）写 stderr 不产生 ErrorRecord，
+#   `& git --badflag` 返回 $null 而 catch 永不触发 → 照常打印 OK 并计入通过（"永绿检查"）。
+#   本项目同族事故：KI-002（门禁打印 FAIL 却 exit 0）。
+#   规则：门禁脚本改动后必须跑 tools/prove-gate-can-fail.ps1 同族负向证明（见 §R6 负向用例）。
+function Check([string]$name, [scriptblock]$body, [switch]$AllowEmpty) {
   $script:total++
+  $prev = $ErrorActionPreference
   try {
+    $ErrorActionPreference = 'Stop'
     $d = & $body
     if ($null -eq $d) { $d = '' }
-    Emit ("OK   {0,-24} {1}" -f $name, $d)
+    $s = [string]$d
+    # R6-01：原生命令失败时返回空字符串/空数组。空 = 没测到，不是"通过"。
+    if (-not $AllowEmpty -and [string]::IsNullOrWhiteSpace($s)) {
+      throw '返回值为空（命令未产生输出，按失败处理）'
+    }
+    Emit ("OK   {0,-24} {1}" -f $name, $s)
   } catch {
     $script:fails++
     Emit ("FAIL {0,-24} {1}" -f $name, $_.Exception.Message)
+  } finally {
+    $ErrorActionPreference = $prev
   }
 }
 
@@ -94,16 +111,20 @@ Check 'Windows SDK 头文件' {
 }
 
 Check 'git' {
-  $v = (& git --version)
-  $ac = (& git config --get core.autocrlf)
-  $qp = (& git config --get core.quotepath)
+  $v  = & git --version
+  if ([string]::IsNullOrWhiteSpace([string]$v)) { throw 'git --version 无输出（git 不可用或不在 PATH）' }
+  $ac = & git config --get core.autocrlf
+  $qp = & git config --get core.quotepath
+  if ([string]::IsNullOrWhiteSpace([string]$ac)) { throw '读不到 core.autocrlf（git 配置不可读）' }
+  if ([string]::IsNullOrWhiteSpace([string]$qp)) { throw '读不到 core.quotepath（git 配置不可读）' }
   ("{0} / autocrlf={1} / quotepath={2}" -f $v, $ac, $qp)
 }
 
 Check '仓库状态' {
-  $head = (& git rev-parse --short HEAD)
-  $tags = ((& git tag -l) -join ',')
-  $dirty = @(& git status --porcelain).Count
+  $head = & git rev-parse --short HEAD
+  if ([string]::IsNullOrWhiteSpace([string]$head)) { throw 'git rev-parse 无输出（当前目录不是 git 仓库）' }
+  $tags   = ((& git tag -l) -join ',')
+  $dirty  = @(& git status --porcelain).Count
   ("HEAD={0} tags=[{1}] 未提交文件={2}" -f $head, $tags, $dirty)
 }
 
@@ -132,8 +153,7 @@ $summary = ("结论: {0}（共 {1} 项，失败 {2} 项）" -f ($(if ($script:fa
 Emit $summary
 
 $dir = Split-Path $logPath -Parent
-if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-[IO.File]::WriteAllText($logPath, ($lines -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
+if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }[IO.File]::WriteAllText($logPath, ($lines -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
 Write-Output ("证据: {0}" -f $logPath)
 
 if ($script:fails -gt 0) { exit 2 }

@@ -3,9 +3,10 @@
 把一个「程序文件夹」放到 Windows 桌面上：常态是一个文件夹图标（像原生桌面图标一样**沉在窗口之下**），
 **单击展开**成圆角网格，网格里**单击即启动**；支持**拖入 / 拖出 / 拖动排序**，位置与内容重启后保持不变。
 
-> **当前状态：设计已定稿（R5 · FD 修订轮完成）。设计升到 v3、UI 升到 v3、流程升到 v4（R0–R5 + B0–B8）；
+> **当前状态：设计已定稿（R6 · 设计审查轮完成）。设计升到 v4、UI 升到 v3、流程升到 v4（R0–R6 + B0–B8）；
 > [decisions.md](docs/decisions.md) 的 D1–D20 全部有结论，[功能增量建议-v2](docs/MacFolder-功能增量建议-v2.md) 的 F1–F20 已逐条定论（采纳 7 / 缓议 13）；
-> 功能设计审查的 FD-01…FD-25 + 6 项 P3 已全部落文档；门禁工具已落地并实测（回归全绿 + 门禁 0 = PROOF PASS）；
+> 功能设计审查的 FD-01…FD-25 + 6 项 P3 已全部落文档；**R6 只读审查的 10 项发现中 4 项已修（KI-034/035/036/037）、6 项随 B 批落地（KI-038…043）**；
+> 门禁工具已落地并实测（回归全绿 + 门禁 0 = PROOF PASS + **新增 env-check 门禁 0 夹具**）；
 > **尚未编写任何产品源代码**。**
 
 | 项 | 值 |
@@ -20,11 +21,12 @@
 
 ## 设计文档
 
-- [Windows桌面程序文件夹-设计-v3.md](docs/Windows桌面程序文件夹-设计-v3.md) —— **技术设计（当前，已定稿）**：目标/非目标、
-  **验收标准 A1–A23**（生效编号 A1–A15 + A18）、交互与视觉规格（**含修饰键矩阵 / 拖入处置 / 翻页交互 / 边缘避让矩阵**）、
-  架构与模块设计、**ConfigStore schema 2（每显示器 `positions` 映射 + 全局 `settings`）**、
-  **桌面层 Z 序三级方案（本项目最大技术风险）**、构建布局、里程碑 M1–M5、风险与对策、开源项目调研与合规红线。
-  **取代 v2（保留可回溯）；本版落地功能设计审查 FD-01…FD-25。**
+- [Windows桌面程序文件夹-设计-v4.md](docs/Windows桌面程序文件夹-设计-v4.md) —— **技术设计（当前，已定稿）**：目标/非目标、
+  **验收标准 A1–A23**（生效编号 A1–A15 + A18）、交互与视觉规格（**含修饰键矩阵 / 拖入处置 / 翻页交互 / 边缘避让矩阵 / 右键菜单清单冻结**）、
+  架构与模块设计、**ConfigStore schema 2（每显示器 `positions` 映射 + 全局 `settings` 全字段表）**、
+  **桌面层 Z 序三级方案（本项目最大技术风险）**、构建布局、里程碑 M1–M5、风险与对策、开源项目调研与合规红线、
+  **附录 C.2 产品端 C++ 编码红线**。
+  **取代 v3（保留可回溯）；本版落地 R6 设计审查的 settings schema 补全（KI-038）等 5 项。**
 - [MacFolder-UI样式与交互-v3.md](docs/MacFolder-UI样式与交互-v3.md) —— **UI 设计规格（当前，已定稿）**：v1→v2 变更对照、
   液态玻璃物理参数表、三条硬规则（禁止玻璃叠玻璃 / 玻璃体必须半透明 / 背景必须有结构）、
   **设置面板三组（外观/行为/数据）+ 定位 clamp**、**条目菜单与状态反馈样式（§11）**、搜索框规格、
@@ -38,10 +40,12 @@
   **时间盒唯一真源 = R5 1.5–2.5h + B 轮 40–63h ≈ 41.5–65.5h**。
 - [MacFolder-功能增量建议-v2.md](docs/MacFolder-功能增量建议-v2.md) —— **功能增量（F1–F20，已定论）**：
   **采纳 7 项**（F1 热键 / F2+F3 条目菜单+失效清理 / F6 撤销 / F15 边缘避让 / F7+F8 状态反馈）；
-  **缓议 13 项**（规格已全部写入设计-v3 / UI-v3，采纳时只需改时间盒）。
+  **缓议 13 项**（规格已全部写入设计-v4 / UI-v3，采纳时只需改时间盒）。
 - [decisions.md](docs/decisions.md) —— **B0 决策表（D1–D20，已全部定稿）**：每项含定稿结论、备选代价（留档）与影响批次。**无"待定"项。**
-- [known-issues.md](docs/known-issues.md) —— **缺陷登记**：KI-001…KI-033，含状态更新规则；
-  **§7 为 R5 新增**（KI-031 无障碍悬空 / KI-032 schema 迁移未实现 / KI-033 UWP 指示点不做）。
+- [known-issues.md](docs/known-issues.md) —— **缺陷登记**：KI-001…KI-043，含状态更新规则；
+  **§7 为 R5 新增**（KI-031 无障碍悬空 / KI-032 schema 迁移未实现 / KI-033 UWP 指示点不做）；
+  **§8 为 R6 新增**（KI-034…KI-043：KI-034 永绿门禁 / KI-035 空格路径 / KI-036 gitignore / KI-037 未排期审查 / KI-038…043 契约缺口）。
+- [设计方案审查-R6-v1.md](docs/设计方案审查-R6-v1.md) —— **R6 只读审查报告**：10 项发现（P1×1 / P2×6 / P3×3）+ 按批落地实施计划 + 实测原始输出。
 - [MacFolder-优化清单-v2.md](docs/MacFolder-优化清单-v2.md) —— **一处看全**：已完成 **32 项** / 待办 **8 项**（B 批，B0 已完成）/
   决策已全部定稿（D1–D20），外加文件清单（R5 新增 5 升版文档 + 7 处改动）。
 
@@ -87,13 +91,14 @@ MacFolder/
 ├─ .gitattributes            换行与二进制属性锁定（含 third_party/** eol=lf）
 ├─ .gitignore
 ├─ docs/
-│  ├─ Windows桌面程序文件夹-设计-v3.md（**当前**）+ `-v2.md`（保留可回溯）
+│  ├─ Windows桌面程序文件夹-设计-v4.md（**当前**）+ `-v3.md`（保留可回溯；v2/v1 已删）
 │  ├─ MacFolder-UI样式与交互-v3.md（**当前**）+ `-v2.md`（保留可回溯）
 │  ├─ MacFolder-工作流程与批次计划-v4.md（**当前**）+ `-v3.md` / `-v2.md`（保留可回溯）
 │  ├─ MacFolder-功能增量建议-v2.md（**当前**，F1–F20 已定论）+ `-v1.md`（保留）
 │  ├─ 液态玻璃原生落地路径备忘-v1.md
+│  ├─ 设计方案审查-R6-v1.md      R6 只读审查报告（10 项发现 + 落地计划）
 │  ├─ decisions.md           B0 决策表（**D1–D20 已定稿**）
-│  ├─ known-issues.md        缺陷登记（KI-001…KI-033）
+│  ├─ known-issues.md        缺陷登记（KI-001…KI-043；§7=R5、§8=R6）
 │  ├─ MacFolder-优化清单-v2.md  优化清单（已完成 32 / 待办 8 / 决策已定稿）
 │  └─ evidence/              批次证据（探针日志、截图、门禁输出）
 ├─ design/                   UI 样板 v2（液态玻璃）：HTML + 11 张图 + render-v2 / selftest-v2（v1 已删）
@@ -103,7 +108,7 @@ MacFolder/
 │  ├─ shell/                 IconService、ShortcutService、LaunchService、ShellObserver
 │  ├─ ui/                    FolderWindow、Renderer、LayoutEngine、Animator、InputRouter、DropTarget、Theme
 │  └─ common/                Dpi、Log、Strings、Json
-├─ tools/                    env-check.ps1 / regression.ps1 / prove-gate-can-fail.ps1（已落地）；
+├─ tools/                    env-check / regression / prove-gate-can-fail / prove-env-check-can-fail（已落地）；
 │                            M1 四支探针与 bench.ps1 分别由 B1 / B4 产出
 ├─ assets/                   图标、字符串表
 └─ third_party/

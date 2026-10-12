@@ -1,4 +1,4 @@
-﻿#requires -Version 7.0
+#requires -Version 7.0
 # 基线回归：每批开工前先跑一次，证明上一批的结论仍然成立（批次计划 v2 · B.3 第 0 步）
 # 用法：pwsh -NoProfile -File tools/regression.ps1 [-Batch R0]
 # 退出码：0 = 全部通过（SKIP 不算失败）；2 = 有失败项
@@ -42,9 +42,14 @@ foreach ($c in $checks) {
     }
     continue
   }
+  # SEC-04（P2）：-ArgumentList 以空格拼接，路径含空格会被拆成多个参数 → 子脚本静默失败。
+  #   2026-10-12 实测：项目根 'C:\Users\19155\Desktop\MacFolder' 无空格故未暴露；含空格路径下子进程 exit=64。
+  #   修法：给 -File 的脚本路径显式加双引号（Start-Process 不做引号转义，必须自己加）。
+  #   注：不走管道收 stdout —— 本机 ACP=936，原生程序 stdout 走管道会按 GBK 解码成乱码（实测教训）；
+  #       仍用 -RedirectStandardOutput/-RedirectStandardError 让原始字节落盘，再按 UTF-8 读回。
   $o = Join-Path $tmp ($c.name + '.out.txt')
   $e = Join-Path $tmp ($c.name + '.err.txt')
-  $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-File', $c.script) -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+  $p = Start-Process -FilePath $ps -ArgumentList @('-NoProfile', '-File', ('"' + $c.script + '"')) -Wait -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
   $code = $p.ExitCode
   if ($code -ne 0) { $bad++ }
   Emit ("{0} {1,-16} exit={2}" -f ($(if ($code -eq 0) { 'OK  ' } else { 'FAIL' })), $c.name, $code)

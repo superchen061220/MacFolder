@@ -1,0 +1,25 @@
+# 证据: R6REVIEW-negative-proof
+命令: 对 tools/env-check.ps1 的「git」「仓库状态」两个 Check 做彻底注入（替换为永远打印 OK 的旧形状），
+      再跑 tools/prove-env-check-can-fail.ps1 -Batch R6REVIEW；随后恢复原文件并复跑。
+环境: PowerShell 7.6.6 / 项目根 C:\Users\19155\Desktop\MacFolder
+时间: 2026-10-12 13:48
+目标: 证明门禁 0 夹具【本身可被反证】—— 不只是"现在绿"，而是"真出问题时会红"。
+--- 原始输出开始 ---
+[注入后 · 彻底打断两个 Check]
+    控制组 exit=0（env-check 自身仍报 pass —— 因为 git 检查已被替换成永绿）
+    实验组 exit=2（摘掉 git 后 env-check 仍报 pass，因为检查已不调用 git）
+  控制组报绿: True
+  实验组报红（exit ≠ 0 且 FAIL git）: False
+  结论: fail（PROOF FAIL · env-check 不可信）
+  → 夹具退出码 2
+
+[恢复后 · 原样文件]
+    控制组 exit=0 / 结论 pass（11 项，失败 0）
+    实验组 exit=2 / 结论 fail（11 项，失败 2，FAIL git）
+  控制组报绿: True
+  实验组报红: True
+  结论: pass（PROOF PASS）
+  → 夹具退出码 0
+--- 原始输出结束 ---
+已知限制: 无
+结论: pass —— 夹具两端均可反证（打断必红、恢复必绿），符合门禁 0 要求。
