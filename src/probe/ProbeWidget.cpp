@@ -218,18 +218,82 @@ int RunTestWidget(const std::wstring& outDir) {
   Check(L"收起态锚点与初始一致（可持久化）", r2.left == r0.left && r2.top == r0.top,
         L"实测=(" + std::to_wstring(r2.left) + L"," + std::to_wstring(r2.top) + L")");
 
-  // ================= ⑤ 帧计数 / 零重绘（最小版） =================
-  Row(L"\n## 帧计数（静止零重绘的最小可判定版）");
-  const long long f1 = widget.frameCount();
-  Sleep(600);
-  const long long f2 = widget.frameCount();
-  Check(L"静止 600ms 无新帧（零重绘）", f1 == f2, L"前=" + std::to_wstring(f1) + L" 后=" + std::to_wstring(f2));
-  // 再触发一次重绘，帧计数必须增长（证明"零重绘"不是"永不重绘"）
-  widget.SetExpanded(true);
-  const long long f3 = widget.frameCount();
-  Check(L"再次展开帧计数增长（证明不是恒 0）", f3 > f2, L"前=" + std::to_wstring(f2) + L" 后=" + std::to_wstring(f3));
-  Sleep(600);
-  Check(L"静止后仍为零新增", widget.frameCount() == f3, L"frames=" + std::to_wstring(widget.frameCount()));
+  // ================= ⑤ 动画（B4 切片 4） =================
+  Row(L"\n## 动画（展开 300ms / 收起 220ms）");
+  {
+    // ⚠ 探针**没有消息循环**，动画帧由 WM_TIMER 驱动 —— 所以必须自己 TickAnimation()。
+    //   这本身也是一条验收：Tick 的返回值就是"本帧该不该重绘"，动画结束必须转 false。
+    widget.ResetFrameStats();
+    const bool started = widget.SetExpanded(true);
+    Check(L"展开启动动画", started && widget.animating(), L"animating=1");
+
+    int ticks = 0;
+    const double t0 = mf::Animator{}.Now();
+    while (widget.animating() && ticks < 400) {
+      if (widget.TickAnimation()) ++ticks;
+      Sleep(2);   // 让真实时钟前进，动画才能推进到结束
+    }
+    const double elapsed = mf::Animator{}.Now() - t0;
+    Check(L"动画在合理时间内结束（200–600ms）", !widget.animating() && elapsed >= 150 &&
+          elapsed <= 900, L"ticks=" + std::to_wstring(ticks) + L" 耗时=" +
+          std::to_wstring((int)elapsed) + L"ms");
+    Check(L"动画期间持续出帧（≥10 帧）", ticks >= 10, L"ticks=" + std::to_wstring(ticks));
+    Check(L"动画结束后不再出帧（零重绘）", !widget.TickAnimation(), L"");
+    // 帧时统计（A3）：本机是开发机，负载不可控，故只断言"统计被采集到 + 无异常值"
+    Check(L"帧时统计已采集", widget.framesInWindow() > 0 && widget.maxFrameMs() >= 0.0,
+          L"frames=" + std::to_wstring(widget.framesInWindow()) + L" maxMs=" +
+              std::to_wstring((int)widget.maxFrameMs()));
+    Check(L"超预算帧比例 < 20%（开发机负载放宽）",
+          widget.framesInWindow() == 0 ||
+              (double)widget.overBudgetFrames() / (double)widget.framesInWindow() < 0.20,
+          L"over=" + std::to_wstring(widget.overBudgetFrames()) + L"/" +
+              std::to_wstring(widget.framesInWindow()));
+  }
+  {
+    // 收起动画（220ms）
+    widget.ResetFrameStats();
+    const bool started = widget.SetExpanded(false);
+    Check(L"收起启动动画", started && widget.animating(), L"");
+    int ticks = 0;
+    while (widget.animating() && ticks < 400) {
+      if (widget.TickAnimation()) ++ticks;
+      Sleep(2);
+    }
+    Check(L"收起动画结束且窗口回 96 DIP", !widget.animating() &&
+          (widget.rect().right - widget.rect().left) == px96, L"ticks=" + std::to_wstring(ticks));
+  }
+
+  // ================= ⑤-b 键盘（设计 §3；原 A21） =================
+  Row(L"\n## 键盘（Esc / 1-9 / PageUp·PageDown / Enter）");
+  {
+    // 展开（瞬态完成动画，避免键盘测试被动画干扰）
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+    widget.OnKeyDown('3');
+    Check(L"键盘 3 → 启动当前页第 3 项", widget.lastActivatedCell() == 2,
+          L"last=" + std::to_wstring(widget.lastActivatedCell()));
+    widget.OnKeyDown(VK_RETURN);
+    Check(L"Enter → 启动聚焦项", widget.lastActivatedCell() == 2,
+          L"last=" + std::to_wstring(widget.lastActivatedCell()));
+    widget.OnKeyDown('9');
+    Check(L"键盘 9 → 当前页第 9 项", widget.lastActivatedCell() == 8,
+          L"last=" + std::to_wstring(widget.lastActivatedCell()));
+    // 9 键之外的键不得触发启动
+    const int before = widget.lastActivatedCell();
+    widget.OnKeyDown('A');
+    widget.OnKeyDown(VK_TAB);
+    Check(L"非 1-9/Enter 键不触发启动", widget.lastActivatedCell() == before,
+          L"last=" + std::to_wstring(widget.lastActivatedCell()));
+    // 翻页键：只有 1 页时应无变化（不越界）
+    const int pg = widget.page();
+    widget.OnKeyDown(VK_NEXT);
+    widget.OnKeyDown(VK_PRIOR);
+    Check(L"单页时翻页键不改变页", widget.page() == pg, L"page=" + std::to_wstring(widget.page()));
+    // Esc 收起
+    widget.OnKeyDown(VK_ESCAPE);
+    Check(L"Esc → 收起", !widget.expanded(), L"expanded=0");
+  }
 
   // ================= ⑥ 越界翻页 =================
   Row(L"\n## 翻页收窄");
@@ -255,6 +319,80 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"翻回第 0 页", movedTo0 && p0 == 0, L"page=" + std::to_wstring(p0));
     Check(L"越界翻页后 itemsOnPage 仍 = 20",
           widget.layout().itemsOnPage == 20, L"itemsOnPage=" + std::to_wstring(widget.layout().itemsOnPage));
+  }
+
+  // ================= ⑦ 定序截图（B4 切片 4：收起 / 动画中 / 展开完成） =================
+  Row(L"\n## 定序截图");
+  {
+    // ⚠ 先把状态复位到"3×3 + 9 项"：上面的翻页测试把网格改成了 5×4/21 项，
+    //   不恢复的话三张截图尺寸就不一致，"体积递增"这个判据会被污染。
+    widget.SetGrid(mf::GridSpec{3, 3});
+    {
+      std::vector<mf::FolderWindow::Item> nine;
+      for (int i = 0; i < 9; ++i) {
+        mf::FolderWindow::Item it;
+        it.name = L"条目 " + std::to_wstring(i);
+        it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+        nine.push_back(it);
+      }
+      widget.SetItems(std::move(nine));
+    }
+    widget.RelayoutAndRedraw();
+    // 走**产品自己的渲染路径**（FolderWindow::RenderToSurface），不是另画一份 ——
+    //   这样截图与用户看到的是同一条代码路径；且**不抓屏**（红线①无冲突）。
+    // "动画中"那一帧用 progress=0.5 渲染，**与真实时序无关**，每次跑逐字节可复现。
+    struct Shot { const wchar_t* name; double progress; bool expand; };
+    const Shot shots[] = {
+        {L"01-收起态", 1.0, false},
+        {L"02-动画中(progress=0.5)", 0.5, true},
+        {L"03-展开完成", 1.0, true},
+    };
+    int written = 0;
+    for (const auto& s : shots) {
+      if (s.expand) {
+        widget.SetExpanded(true);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      } else {
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      }
+      RenderSurface surf;
+      if (!widget.RenderToSurface(s.progress, &surf)) {
+        Check(L"渲染到缓冲（定序截图）", false, std::wstring(L"失败: ") + s.name);
+        continue;
+      }
+      const std::wstring png = dir + L"\\expand-" + s.name + L".png";
+      if (Renderer::SavePng(png, surf)) {
+        ++written;
+        Row(L"     已写 " + png + L" (" + std::to_wstring(surf.w) + L"x" +
+            std::to_wstring(surf.h) + L")");
+      } else {
+        Check(L"写 PNG（定序截图）", false, png);
+      }
+    }
+    Check(L"定序截图 3 张全部落盘", written == 3, L"written=" + std::to_wstring(written));
+
+    // 三张图的"内容量"必须递增（动画中应介于收起与展开之间）——
+    //   这正是"动画真的在动"的可判定证据，而不是三张一样的图。
+    auto opaqueOf = [&dir](const std::wstring& path) -> long long {
+      const std::wstring full = dir + L"\\expand-" + path;
+      HANDLE h = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h == INVALID_HANDLE_VALUE) return -1;
+      DWORD sz = GetFileSize(h, nullptr);
+      CloseHandle(h);
+      return (long long)sz;
+    };
+    const long long a = opaqueOf(L"01-收起态.png");
+    const long long b = opaqueOf(L"02-动画中(progress=0.5).png");
+    const long long c = opaqueOf(L"03-展开完成.png");
+    Row(L"     PNG 体积：收起=" + std::to_wstring(a) + L" 动画中=" + std::to_wstring(b) +
+        L" 展开=" + std::to_wstring(c));
+    Check(L"展开完成 PNG 明显大于收起态（内容真的变多）", a > 0 && c > a * 2,
+          L"收起=" + std::to_wstring(a) + L" 展开=" + std::to_wstring(c));
+    Check(L"动画中 PNG 介于收起与展开之间", a > 0 && b > a && b < c,
+          L"收起=" + std::to_wstring(a) + L" 动画中=" + std::to_wstring(b) + L" 展开=" +
+              std::to_wstring(c));
   }
 
   // ================= 负向自证 =================

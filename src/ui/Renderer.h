@@ -43,6 +43,10 @@ struct RenderInput {
   bool collapsed = false;                // 收起态：只画 96×96 图标块
   UINT dpi = 96;
   int hoverIndex = -1;                   // 预留（B7b 悬停）；本切片忽略
+  // ---- B4 切片 4：动画 ----
+  // expandProgress：1 = 完全展开；0..1 = 展开动画中（透明度 0→1、缩放 0.92→1）。
+  // 传 1 时行为与本切片之前完全一致（向后兼容）。
+  double expandProgress = 1.0;
 };
 
 struct RenderSurface {

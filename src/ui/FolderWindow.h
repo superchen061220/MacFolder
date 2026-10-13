@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "config/ConfigStore.h"
+#include "ui/Animator.h"
 #include "ui/LayoutEngine.h"
 #include "ui/Renderer.h"
 
@@ -67,6 +68,28 @@ class FolderWindow {
   // 立即按当前状态重排 + 重绘（探针 / 自检 / 任何不走消息循环的调用方）
   void RelayoutAndRedraw();
 
+  // ---- B4 切片 4：动画 + 键盘 ----
+  // 推进一帧动画；返回本帧是否真的重绘了（false = 动画已结束/无动画）
+  bool TickAnimation();
+  bool animating() const { return anim_.running(); }
+  // 键盘（设计-v4 §3 键盘行；原 A21 并入本批自检）
+  //   Esc=收起；1-9=启动当前页第 N 项；PageUp/PageDown 或 ←/→=翻页；Enter=启动聚焦项
+  void OnKeyDown(WPARAM vk);
+  // 聚焦项（Enter 用）；-1 = 无聚焦
+  int focusedCell() const { return focusedCell_; }
+  void SetFocusedCell(int idx) { focusedCell_ = idx; }
+  // 最近一次"启动某条目"的下标（探针断言键盘 1-9/Enter 用）；-1 = 无
+  int lastActivatedCell() const { return lastActivated_; }
+  // 帧时统计（A3）：探针/自检用；ResetFrameStats() 清零
+  void ResetFrameStats() { framesInWindow_ = 0; overBudgetFrames_ = 0; maxFrameMs_ = 0.0; }
+  long long framesInWindow() const { return framesInWindow_; }
+  long long overBudgetFrames() const { return overBudgetFrames_; }
+  double maxFrameMs() const { return maxFrameMs_; }
+
+  // 按指定动画进度渲染到内存缓冲（**不碰窗口、不抓屏**）—— 供 --test-expand 出定序截图。
+  //   progress=1 → 终态；0..1 → 动画中间态。
+  bool RenderToSurface(double expandProgress, RenderSurface* surface);
+
   // 渲染帧计数 —— **静止时必须为 0**（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
   // 当前布局（探针断言用）
@@ -77,6 +100,7 @@ class FolderWindow {
   LRESULT OnMessage(UINT, WPARAM, LPARAM);
 
   void UpdateLayeredContent();
+  void UpdateLayeredContent(double expandProgress);   // 切片 4：按动画进度重绘
   void ApplyDpiForWindow();
   void BuildHitTable();
 
@@ -87,6 +111,13 @@ class FolderWindow {
 
   // ---- B4 切片 3 状态 ----
   Renderer renderer_;
+  Animator anim_;             // 切片 4：展开/收起/翻页动画
+  double lastFrameMs_ = 0.0;  // 上一帧耗时（A3 帧时统计）
+  long long framesInWindow_ = 0;
+  long long overBudgetFrames_ = 0;
+  double maxFrameMs_ = 0.0;
+  int focusedCell_ = -1;
+  int lastActivated_ = -1;
   GridSpec grid_{3, 3};
   std::vector<Item> items_;
   std::vector<RenderItem> renderItems_;   // 图标已解析（SetItems 时一次做完，帧内不解析）

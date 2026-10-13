@@ -230,6 +230,23 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
   rt->Clear(RgbaF(0, 0, 0, 0));
 
+  // ---- B4 切片 4：动画（设计-v4 §4：透明度 0→1、缩放 0.92→1）----
+  // ⚠ 实现方式刻意**不用 ID2D1Layer**：KI-075 实测 PushLayer(geometricMask) 会把位图整块裁掉。
+  //   这里只用两个稳的手段：`SetTransform`（缩放）+ 取回像素后按进度缩放 alpha（透明度）。
+  const float prog = (float)((in.expandProgress <= 0) ? 0 : (in.expandProgress >= 1 ? 1 : in.expandProgress));
+  const bool animating = prog < 0.999f;
+  if (animating && !in.collapsed) {
+    // 缩放 0.92→1，绕**面板中心**（锚点不动，只有面板在长）
+    const D2D1_RECT_F p = ToLocal(in.layout.panel, origin);
+    const float cx = (p.left + p.right) / 2.0f;
+    const float cy = (p.top + p.bottom) / 2.0f;
+    const float s = 0.92f + 0.08f * prog;
+    D2D1::Matrix3x2F m = D2D1::Matrix3x2F::Scale(s, s, D2D1::Point2F(cx, cy));
+    rt->SetTransform(m);
+  } else {
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+  }
+
   if (!in.collapsed) {
     // ================= 面板 =================
     const D2D1_ROUNDED_RECT panel = RoundedLocal(in.layout.panel, origin, kPanelRadiusDip * scale);
@@ -460,6 +477,18 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   for (int y = 0; y < h; ++y) {
     memcpy(surface->bgra.data() + (size_t)y * (size_t)w * 4, data + (size_t)y * stride,
            (size_t)w * 4);
+  }
+  // 动画的"透明度 0→1"：整幅 alpha 乘进度（预乘缓冲里 alpha 与 RGB 同乘，保持预乘关系）
+  //   放在这里而不是用 D2D 层的理由同 SetTransform：**不用 layer**（KI-075）。
+  if (animating && !in.collapsed) {
+    const int a = (int)std::lround(prog * 255.0f);
+    if (a < 255) {
+      // 只缩放 alpha：预乘缓冲里 RGB 已按该 alpha 预乘过，故只需同步缩小 alpha，
+      //   视觉上等价于"整幅变淡"，且保持预乘关系（ULW 才能正确合成）
+      for (size_t i = 3; i < surface->bgra.size(); i += 4) {
+        surface->bgra[i] = (uint8_t)((surface->bgra[i] * a) / 255);
+      }
+    }
   }
   return true;
 }

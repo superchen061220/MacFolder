@@ -137,7 +137,7 @@ if (Test-Path -LiteralPath $rrep2) {
   Write-Output 'FAIL 渲染破坏模式报告缺失'
 }
 
-# ---------- ④ 真窗口集成自证（B4 切片 3）----------
+# ---------- ④ 真窗口集成自证（B4 切片 3/4）----------
 # 会在屏幕上短暂开窗（几秒、自动关闭、小尺寸）—— 属产品自身窗口，符合附录 C 第 5 条。
 $wDir = Join-Path $evDir 'B4-widget-out'
 $rc5 = RunProbe @(('--test-widget=' + $wDir))
@@ -147,13 +147,18 @@ if (Test-Path -LiteralPath $wrep) {
   $wt = [IO.File]::ReadAllText($wrep, [Text.Encoding]::UTF8)
   $wsum = [regex]::Matches($wt, 'checks=(\d+) fail=(\d+)') | Select-Object -Last 1
   Check '集成汇总 fail=0' ($null -ne $wsum -and $wsum.Groups[2].Value -eq '0') $wsum.Value
-  Check '集成断言数 ≥ 20' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 20) $wsum.Value
+  Check '集成断言数 ≥ 30' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 30) $wsum.Value
   Check '集成结论 pass' ($wt -match '结论: pass') ''
   foreach ($needle in @('收起态窗口 = 96 DIP', '展开态窗口 = 包围盒 324x440', '展开态锚点未动',
                         '命中：条目格', '命中：面板空白', '未命中：窗口外',
                         '窗口未被搬到 (0,0)（KI-055 回归）',
-                        '静止 600ms 无新帧（零重绘）', '再次展开帧计数增长',
-                        '翻到越界页被收窄')) {
+                        '动画结束后不再出帧', '动画期间持续出帧',
+                        '翻到越界页被收窄',
+                        '动画在合理时间内结束', '动画期间持续出帧', '动画结束后不再出帧',
+                        '键盘 3 → 启动当前页第 3 项', 'Enter → 启动聚焦项',
+                        '非 1-9/Enter 键不触发启动', 'Esc → 收起',
+                        '定序截图 3 张全部落盘', '展开完成 PNG 明显大于收起态',
+                        '动画中 PNG 介于收起与展开之间')) {
     Check ("集成断言出现: " + $needle) ($wt -match [regex]::Escape($needle)) ''
   }
   $wFail = @($wt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })

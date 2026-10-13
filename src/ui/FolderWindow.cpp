@@ -18,6 +18,9 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"MacFolder.FolderWidget";
 
+// 动画帧定时器（设计 §7.8：只在动画期间存在）
+constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
+
 bool g_classRegistered = false;
 
 // 从窗口当前矩形反推"锚点"（图标块所在的 96 DIP 方块）。
@@ -165,7 +168,19 @@ void FolderWindow::SetItems(std::vector<Item> items) {
 bool FolderWindow::SetExpanded(bool on) {
   if (expanded_ == on) return false;
   expanded_ = on;
+  // 切片 4：状态切换交给动画推进（设计 §4：展开 300ms / 收起 220ms）。
+  //   注意**不要在这里 RelayoutAndRedraw()** —— 那会让窗口瞬间跳到终态，动画就看不见了。
+  //   首帧由 TickAnimation() 触发；若调用方不走消息循环（探针），它必须自己 Tick。
+  anim_.Start(on ? AnimKind::Expand : AnimKind::Collapse);
+  // 窗口尺寸先落到目标包围盒（否则没有地方画中间态）
   RelayoutAndRedraw();
+  // 设计 §7.6：展开时按需去掉 NOACTIVATE 以接收键盘；收起即恢复
+  LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+  if (on) ex &= ~(LONG_PTR)WS_EX_NOACTIVATE;
+  else ex |= (LONG_PTR)WS_EX_NOACTIVATE;
+  SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex);
+  // 动画帧定时器：只在动画期间存在（设计 §7.8）；16ms 一帧 ≈ 60fps
+  SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
   Log::Info(std::wstring(L"FolderWindow: 展开态 → ") + (on ? L"展开" : L"收起") +
             L" 包围盒=" + std::to_wstring(layout_.widget.right - layout_.widget.left) + L"x" +
             std::to_wstring(layout_.widget.bottom - layout_.widget.top));
@@ -178,7 +193,82 @@ bool FolderWindow::SetPage(int page) {
   else p = 0;
   if (p == currentPage_) return false;
   currentPage_ = p;
+  focusedCell_ = -1;
+  anim_.Start(AnimKind::Page);   // 翻页 220ms（设计 §3 满员行）
   RelayoutAndRedraw();
+  SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
+  return true;
+}
+
+void FolderWindow::OnKeyDown(WPARAM vk) {
+  // 设计-v4 §3 键盘行（原 A21，已并入本批自检）：
+  //   Esc 收起；1-9 启动**当前页**第 N 项；PageUp/PageDown 或 ←/→ 翻页；Enter 启动聚焦项。
+  // ⚠ 不用全局钩子（附录 C 第 1 条）：全靠窗口消息；展开态由 §7.6 允许的
+  //   "临时去掉 WS_EX_NOACTIVATE" 拿到键盘焦点（见 SetExpanded）。
+  switch (vk) {
+    case VK_ESCAPE:
+      if (expanded_) {
+        Log::Info(L"FolderWindow: Esc → 收起");
+        SetExpanded(false);
+      }
+      return;
+
+    case VK_PRIOR:   // PageUp
+    case VK_LEFT:
+      Log::Info(L"FolderWindow: 翻到上一页");
+      SetPage(currentPage_ - 1);
+      return;
+
+    case VK_NEXT:    // PageDown
+    case VK_RIGHT:
+      Log::Info(L"FolderWindow: 翻到下一页");
+      SetPage(currentPage_ + 1);
+      return;
+
+    case VK_RETURN:
+      if (expanded_ && focusedCell_ >= 0 && focusedCell_ < layout_.itemsOnPage) {
+        lastActivated_ = focusedCell_;
+        Log::Info(L"FolderWindow: Enter 启动条目 #" + std::to_wstring(focusedCell_) +
+                  L"（真启动归 B5）");
+      }
+      return;
+
+    default:
+      break;
+  }
+
+  // 1-9：启动当前页第 N 项（FD-12：4×4/5×4 多页时只对应当前页，跨页靠翻页键）
+  if (vk >= '1' && vk <= '9') {
+    const int n = (int)(vk - '1');
+    if (expanded_ && n < layout_.itemsOnPage) {
+      focusedCell_ = n;
+      lastActivated_ = n;
+      Log::Info(L"FolderWindow: 键盘 " + std::to_wstring((int)vk) + L" → 当前页第 " +
+                std::to_wstring(n + 1) + L" 项（真启动归 B5）");
+    }
+  }
+}
+
+bool FolderWindow::TickAnimation() {
+  if (!hwnd_) return false;
+  const double t0 = anim_.Now();
+  if (!anim_.Advance()) return false;   // 未运行或无变化 → 不重绘（零重绘的判据）
+
+  // 本帧按动画进度重绘
+  UpdateLayeredContent(anim_.progress());
+
+  const double t1 = anim_.Now();
+  lastFrameMs_ = t1 - t0;
+  ++framesInWindow_;
+  if (lastFrameMs_ > 16.7) ++overBudgetFrames_;
+  if (lastFrameMs_ > maxFrameMs_) maxFrameMs_ = lastFrameMs_;
+
+  if (!anim_.running()) {
+    // 动画结束：落定终态（progress 已到 1，再画一帧确保是完整画面）
+    Log::Info(L"FolderWindow: 动画结束 kind=" +
+              std::to_wstring((int)anim_.kind()) + L" frames=" + std::to_wstring(framesInWindow_));
+    UpdateLayeredContent(1.0);
+  }
   return true;
 }
 
@@ -251,7 +341,7 @@ void FolderWindow::RelayoutAndRedraw() {
                SWP_NOZORDER | SWP_NOACTIVATE);
 
   BuildHitTable();
-  UpdateLayeredContent();
+  UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
 }
 
 void FolderWindow::BuildHitTable() {
@@ -296,7 +386,18 @@ RECT FolderWindow::rect() const {
   return r;
 }
 
-void FolderWindow::UpdateLayeredContent() {
+bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface) {
+  if (!surface) return false;
+  RenderInput in;
+  in.layout = layout_;
+  in.collapsed = !expanded_;
+  in.dpi = dpi_;
+  in.items = renderItems_;
+  in.expandProgress = expandProgress;
+  return renderer_.Render(in, surface);
+}
+
+void FolderWindow::UpdateLayeredContent(double progress) {
   if (!hwnd_) return;
   // ---- 渲染（B4 切片 2 的 Renderer：D2D → 预乘 BGRA 缓冲）----
   RenderInput in;
@@ -304,6 +405,7 @@ void FolderWindow::UpdateLayeredContent() {
   in.collapsed = !expanded_;
   in.dpi = dpi_;
   in.items = renderItems_;
+  in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
 
   RenderSurface s;
   if (!renderer_.Render(in, &s)) {
@@ -447,7 +549,6 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP + 10:
       RelayoutAndRedraw();
       return 0;
-
     case WM_WINDOWPOSCHANGED: {
       auto* wpos = reinterpret_cast<WINDOWPOS*>(lp);
       if (wpos && !(wpos->flags & SWP_NOMOVE)) {
@@ -471,8 +572,21 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_PAINT:
-      UpdateLayeredContent();
+      UpdateLayeredContent(1.0);
       ValidateRect(hwnd_, nullptr);
+      return 0;
+
+    case WM_TIMER:
+      // 动画帧驱动（设计 §7.8：SetTimer 只在动画期间存在 —— 结束时就 KillTimer）
+      if (wp == kAnimTimerId) {
+        TickAnimation();
+        if (!anim_.running()) KillTimer(hwnd_, kAnimTimerId);
+        return 0;
+      }
+      break;
+
+    case WM_KEYDOWN:
+      OnKeyDown(wp);
       return 0;
 
     case WM_ERASEBKGND:
@@ -482,7 +596,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return HTCLIENT;
 
     case WM_LBUTTONDOWN: {
-      // B4 切片 3 最小交互：单击图标块 = 展开/收起；单击条目格 = 记日志（真启动归 B5）。
+      // B4 切片 3/4 最小交互：单击图标块 = 展开/收起；单击条目格 = 聚焦 + 记日志（真启动归 B5）。
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ClientToScreen(hwnd_, &pt);
       int cell = -1;
@@ -491,6 +605,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         Log::Info(L"FolderWindow: 单击图标块 → 切换展开态");
         ToggleExpand();
       } else if (part == HitPart::Cell) {
+        focusedCell_ = cell;
+        lastActivated_ = cell;
         Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5）");
       }
       return 0;
@@ -502,6 +618,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY:
       show_ = false;
+      KillTimer(hwnd_, kAnimTimerId);
       return 0;
 
     default:
