@@ -127,6 +127,8 @@ class FolderWindow {
   double maxFrameMs_ = 0.0;
   int focusedCell_ = -1;
   int lastActivated_ = -1;
+  // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）
+  bool selfMoving_ = false;
 
   // 拖动态（仅图标块发起；拖动中不触发展开/收起）
   struct DragState {

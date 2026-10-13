@@ -144,10 +144,24 @@ int RunTestWidget(const std::wstring& outDir) {
   const int expH = mf::DipToPx(440, dpi);
   Check(L"展开态窗口 = 包围盒 324x440", (r1.right - r1.left) == expW && (r1.bottom - r1.top) == expH,
         L"实测=" + RectStr(r1) + L" 期望=" + std::to_wstring(expW) + L"x" + std::to_wstring(expH));
+  // ⚠ 窗口位置必须**等于并集包围盒**（不是锚点）：渲染器的画面原点就是 layout.widget，
+  //   二者不一致会导致整张图平移 —— 用户截图实证的"向上翻转后面板只剩一行可见"就是这个。
+  {
+    const auto& l0 = widget.layout();
+    Check(L"窗口位置 == 并集包围盒（画面原点一致）",
+          r1.left == l0.widget.left && r1.top == l0.widget.top,
+          L"win=(" + std::to_wstring(r1.left) + L"," + std::to_wstring(r1.top) + L") widget=(" +
+              std::to_wstring(l0.widget.left) + L"," + std::to_wstring(l0.widget.top) + L")");
+    Check(L"图标在窗口内（锚点未被平移）",
+          l0.icon.left >= l0.widget.left && l0.icon.top >= l0.widget.top &&
+              l0.icon.right <= l0.widget.right && l0.icon.bottom <= l0.widget.bottom,
+          L"icon=" + RectStr(l0.icon) + L" widget=" + RectStr(l0.widget));
+  }
   Check(L"展开态锚点未动（图标左上角不变）",
-        r1.left == r0.left && r1.top == r0.top,
-        L"收起锚点=(" + std::to_wstring(r0.left) + L"," + std::to_wstring(r0.top) + L") 展开=(" +
-            std::to_wstring(r1.left) + L"," + std::to_wstring(r1.top) + L")");
+        widget.layout().icon.left == r0.left && widget.layout().icon.top == r0.top,
+        L"收起锚点=(" + std::to_wstring(r0.left) + L"," + std::to_wstring(r0.top) + L") 展开 icon=(" +
+            std::to_wstring(widget.layout().icon.left) + L"," +
+            std::to_wstring(widget.layout().icon.top) + L")");
   Check(L"layout.perPage = 9", widget.layout().perPage == 9, L"perPage=" + std::to_wstring(widget.layout().perPage));
   Check(L"layout.itemsOnPage = 9", widget.layout().itemsOnPage == 9,
         L"itemsOnPage=" + std::to_wstring(widget.layout().itemsOnPage));
@@ -497,8 +511,19 @@ int RunTestWidget(const std::wstring& outDir) {
                 !(lay.panel.left < lay.icon.right && lay.icon.left < lay.panel.right &&
                   lay.panel.top < lay.icon.bottom && lay.icon.top < lay.panel.bottom),
             L"panel=" + RectStr(lay.panel) + L" icon=" + RectStr(lay.icon));
-      Check(L"翻转后锚点仍在用户放置处", lay.icon.top == ty,
-            L"icon.top=" + std::to_wstring(lay.icon.top) + L" 期望=" + std::to_wstring(ty));
+      Check(L"翻转后锚点仍在用户放置处",
+            lay.icon.top <= ty + 2 && lay.icon.top >= ty - 2,
+            L"icon.top=" + std::to_wstring(lay.icon.top) + L" 期望≈" + std::to_wstring(ty) +
+                L"（DragBy 是增量且会被夹取，故允许 ±2px）");
+      // ⚠ 用户截图实证的那条：向上翻转后**窗口必须覆盖整个面板**（否则画面被平移、面板只剩一行可见）
+      const RECT wr = widget.rect();
+      Check(L"向上翻转：窗口覆盖面板（面板不被推出屏幕）",
+            wr.top <= lay.panel.top && wr.bottom >= lay.panel.bottom && wr.left <= lay.panel.left &&
+                wr.right >= lay.panel.right,
+            L"win=" + RectStr(wr) + L" panel=" + RectStr(lay.panel));
+      Check(L"向上翻转：窗口整体在工作区内",
+            wr.top >= wa.top && wr.left >= wa.left && wr.right <= wa.right && wr.bottom <= wa.bottom,
+            L"win=" + RectStr(wr) + L" work=" + RectStr(wa));
     }
     // ② 拖回**工作区顶部**：下方空间充足 → 必须向下展开
     {

@@ -363,9 +363,23 @@ void FolderWindow::RelayoutAndRedraw() {
                  lay.panel.left, lay.panel.top, lay.panel.right, lay.panel.bottom, (int)lay.flip);
     mf::Log::Info(d);
   }
-  // 位置用**锚点**（不是 lay.widget.left）—— 收起态二者相同；展开态锚点才是图标的固定位置
-  SetWindowPos(hwnd_, nullptr, in.anchor.left, in.anchor.top, bw, bh,
+  // ⚠⚠ 窗口位置必须用 **layout_.widget（并集包围盒）**，不能用锚点 —— 这是一个真实缺陷：
+  //   渲染器把屏幕坐标映射到画面时用的原点是 `layout.widget`（见 Renderer 的 ToLocal），
+  //   若窗口放在 `anchor` 而画面原点在 `widget`，二者不一致时**整张图会被平移**。
+  //   向下展开时二者恰好重合（widget.top == anchor.top、widget.left == anchor.left），所以一直没暴露；
+  //   一旦**向上翻转**（widget.top = panel.top < anchor.top）或**水平 clamp**
+  //   （widget.left = panel.left < anchor.left），画面就整体错位：
+  //   面板跑到图标的位置、图标与面板下半被推出屏幕 ——
+  //   用户截图实证：拖到底部展开后，面板只剩第一行可见，其余被屏幕下缘吃掉。
+  //   修法：窗口放在并集包围盒左上角；锚点（图标位置）仍由 lastPos_ 记录用于持久化。
+  // 位置用**并集包围盒**（不是锚点）—— 理由见上。
+  // ⚠ 并且必须**屏蔽 WM_WINDOWPOSCHANGED 对锚点的覆写**：引擎自己重排会移动窗口，
+  //   若那次移动被当成"用户放置"，锚点会被带偏（向上翻转时偏整整一个"面板高+间隙"）。
+  //   实测证据：修复窗口原点后，DragBy 的位移基准被污染 430px（= panelH 420 + gap 10）。
+  selfMoving_ = true;
+  SetWindowPos(hwnd_, nullptr, lay.widget.left, lay.widget.top, bw, bh,
                SWP_NOZORDER | SWP_NOACTIVATE);
+  selfMoving_ = false;
 
   BuildHitTable();
   UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
@@ -416,9 +430,13 @@ RECT FolderWindow::rect() const {
 void FolderWindow::DragBy(POINT screenDelta) {
   // 探针用：与真实鼠标走**同一条**代码路径（不是另抄一份），否则"程序化测过"证明不了"鼠标能用"。
   if (!hwnd_) return;
+  // ⚠ 位移基准必须是**锚点（lastPos_）**，不能用 rect()：
+  //   展开态（尤其向上翻转/水平 clamp 后）rect() 是**并集包围盒**，其左上角不是图标位置。
+  //   实测证据：窗口改放 widget 原点后，用 rect() 当基准会使 DragBy 少走一个"面板高+间隙"。
   RECT w = rect();
+  const POINT base = hasLastPos_ ? lastPos_ : POINT{w.left, w.top};
   const int iconPx = mf::DipToPx(kDipSize, dpi_);
-  POINT want{w.left + screenDelta.x, w.top + screenDelta.y};
+  POINT want{base.x + screenDelta.x, base.y + screenDelta.y};
   const RECT work = mf::WorkAreaForPoint(want);
   lastPos_ = ClampAnchorToWorkArea(want, iconPx, work);
   hasLastPos_ = true;
@@ -590,7 +608,9 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_WINDOWPOSCHANGED: {
       auto* wpos = reinterpret_cast<WINDOWPOS*>(lp);
-      if (wpos && !(wpos->flags & SWP_NOMOVE)) {
+      // ⚠ 只在**不是引擎自己重排**时更新锚点：引擎会把窗口移到并集包围盒原点，
+      //   那不是"用户放置的位置"；无条件记录会让锚点在向上翻转时偏"面板高+间隙"（实测 430px）。
+      if (wpos && !(wpos->flags & SWP_NOMOVE) && !selfMoving_) {
         lastPos_.x = wpos->x;
         lastPos_.y = wpos->y;
         hasLastPos_ = true;
