@@ -147,7 +147,7 @@ if (Test-Path -LiteralPath $wrep) {
   $wt = [IO.File]::ReadAllText($wrep, [Text.Encoding]::UTF8)
   $wsum = [regex]::Matches($wt, 'checks=(\d+) fail=(\d+)') | Select-Object -Last 1
   Check '集成汇总 fail=0' ($null -ne $wsum -and $wsum.Groups[2].Value -eq '0') $wsum.Value
-  Check '集成断言数 ≥ 30' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 30) $wsum.Value
+  Check '集成断言数 ≥ 35' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 35) $wsum.Value
   Check '集成结论 pass' ($wt -match '结论: pass') ''
   foreach ($needle in @('收起态窗口 = 96 DIP', '展开态窗口 = 包围盒 324x440', '展开态锚点未动',
                         '命中：条目格', '命中：面板空白', '未命中：窗口外',
@@ -158,7 +158,9 @@ if (Test-Path -LiteralPath $wrep) {
                         '键盘 3 → 启动当前页第 3 项', 'Enter → 启动聚焦项',
                         '非 1-9/Enter 键不触发启动', 'Esc → 收起',
                         '定序截图 3 张全部落盘', '展开完成 PNG 明显大于收起态',
-                        '动画中 PNG 介于收起与展开之间')) {
+                        '动画中 PNG 介于收起与展开之间',
+                        '贴底时翻转为向上（flip=DownToUp）', '翻转后锚点仍在用户放置处',
+                        '顶部时不翻转（flip=None）', '贴右时面板仍完整可见（clamp 生效）')) {
     Check ("集成断言出现: " + $needle) ($wt -match [regex]::Escape($needle)) ''
   }
   $wFail = @($wt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })

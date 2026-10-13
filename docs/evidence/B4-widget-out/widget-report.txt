@@ -1,5 +1,5 @@
 # B4 test-widget 判定表（真窗口 + LayoutEngine + Renderer，程序内驱动）
-OK   挂件窗口创建  hwnd=787262
+OK   挂件窗口创建  hwnd=2951254
 
 ## 收起态
 OK   收起态窗口 = 96 DIP  实测=(200,200)-(320,320) 120x120 期望=120x120
@@ -29,7 +29,7 @@ OK   收起态锚点与初始一致（可持久化）  实测=(200,200)
 
 ## 动画（展开 300ms / 收起 220ms）
 OK   展开启动动画  animating=1
-OK   动画在合理时间内结束（200–600ms）  ticks=19 耗时=309ms
+OK   动画在合理时间内结束（200–600ms）  ticks=19 耗时=324ms
 OK   动画期间持续出帧（≥10 帧）  ticks=19
 OK   动画结束后不再出帧（零重绘）  
 OK   帧时统计已采集  frames=19 maxMs=4
@@ -65,6 +65,16 @@ OK   真实消息路径：拖动后不触发展开（仍是收起态）  expande
 OK   纯点击仍能切换展开（阈值没吃掉点击）  expanded=1
 OK   拖动后点新位置仍能切换展开  
 
+## 展开方向自动翻转（设计-v4 §3 规则③ / D1）
+OK   贴底时翻转为向上（flip=DownToUp）  flipReason=下方剩余空间 < 面板高 + 16
+OK   翻转后面板在工作区内且不遮挡图标  panel=(200,646)-(605,1066) 405x420 icon=(200,1076)-(320,1196) 120x120
+OK   翻转后锚点仍在用户放置处  icon.top=1076 期望=1076
+OK   顶部时不翻转（flip=None）  flipReason=
+OK   顶部时面板在图标下方  panel.top=138 icon.bottom=128
+OK   贴右时面板仍完整可见（clamp 生效）  panel=(1515,330)-(1920,750) 405x420 wa.right=1920
+OK   贴右时面板不遮挡图标  panel=(1515,330)-(1920,750) 405x420 icon=(1796,200)-(1916,320) 120x120
+OK   贴右时锚点仍在用户放置处  icon.left=1796 期望=1796
+
 ## 定序截图
      已写 C:\Users\19155\Desktop\MacFolder\docs\evidence\B4-widget-out\expand-01-收起态.png (120x120)
      已写 C:\Users\19155\Desktop\MacFolder\docs\evidence\B4-widget-out\expand-02-动画中(progress=0.5).png (405x550)
@@ -79,5 +89,5 @@ FAIL [自证] 空矩形宽度应为 123（故意错）  负向用例
 OK   负向自证：错误期望值确实被判红  已报红
 
 ## 汇总
-checks=53 fail=0
+checks=61 fail=0
 结论: pass

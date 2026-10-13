@@ -468,6 +468,85 @@ int RunTestWidget(const std::wstring& outDir) {
     (void)anchorBefore;
   }
 
+  // ================= ⑥-c 展开方向自动翻转（用户试用当场发现"不翻转"） =================
+  Row(L"\n## 展开方向自动翻转（设计-v4 §3 规则③ / D1）");
+  {
+    // 复位
+    widget.SetGrid(mf::GridSpec{3, 3});
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+    RECT wa = mf::WorkAreaForPoint(POINT{0, 0});
+    const int iconPx = mf::DipToPx(96, dpi);
+
+    // ① 拖到**工作区底部**：锚点贴底 → 下方空间必然不足 → 必须翻转为向上
+    {
+      const int tx = wa.left + 200;
+      const int ty = wa.bottom - iconPx - 4;      // 贴底（留 4px）
+      // 直接搬到目标锚点（用 DragBy 的同一路径：改 lastPos_ + RelayoutAndRedraw）
+      RECT cur = widget.rect();
+      widget.DragBy(POINT{tx - cur.left, ty - cur.top});
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const auto& lay = widget.layout();
+      Check(L"贴底时翻转为向上（flip=DownToUp）",
+            lay.flip == mf::FlipKind::DownToUp,
+            std::wstring(L"flipReason=") + lay.flipReason);
+      Check(L"翻转后面板在工作区内且不遮挡图标",
+            lay.panel.bottom <= wa.bottom && lay.panel.right <= wa.right &&
+                !(lay.panel.left < lay.icon.right && lay.icon.left < lay.panel.right &&
+                  lay.panel.top < lay.icon.bottom && lay.icon.top < lay.panel.bottom),
+            L"panel=" + RectStr(lay.panel) + L" icon=" + RectStr(lay.icon));
+      Check(L"翻转后锚点仍在用户放置处", lay.icon.top == ty,
+            L"icon.top=" + std::to_wstring(lay.icon.top) + L" 期望=" + std::to_wstring(ty));
+    }
+    // ② 拖回**工作区顶部**：下方空间充足 → 必须向下展开
+    {
+      const int tx = wa.left + 200;
+      const int ty = wa.top + 8;
+      RECT cur = widget.rect();
+      widget.DragBy(POINT{tx - cur.left, ty - cur.top});
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const auto& lay = widget.layout();
+      Check(L"顶部时不翻转（flip=None）", lay.flip == mf::FlipKind::None,
+            std::wstring(L"flipReason=") + lay.flipReason);
+      Check(L"顶部时面板在图标下方", lay.panel.top >= lay.icon.bottom,
+            L"panel.top=" + std::to_wstring(lay.panel.top) + L" icon.bottom=" +
+                std::to_wstring(lay.icon.bottom));
+    }
+    // ③ 拖到**右侧边缘**：横向空间不足。
+    //   ⚠ 期望值要选对：`FolderWindow` 硬编码 `ExpandDir::Down`（设计 §3 默认方向 D1），
+    //     而"右对齐翻转"只对 `ExpandDir::Right` 生效（LayoutEngine.cpp:80-87）——
+    //     在 down 方向下横向不足走的是**四边 clamp**，效果等价（面板完整可见）。
+    //     首版断言期望 flip=RightAlign 是**选错了期望**（实测 flip 为空、panel.right 正好贴 1920）。
+    //     故这里断言**结果**（面板完整可见 + 不遮挡图标 + 锚点未动），不断言路径。
+    {
+      const int tx = wa.right - iconPx - 4;
+      const int ty = wa.top + 200;
+      RECT cur = widget.rect();
+      widget.DragBy(POINT{tx - cur.left, ty - cur.top});
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const auto& lay = widget.layout();
+      Check(L"贴右时面板仍完整可见（clamp 生效）",
+            lay.panel.right <= wa.right && lay.panel.left >= wa.left &&
+                lay.panel.top >= wa.top && lay.panel.bottom <= wa.bottom,
+            L"panel=" + RectStr(lay.panel) + L" wa.right=" + std::to_wstring(wa.right));
+      Check(L"贴右时面板不遮挡图标",
+            !(lay.panel.left < lay.icon.right && lay.icon.left < lay.panel.right &&
+              lay.panel.top < lay.icon.bottom && lay.icon.top < lay.panel.bottom),
+            L"panel=" + RectStr(lay.panel) + L" icon=" + RectStr(lay.icon));
+      Check(L"贴右时锚点仍在用户放置处", lay.icon.left == tx,
+            L"icon.left=" + std::to_wstring(lay.icon.left) + L" 期望=" + std::to_wstring(tx));
+    }
+    // 复位到中部，避免影响后面的定序截图
+    widget.DragBy(POINT{wa.left + 200 - widget.rect().left,
+                        wa.top + 200 - widget.rect().top});
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+  }
+
   // ================= ⑦ 定序截图（B4 切片 4：收起 / 动画中 / 展开完成） =================
   Row(L"\n## 定序截图");
   {
