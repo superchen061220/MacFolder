@@ -1,6 +1,10 @@
 #include "ui/FolderWindow.h"
 
 #include <dwmapi.h>
+#include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM
+
+#include <algorithm>
+#include <cwchar>
 
 #include "common/Dpi.h"
 #include "common/Log.h"
@@ -14,17 +18,24 @@ namespace {
 
 constexpr wchar_t kClassName[] = L"MacFolder.FolderWidget";
 
-// 圆角 + 半透明占位色（B1 只证明"窗口能钉底、能被遮、不占任务栏"）
-constexpr BYTE kPlaceholderAlpha = 0xE8;
-constexpr COLORREF kPlaceholderColor = RGB(0x3A, 0x3D, 0x44);
-
 bool g_classRegistered = false;
+
+// 从窗口当前矩形反推"锚点"（图标块所在的 96 DIP 方块）。
+// 为什么不能直接用 rect().left/top：**展开态的窗口矩形就是包围盒**，而锚点是图标块 ——
+//   收起态二者恰好重合（96×96），展开态锚点在包围盒左上角（向下展开时）。
+//   若直接把窗口左上角当锚点，展开态会把面板画到图标上方（翻转/间距全错）。
+RECT MakeAnchor(const RECT& win, UINT dpi) {
+  int px = mf::DipToPx(FolderWindow::kDipSize, dpi);
+  RECT a{win.left, win.top, win.left + px, win.top + px};
+  return a;
+}
+POINT AnchorPoint(const RECT& win) { return POINT{win.left, win.top}; }
 
 void RegisterClassOnce(HINSTANCE hInst) {
   if (g_classRegistered) return;
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
-  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.style = CS_HREDRAW | CS_HREDRAW;
   wc.lpfnWndProc = &FolderWindow::WndProc;
   wc.hInstance = hInst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -38,7 +49,8 @@ void RegisterClassOnce(HINSTANCE hInst) {
   mf::Log::Info(diag);
   g_classRegistered = (atom != 0) || (e == ERROR_CLASS_ALREADY_EXISTS);
   if (!g_classRegistered) {
-    mf::Log::Error(std::wstring(L"FolderWindow: RegisterClassExW 失败 err=") + mf::HrText(HRESULT_FROM_WIN32(e)));
+    mf::Log::Error(std::wstring(L"FolderWindow: RegisterClassExW 失败 err=") +
+                   mf::HrText(HRESULT_FROM_WIN32(e)));
   }
 }
 
@@ -52,17 +64,20 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     return false;
   }
 
-  // 尺寸：DIP → 物理像素（创建时用系统 DPI；WM_DPICHANGED 再校正）
   dpi_ = mf::SystemDpi();
-  int px = mf::DipToPx(kDipSize, dpi_);
 
-  // 初始位置做一次工作区 clamp（设计-v4 §3 边缘避让的最小子集：完整矩阵归 B4）
+  // 初始位置做一次工作区 clamp（B1 行为保留；B4 起完整避让交给 LayoutEngine）
   POINT pt{x, y};
   RECT work = mf::WorkAreaForPoint(pt);
   if (x < work.left) x = work.left;
   if (y < work.top) y = work.top;
-  if (x + px > work.right) x = work.right - px;
-  if (y + px > work.bottom) y = work.bottom - px;
+  if (x + 96 > work.right) x = work.right - 96;
+  if (y + 96 > work.bottom) y = work.bottom - 96;
+
+  // B4 切片 3：**先用 B1 的 96×96 建窗**，随后 RelayoutAndRedraw() 按包围盒改尺寸。
+  //   原因：CreateWindowExW 的位置/尺寸在分层窗口上最稳；而"展开态包围盒"依赖
+  //   LayoutEngine（需要 DPI + 工作区），彼时窗口已存在、DpiForWindow 更可信。
+  int px = mf::DipToPx(kDipSize, dpi_);
 
   wchar_t pre[256]{};
   _snwprintf_s(pre, _TRUNCATE,
@@ -76,7 +91,7 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
       kClassName, L"MacFolder",
       WS_POPUP,
       x, y, px, px,
-      nullptr, nullptr, hInst, nullptr);   // B1 排查：不传 this（排除 WM_NCCREATE 路径）
+      nullptr, nullptr, hInst, nullptr);
 
   if (!hwnd_) {
     DWORD e = GetLastError();
@@ -88,39 +103,22 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     mf::Log::Error(buf);
     return false;
   }
-  // 手动补上 userdata（上面没传 lpCreateParams）
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
 
-  // ⚠ 不能用 SetLayeredWindowAttributes：它与 UpdateLayeredWindow 互斥
-  //   （B1 实测：先设 LWA_ALPHA 再 UpdateLayeredWindow → ERROR_INVALID_PARAMETER(87)）。
-  // alpha 由 UpdateLayeredWindow 的 BLENDFUNCTION.SourceConstantAlpha 提供。
-
-  // DPI 变化时重算（PerMonitorV2）
   ApplyDpiForWindow();
 
-  // ⚠⚠ B1 复检补做截图时实测（2026-10-12）—— 这是一个**产品级缺陷**，务必保留本注释：
-  //   原实现把首次绘制放在 WM_CREATE 里 `PostMessageW(WM_APP + 10)`，靠消息循环来画。
-  //   在常驻路径（RunApp 有消息循环）没问题；但**任何不走消息循环的调用方**
-  //   （探针、测试、将来的 --test-* 程序内驱动）拿到的都是一个
-  //   **没有内容、且 IsWindowVisible()=0** 的窗口 —— 实测日志里就是
-  //   `探测窗(挂载前) ... vis=0`，截图因此拍到的是窗口背后的桌面图标。
-  //   分层窗口没有 UpdateLayeredWindow 内容 = 完全透明，人眼与截图都看不到。
-  //   ⇒ 修复：Create() 自己保证"返回即已可见且已绘制"，不依赖调用方有没有消息循环。
-  //     （保留 WM_APP+10 分支作为兼容，重复绘制无副作用。）
+  // B1 复检教训（务必保留）：首绘必须在 Create() 内完成，不能只依赖 WM_APP+10 ——
+  //   任何不走消息循环的调用方（探针/测试/--test-*）会拿到"无内容且不可见"的窗口。
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-  UpdateLayeredContent();
+  RelayoutAndRedraw();
 
-  hitTable_.clear();
-  RECT r{0, 0, px, px};
-  hitTable_.push_back(r);
-
-  // 种下初始位置：即使从未收到 WM_WINDOWPOSCHANGED（例如窗口不动），退出时也有值可存
   lastPos_.x = x;
   lastPos_.y = y;
   hasLastPos_ = true;
 
   mf::Log::Info(std::wstring(L"FolderWindow: 已创建 ") + std::to_wstring(px) + L"px @ dpi=" +
-                std::to_wstring(dpi_) + L" pos=(" + std::to_wstring(x) + L"," + std::to_wstring(y) + L")");
+                std::to_wstring(dpi_) + L" pos=(" + std::to_wstring(x) + L"," + std::to_wstring(y) +
+                L") expanded=" + (expanded_ ? L"1" : L"0"));
   return true;
 }
 
@@ -129,29 +127,195 @@ void FolderWindow::Destroy() {
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
+  renderer_.Shutdown();
 }
 
-void FolderWindow::ApplyDpiForWindow() {
+void FolderWindow::SetGrid(GridSpec g) {
+  // 只支持设计 §3 的三档（3×3/4×4/5×4）；非法值回落到默认，不静默接受
+  if ((g.cols == 3 && g.rows == 3) || (g.cols == 4 && g.rows == 4) ||
+      (g.cols == 5 && g.rows == 4)) {
+    grid_ = g;
+  } else {
+    Log::Warn(L"FolderWindow: 不支持的网格 " + std::to_wstring(g.cols) + L"x" +
+              std::to_wstring(g.rows) + L"，回落到 3x3");
+    grid_ = GridSpec{3, 3};
+  }
+  currentPage_ = 0;
+}
+
+void FolderWindow::SetItems(std::vector<Item> items) {
+  items_ = std::move(items);
+  // 图标解析**一次做完**（SetItems 时），帧内绝不解析：
+  //   IShellItemImageFactory 首次调用几十 ms，放帧里就是掉帧；且失败要有日志。
+  renderItems_.clear();
+  renderItems_.reserve(items_.size());
+  for (const auto& it : items_) {
+    RenderItem r;
+    r.name = it.name;
+    r.missing = it.missing;
+    if (iconResolver_) r.iconPng = iconResolver_(it.entryPath);
+    if (r.iconPng.empty() && !it.missing) {
+      // 取不到图标 ≠ 失效：渲染器会画占位块；"失效"必须由调用方显式给
+      Log::Warn(L"FolderWindow: 条目图标取不到（画占位，不标失效）: " + it.entryPath);
+    }
+    renderItems_.push_back(std::move(r));
+  }
+}
+
+bool FolderWindow::SetExpanded(bool on) {
+  if (expanded_ == on) return false;
+  expanded_ = on;
+  RelayoutAndRedraw();
+  Log::Info(std::wstring(L"FolderWindow: 展开态 → ") + (on ? L"展开" : L"收起") +
+            L" 包围盒=" + std::to_wstring(layout_.widget.right - layout_.widget.left) + L"x" +
+            std::to_wstring(layout_.widget.bottom - layout_.widget.top));
+  return true;
+}
+
+bool FolderWindow::SetPage(int page) {
+  int p = page;
+  if (layout_.pageCount > 0) p = std::clamp(p, 0, layout_.pageCount - 1);
+  else p = 0;
+  if (p == currentPage_) return false;
+  currentPage_ = p;
+  RelayoutAndRedraw();
+  return true;
+}
+
+void FolderWindow::RelayoutAndRedraw() {
+  if (!hwnd_) return;
   dpi_ = mf::DpiForWindow(hwnd_);
-  int px = mf::DipToPx(kDipSize, dpi_);
-  RECT r = rect();
-  SetWindowPos(hwnd_, nullptr, r.left, r.top, px, px, SWP_NOZORDER | SWP_NOACTIVATE);
+
+  // ---- 布局（B4 切片 1 的 LayoutEngine：纯计算，含边缘避让）----
+  RECT w = rect();   // 仅用于"窗口左上角"这一信息；锚点本身以 lastPos_ 为准（见下）
+  LayoutInput in;
+  in.grid = grid_;
+  in.itemCount = (int)items_.size();
+  in.currentPage = currentPage_;
+  // 锚点取**窗口左上角的持续记录**（lastPos_），不要用 rect() 反推：
+  //   向下展开时二者恰好重合，但面板一旦被 clamp/翻到上方（设计 §3 规则③），
+  //   窗口左上就不再是图标块位置 —— 那时用 rect() 会把图标块也算错，命中表全歪。
+  POINT anchorPos = hasLastPos_ ? lastPos_ : POINT{w.left, w.top};
+  in.anchor = MakeAnchor(w, dpi_);
+  in.anchor.left = anchorPos.x;
+  in.anchor.top = anchorPos.y;
+  in.anchor.right = anchorPos.x + mf::DipToPx(kDipSize, dpi_);
+  in.anchor.bottom = anchorPos.y + mf::DipToPx(kDipSize, dpi_);
+  in.workArea = mf::WorkAreaForPoint(anchorPos);
+  in.dpi = dpi_;
+  in.dir = ExpandDir::Down;
+
+  LayoutResult lay = LayoutEngine::Compute(in);
+  if (!lay.ok) {
+    Log::Error(L"FolderWindow: LayoutEngine 返回无效布局，保持原状不重绘");
+    return;
+  }
+  layout_ = lay;
+  currentPage_ = lay.page;
+
+  // ---- 窗口尺寸 = 包围盒 ----
+  // ⚠ LayoutEngine **只算展开态**（LayoutInput 里没有 collapsed 字段，这是刻意分工）：
+  //   `layout_.widget` 永远是"图标 ∪ 面板"的展开包围盒。收起态必须由本类自己决定 ——
+  //   首版偷懒直接用 layout_.widget，实测探针当场抓出两个假象：① Create() 时条目还没喂进来
+  //   （items_ 为空 → 走空态分支 → 窗口建成 280×300 而非 96×96）；② 收起时窗口不回缩。
+  int bw = 0;
+  int bh = 0;
+  if (expanded_) {
+    bw = lay.widget.right - lay.widget.left;
+    bh = lay.widget.bottom - lay.widget.top;
+    if (bw <= 0 || bh <= 0) {
+      Log::Error(L"FolderWindow: 展开包围盒非正，拒绝改尺寸 " + std::to_wstring(bw) + L"x" +
+                 std::to_wstring(bh));
+      return;
+    }
+  } else {
+    // 收起态：窗口 == 图标块（96 DIP）。此时把 layout_ 的 widget 也覆盖成图标矩形，
+    //   让命中表 / 探针 / 位置持久化看到的是"真实窗口"而不是展开包围盒。
+    bw = lay.icon.right - lay.icon.left;
+    bh = lay.icon.bottom - lay.icon.top;
+    if (bw <= 0 || bh <= 0) bw = bh = mf::DipToPx(kDipSize, dpi_);
+    layout_.widget = lay.icon;
+  }
+  {
+    // 诊断日志：DPI / 窗口矩形 / 锚点 / 目标包围盒 一起打，DPI 与布局不一致时一眼看得出
+    wchar_t d[320]{};
+    _snwprintf_s(d, _TRUNCATE,
+                 L"FolderWindow: relayout dpi=%u win=(%d,%d)-(%d,%d) anchor=(%d,%d)-(%d,%d) 目标包围盒=%dx%d expanded=%d items=%d",
+                 dpi_, w.left, w.top, w.right, w.bottom,
+                 in.anchor.left, in.anchor.top, in.anchor.right, in.anchor.bottom,
+                 bw, bh, expanded_ ? 1 : 0, (int)items_.size());
+    mf::Log::Info(d);
+  }
+  // 位置用**锚点**（不是 lay.widget.left）—— 收起态二者相同；展开态锚点才是图标的固定位置
+  SetWindowPos(hwnd_, nullptr, in.anchor.left, in.anchor.top, bw, bh,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+
+  BuildHitTable();
+  UpdateLayeredContent();
+}
+
+void FolderWindow::BuildHitTable() {
+  // hitTable_[0] = 图标块；[1] = 面板（展开态才有）；其后 = 当前页条目格
   hitTable_.clear();
-  hitTable_.push_back(RECT{0, 0, px, px});
+  hitTable_.push_back(layout_.icon);
+  if (expanded_) {
+    hitTable_.push_back(layout_.panel);
+    for (int i = 0; i < layout_.itemsOnPage && i < layout_.cellCount; ++i) {
+      hitTable_.push_back(layout_.cells[i]);
+    }
+  }
+}
+
+FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) const {
+  if (cellIndex) *cellIndex = -1;
+  if (!hwnd_) return HitPart::None;
+  // 自顶向下：图标块 → 条目格 → 面板 → 窗口外
+  if (PtInRect(&layout_.icon, ptScreen)) return HitPart::IconTile;
+  for (size_t i = 2; i < hitTable_.size(); ++i) {
+    if (PtInRect(&hitTable_[i], ptScreen)) {
+      if (cellIndex) *cellIndex = (int)i - 2;
+      return HitPart::Cell;
+    }
+  }
+  if (expanded_ && (layout_.panel.right - layout_.panel.left) > 0 &&
+      PtInRect(&layout_.panel, ptScreen)) {
+    return HitPart::Panel;
+  }
+  return HitPart::None;
+}
+
+bool FolderWindow::HitTest(POINT ptScreen) const {
+  if (!hwnd_) return false;
+  RECT r = rect();
+  return PtInRect(&r, ptScreen) != FALSE;
+}
+
+RECT FolderWindow::rect() const {
+  RECT r{};
+  if (hwnd_) GetWindowRect(hwnd_, &r);
+  return r;
 }
 
 void FolderWindow::UpdateLayeredContent() {
-  // B1 占位：纯色 + 圆角。真渲染（D2D + 液态玻璃）归 B4/B7a-2。
-  HDC screen = GetDC(hwnd_);
-  HDC mem = CreateCompatibleDC(screen);
-  RECT r{};
-  GetClientRect(hwnd_, &r);
-  int w = r.right - r.left, h = r.bottom - r.top;
-  if (w <= 0 || h <= 0) {
-    if (mem) DeleteDC(mem);
-    if (screen) ReleaseDC(hwnd_, screen);
+  if (!hwnd_) return;
+  // ---- 渲染（B4 切片 2 的 Renderer：D2D → 预乘 BGRA 缓冲）----
+  RenderInput in;
+  in.layout = layout_;
+  in.collapsed = !expanded_;
+  in.dpi = dpi_;
+  in.items = renderItems_;
+
+  RenderSurface s;
+  if (!renderer_.Render(in, &s)) {
+    // 渲染失败**不许**静默返回：保留旧内容 + 明确报错（否则"黑窗"会被当成"本来就这样"）
+    Log::Error(L"FolderWindow: Renderer 失败，本次不更新内容");
     return;
   }
+
+  const int w = s.w;
+  const int h = s.h;
+  HDC screen = GetDC(hwnd_);
+  HDC mem = CreateCompatibleDC(screen);
 
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
@@ -166,62 +330,28 @@ void FolderWindow::UpdateLayeredContent() {
   if (!bmp) {
     if (mem) DeleteDC(mem);
     if (screen) ReleaseDC(hwnd_, screen);
+    Log::Error(L"FolderWindow: CreateDIBSection 失败 err=" + std::to_wstring(GetLastError()));
     return;
   }
   HGDIOBJ old = SelectObject(mem, bmp);
+  // 渲染器输出的已是 ULW 需要的预乘 alpha —— **整块拷入**（B1 的 GDI 画法不再使用）
+  if (!s.bgra.empty()) memcpy(bits, s.bgra.data(), s.bgra.size());
 
-  // 清成全透明（预乘 alpha 的 32bpp：0 = 全透）
-  memset(bits, 0, (size_t)w * h * 4);
-
-  // 画圆角矩形占位
-  int radius = mf::DipToPx(24, dpi_);   // tile-radius 24 DIP（设计-v4 §4）
-  HBRUSH brush = CreateSolidBrush(kPlaceholderColor);
-  HPEN pen = CreatePen(PS_SOLID, 1, RGB(0xFF, 0xFF, 0xFF));
-  HGDIOBJ oldBrush = SelectObject(mem, brush);
-  HGDIOBJ oldPen = SelectObject(mem, pen);
-  RoundRect(mem, 0, 0, w - 1, h - 1, radius, radius);
-  SelectObject(mem, oldBrush);
-  SelectObject(mem, oldPen);
-  DeleteObject(brush);
-  DeleteObject(pen);
-
-  // ⚠⚠ B1 复检实测（2026-10-12）：**GDI 绘制不会写 alpha 通道**。
-  //   `RoundRect` 只改 RGB，DIB 里 4 字节的 alpha 仍保持我们 memset 的 0。
-  //   而 `UpdateLayeredWindow(..., ULW_ALPHA)` 用 AC_SRC_ALPHA 时**按 alpha 决定可见度**：
-  //   alpha=0 ⇒ **整窗全透明**（内容画了等于没画）。这正是"截图拍不到挂件"的真凶之一。
-  //   （另一半真凶是上面 pptDst 传 {0,0} 把窗口搬到了左上角；两个缺陷叠加，
-  //     表现完全一样：屏幕上什么都看不到。）
-  //   修法：GDI 画完后，把**非纯黑**的像素 alpha 统一置为 255（占位图形是实心圆角矩形，
-  //        没有半透明需求；真正的半透明留给 B4/B7a-2 的 D2D 渲染）。
-  {
-    unsigned char* p = static_cast<unsigned char*>(bits);
-    const size_t n = (size_t)w * h;
-    for (size_t i = 0; i < n; ++i) {
-      unsigned char* px = p + i * 4;
-      if (px[0] || px[1] || px[2]) px[3] = 255;
-    }
-  }
-
-  POINT ptPos{0, 0};
-  SIZE sz{(LONG)w, (LONG)h};
   POINT ptSrc{0, 0};
+  SIZE sz{(LONG)w, (LONG)h};
   BLENDFUNCTION bf{};
   bf.BlendOp = AC_SRC_OVER;
-  bf.SourceConstantAlpha = kPlaceholderAlpha;
+  bf.SourceConstantAlpha = 255;
   bf.AlphaFormat = AC_SRC_ALPHA;
 
-  // ⚠⚠ B1 复检实测（2026-10-12）—— 这是一个**此前一直没被发现的产品级缺陷**：
-  //   `UpdateLayeredWindow` 的 `pptDst` **非 NULL 时会连同位置一起设置**（MSDN 语义）。
-  //   原实现恒传 `{0,0}`（注释还写着"位置由窗口自身决定"—— 那句是错的），
-  //   于是**每一次重绘都把窗口搬回屏幕左上角 (0,0)**。
-  //   实测证据：探针里 Create(pos=80,80) 之后窗口矩形立刻变成 (0,0)-(120,120)；
-  //   全屏截图可见桌面，但挂件并不在用户/程序指定的位置（被按到左上角，压在桌面图标区）。
-  //   修法：pptDst 传 **NULL** —— 只更新内容与尺寸，**不动位置**（位置由 CreateWindowEx /
-  //   SetWindowPos 决定，这正是我们想要的语义）。
+  // B1 复检教训（务必保留）：pptDst 必须传 **NULL** —— 非 NULL 时 UpdateLayeredWindow
+  //   会连同位置一起设置，每次重绘都把窗口搬回 (0,0)（KI-055）。
   BOOL ok = UpdateLayeredWindow(hwnd_, screen, nullptr, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
   if (!ok) {
-    mf::Log::Error(std::wstring(L"FolderWindow: UpdateLayeredWindow 失败 err=") +
-                   std::to_wstring(GetLastError()));
+    Log::Error(std::wstring(L"FolderWindow: UpdateLayeredWindow 失败 err=") +
+               std::to_wstring(GetLastError()));
+  } else {
+    ++frames_;
   }
 
   SelectObject(mem, old);
@@ -230,9 +360,17 @@ void FolderWindow::UpdateLayeredContent() {
   ReleaseDC(hwnd_, screen);
 }
 
+void FolderWindow::ApplyDpiForWindow() {
+  if (!hwnd_) return;
+  dpi_ = mf::DpiForWindow(hwnd_);
+  int px = mf::DipToPx(kDipSize, dpi_);
+  RECT r = rect();
+  SetWindowPos(hwnd_, nullptr, r.left, r.top, px, px, SWP_NOZORDER | SWP_NOACTIVATE);
+  BuildHitTable();
+}
+
 void FolderWindow::SavePosition(ConfigStore* store) const {
   if (!store) return;
-  // 优先用持续记录的 lastPos_（窗口可能已销毁，GetWindowRect 会拿到 0,0）
   POINT pos{};
   bool have = false;
   if (hasLastPos_) {
@@ -240,7 +378,6 @@ void FolderWindow::SavePosition(ConfigStore* store) const {
     have = true;
   } else if (hwnd_) {
     RECT r = rect();
-    // 0,0 视为"不可信"（分层窗口未落位时会停在 0,0）
     if (r.left != 0 || r.top != 0) {
       pos = POINT{r.left, r.top};
       have = true;
@@ -269,7 +406,7 @@ void FolderWindow::RestorePosition(const ConfigStore& store) {
     if (i->first == store.cfg.lastMonitor) { it = i; break; }
   }
   if (it == store.cfg.positions.end() && !store.cfg.positions.empty()) {
-    it = store.cfg.positions.begin();   // 缺省回落到第一份
+    it = store.cfg.positions.begin();
   }
   if (it == store.cfg.positions.end()) return;
 
@@ -282,18 +419,7 @@ void FolderWindow::RestorePosition(const ConfigStore& store) {
   if (x + px > work.right) x = work.right - px;
   if (y + px > work.bottom) y = work.bottom - px;
   SetWindowPos(hwnd_, nullptr, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
-}
-
-bool FolderWindow::HitTest(POINT ptScreen) const {
-  if (!hwnd_) return false;
-  RECT r = rect();
-  return PtInRect(&r, ptScreen) != FALSE;
-}
-
-RECT FolderWindow::rect() const {
-  RECT r{};
-  if (hwnd_) GetWindowRect(hwnd_, &r);
-  return r;
+  RelayoutAndRedraw();
 }
 
 LRESULT CALLBACK FolderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -314,21 +440,15 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE:
       show_ = true;
       ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-      // ⚠ 不在 WM_CREATE 里直接 UpdateLayeredWindow：此时窗口尚未完全建立，
-      //    GetDC 可能拿到无效 DC（B1 实测 UpdateLayeredWindow 返回 ERROR_INVALID_PARAMETER）。
-      //    这里仍是"创建流程走完后再补一次绘制"，但**首绘不再只依赖它** ——
-      //    Create() 末尾会自己 ShowWindow + UpdateLayeredContent（见那里的说明）。
+      // 保留兼容分支：常驻路径下消息循环会再画一次（幂等）
       PostMessageW(hwnd_, WM_APP + 10, 0, 0);
       return 0;
 
-    case WM_APP + 10:   // 延迟首绘
-      UpdateLayeredContent();
+    case WM_APP + 10:
+      RelayoutAndRedraw();
       return 0;
 
     case WM_WINDOWPOSCHANGED: {
-      // 记录位置变化（供退出时持久化）。
-      // B1 实测教训：若只在"退出前"读 GetWindowRect，窗口可能已被 WM_CLOSE 销毁 → 存到 0,0。
-      //   改为在位置变化时持续记录，退出时用最后一次已知位置。
       auto* wpos = reinterpret_cast<WINDOWPOS*>(lp);
       if (wpos && !(wpos->flags & SWP_NOMOVE)) {
         lastPos_.x = wpos->x;
@@ -340,14 +460,13 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DPICHANGED: {
       ApplyDpiForWindow();
-      // 系统给出建议矩形，直接采用可避免被 clamp 到不可见
       auto* suggested = reinterpret_cast<RECT*>(lp);
       if (suggested) {
         SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
                      suggested->right - suggested->left, suggested->bottom - suggested->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
       }
-      UpdateLayeredContent();
+      RelayoutAndRedraw();
       return 0;
     }
 
@@ -362,10 +481,22 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCHITTEST:
       return HTCLIENT;
 
+    case WM_LBUTTONDOWN: {
+      // B4 切片 3 最小交互：单击图标块 = 展开/收起；单击条目格 = 记日志（真启动归 B5）。
+      POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ClientToScreen(hwnd_, &pt);
+      int cell = -1;
+      HitPart part = HitTestPart(pt, &cell);
+      if (part == HitPart::IconTile) {
+        Log::Info(L"FolderWindow: 单击图标块 → 切换展开态");
+        ToggleExpand();
+      } else if (part == HitPart::Cell) {
+        Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5）");
+      }
+      return 0;
+    }
+
     case WM_CLOSE:
-      // 不让任何外部 WM_CLOSE 直接销毁挂件：
-      //   B1 实测教训 —— 若挂件被 WM_CLOSE 先销毁，退出路径里的 SavePosition 会读到 0,0。
-      //   挂件的生命周期由 App 统一管理（App 先存位置、再 DestroyWindow）。
       mf::Log::Info(L"FolderWindow: 收到 WM_CLOSE，忽略（生命周期由 App 管理）");
       return 0;
 

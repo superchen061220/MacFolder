@@ -137,7 +137,33 @@ if (Test-Path -LiteralPath $rrep2) {
   Write-Output 'FAIL 渲染破坏模式报告缺失'
 }
 
+# ---------- ④ 真窗口集成自证（B4 切片 3）----------
+# 会在屏幕上短暂开窗（几秒、自动关闭、小尺寸）—— 属产品自身窗口，符合附录 C 第 5 条。
+$wDir = Join-Path $evDir 'B4-widget-out'
+$rc5 = RunProbe @(('--test-widget=' + $wDir))
+Check '真窗口集成自证 exit=0' ($rc5 -eq 0) "exit=$rc5"
+$wrep = Join-Path $wDir 'widget-report.txt'
+if (Test-Path -LiteralPath $wrep) {
+  $wt = [IO.File]::ReadAllText($wrep, [Text.Encoding]::UTF8)
+  $wsum = [regex]::Matches($wt, 'checks=(\d+) fail=(\d+)') | Select-Object -Last 1
+  Check '集成汇总 fail=0' ($null -ne $wsum -and $wsum.Groups[2].Value -eq '0') $wsum.Value
+  Check '集成断言数 ≥ 20' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 20) $wsum.Value
+  Check '集成结论 pass' ($wt -match '结论: pass') ''
+  foreach ($needle in @('收起态窗口 = 96 DIP', '展开态窗口 = 包围盒 324x440', '展开态锚点未动',
+                        '命中：条目格', '命中：面板空白', '未命中：窗口外',
+                        '窗口未被搬到 (0,0)（KI-055 回归）',
+                        '静止 600ms 无新帧（零重绘）', '再次展开帧计数增长',
+                        '翻到越界页被收窄')) {
+    Check ("集成断言出现: " + $needle) ($wt -match [regex]::Escape($needle)) ''
+  }
+  $wFail = @($wt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })
+  Check '集成无 FAIL 行（自证行除外）' ($wFail.Count -eq 0) "非自证 FAIL=$($wFail.Count)"
+} else {
+  $script:bad++
+  Write-Output 'FAIL 集成报告缺失'
+}
+
 Write-Output ''
-if ($script:bad -eq 0) { Write-Output 'B4 自检（切片 1）全部通过。'; exit 0 }
+if ($script:bad -eq 0) { Write-Output 'B4 自检（切片 1/2/3）全部通过。'; exit 0 }
 Write-Output ("B4 自检失败 {0} 项。" -f $script:bad)
 exit 2

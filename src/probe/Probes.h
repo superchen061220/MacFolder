@@ -44,4 +44,10 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak = false);
 // 退出码：0 = 全部断言通过；2 = 有 FAIL。injectBreak=true（`--test-render-break`）为门禁 0 负向证明。
 int RunTestRender(const std::wstring& outDir, bool injectBreak = false);
 
+// --test-widget=<目录>：**真窗口 + LayoutEngine + Renderer 的集成自证**（B4 切片 3）。
+// 断言：收起态 96 DIP、展开态 = 包围盒 324×440、锚点不动、命中表四态（图标块/格/面板/窗外）、
+// 窗口不被搬到 (0,0)（KI-055 回归）、静止零重绘、越界翻页收窄。
+// 退出码：0 = 全部断言通过；2 = 有 FAIL。自带负向自证（故意错 → 必须报红）。
+int RunTestWidget(const std::wstring& outDir);
+
 }  // namespace mf

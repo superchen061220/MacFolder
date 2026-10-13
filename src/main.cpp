@@ -21,6 +21,7 @@
 #include "common/Util.h"
 #include "config/ConfigStore.h"
 #include "probe/Probes.h"
+#include "shell/IconService.h"
 #include "ui/FolderWindow.h"
 
 #pragma comment(lib, "shell32.lib")
@@ -109,6 +110,43 @@ int RunApp() {
     widget.RestorePosition(store);
   }
   g_widget = &widget;
+
+  // B4 切片 3：给挂件喂**真实条目 + 真实图标**（B6 之后改读配置；现在先让挂件有内容可动）。
+  //   图标解析走产品自己的 IconService —— 按当前 DPI 传 dim（KI-070：不传会在 200% 下模糊）。
+  {
+    using mf::FolderWindow;
+    mf::IconService icons(mf::ConfigStore::DefaultRoot() + L"\\icons");
+    UINT dpi = mf::DpiForWindow(widget.hwnd());
+    const int dim = mf::DipToPx(48, dpi) * 2;   // 48 DIP 显示尺寸 ×2 取图（抗缩放）
+    widget.SetIconResolver([&icons, dim](const std::wstring& path) -> std::wstring {
+      mf::IconResult r = icons.GetPng(path, dim);
+      return r.ok ? r.pngPath : std::wstring();
+    });
+
+    std::vector<FolderWindow::Item> items;
+    struct Src { const wchar_t* name; const wchar_t* path; };
+    const Src srcs[] = {
+        {L"记事本",     L"C:\\Windows\\System32\\notepad.exe"},
+        {L"命令提示符", L"C:\\Windows\\System32\\cmd.exe"},
+        {L"字符映射表", L"C:\\Windows\\System32\\charmap.exe"},
+        {L"注册表编辑器", L"C:\\Windows\\regedit.exe"},
+        {L"Windows 目录", L"C:\\Windows"},
+        {L"用户目录",   L"C:\\Users"},
+        {L"资源管理器", L"C:\\Windows\\explorer.exe"},
+        {L"DirectX 诊断", L"C:\\Windows\\System32\\dxdiag.exe"},
+        {L"坏条目（不存在）", L"C:\\no\\such\\target.exe"},   // A7：失效条目
+    };
+    for (const auto& s : srcs) {
+      FolderWindow::Item it;
+      it.name = s.name;
+      it.entryPath = s.path;
+      it.missing = (std::wstring(s.path).find(L"\\no\\such\\") != std::wstring::npos);
+      items.push_back(it);
+    }
+    widget.SetItems(std::move(items));
+    widget.SetGrid(mf::GridSpec{3, 3});
+    widget.RelayoutAndRedraw();
+  }
 
   // 托盘（用一个隐藏消息窗口承载回调）
   WNDCLASSEXW wc{};
@@ -221,6 +259,8 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunTestLayout(cl.Get(L"test-layout", L"layout-out"), cl.Has(L"test-layout-break"));
   } else if (cl.Has(L"test-render")) {
     rc = mf::RunTestRender(cl.Get(L"test-render", L"render-out"), cl.Has(L"test-render-break"));
+  } else if (cl.Has(L"test-widget")) {
+    rc = mf::RunTestWidget(cl.Get(L"test-widget", L"widget-out"));
   } else if (cl.Has(L"help")) {
     mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′）：");
     mf::Log::Info(L"  --probe-desktop-layer   桌面层 Z 序实验（A 组机器可判 / B 组人工）+ 共存进程记录");
@@ -235,6 +275,7 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --test-layout-break     与上者同跑，但**故意把期望值改错**（门禁 0：证明判定表会红）");
     mf::Log::Info(L"  --test-render=<目录>     渲染器像素自证：五状态落 PNG + 圆角/图标/文字/徽标断言（B4）");
     mf::Log::Info(L"  --test-render-break     与上者同跑，但故意反向圆角期望（门禁 0：证明渲染断言会红）");
+    mf::Log::Info(L"  --test-widget=<目录>     真窗口集成自证：收起/展开/命中表四态/零重绘/翻页收窄（B4）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");
