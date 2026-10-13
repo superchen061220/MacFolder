@@ -34,6 +34,30 @@ RECT MakeAnchor(const RECT& win, UINT dpi) {
 }
 POINT AnchorPoint(const RECT& win) { return POINT{win.left, win.top}; }
 
+// 把"图标锚点"夹进工作区 —— **拖动时唯一缺的那条屏幕边界约束**。
+// 为什么必须有（用户试用实测）：拖动只改了 lastPos_，而 LayoutEngine 只避让**面板**，
+//   从不约束**图标本身** ⇒ 图标可以被拖到屏幕外（日志实证：图标 bottom=1257 而工作区底=1200），
+//   于是"拖到底部再展开"看起来像"没有屏幕边界概念"。
+// 语义：图标必须**完整可见**才能被再次点到；这是"可再操作性"的底线，不是审美偏好。
+POINT ClampAnchorToWorkArea(POINT pos, int iconPx, const RECT& work) {
+  POINT out = pos;
+  const int wl = (int)work.left, wt = (int)work.top;
+  const int wr = (int)work.right, wb = (int)work.bottom;
+  // 用显式比较而不是 std::min/max：本文件在 NOMINMAX + windows.h 环境下
+  //   `(std::max)(...)` 会抑制重载解析（实测 C2672），不如直接写清楚
+  if (wr - wl >= iconPx) {
+    out.x = (out.x < wl) ? wl : ((out.x > wr - iconPx) ? (wr - iconPx) : out.x);
+  } else {
+    out.x = wl;
+  }
+  if (wb - wt >= iconPx) {
+    out.y = (out.y < wt) ? wt : ((out.y > wb - iconPx) ? (wb - iconPx) : out.y);
+  } else {
+    out.y = wt;
+  }
+  return out;
+}
+
 void RegisterClassOnce(HINSTANCE hInst) {
   if (g_classRegistered) return;
   WNDCLASSEXW wc{};
@@ -327,13 +351,16 @@ void FolderWindow::RelayoutAndRedraw() {
     layout_.widget = lay.icon;
   }
   {
-    // 诊断日志：DPI / 窗口矩形 / 锚点 / 目标包围盒 一起打，DPI 与布局不一致时一眼看得出
-    wchar_t d[320]{};
+    // 诊断日志：DPI / 窗口 / 锚点 / **工作区** / 目标包围盒 / 翻转 一起打 ——
+    //   缺了 workArea 这一项，上一轮排查"拖到底部不翻转"时只能靠推断（现在一眼可见）。
+    wchar_t d[420]{};
     _snwprintf_s(d, _TRUNCATE,
-                 L"FolderWindow: relayout dpi=%u win=(%d,%d)-(%d,%d) anchor=(%d,%d)-(%d,%d) 目标包围盒=%dx%d expanded=%d items=%d",
-                 dpi_, w.left, w.top, w.right, w.bottom,
+                 L"FolderWindow: relayout dpi=%u work=(%d,%d)-(%d,%d) win=(%d,%d)-(%d,%d) anchor=(%d,%d)-(%d,%d) 目标包围盒=%dx%d expanded=%d items=%d panel=(%d,%d)-(%d,%d) flip=%d",
+                 dpi_, in.workArea.left, in.workArea.top, in.workArea.right, in.workArea.bottom,
+                 w.left, w.top, w.right, w.bottom,
                  in.anchor.left, in.anchor.top, in.anchor.right, in.anchor.bottom,
-                 bw, bh, expanded_ ? 1 : 0, (int)items_.size());
+                 bw, bh, expanded_ ? 1 : 0, (int)items_.size(),
+                 lay.panel.left, lay.panel.top, lay.panel.right, lay.panel.bottom, (int)lay.flip);
     mf::Log::Info(d);
   }
   // 位置用**锚点**（不是 lay.widget.left）—— 收起态二者相同；展开态锚点才是图标的固定位置
@@ -390,7 +417,10 @@ void FolderWindow::DragBy(POINT screenDelta) {
   // 探针用：与真实鼠标走**同一条**代码路径（不是另抄一份），否则"程序化测过"证明不了"鼠标能用"。
   if (!hwnd_) return;
   RECT w = rect();
-  lastPos_ = POINT{w.left + screenDelta.x, w.top + screenDelta.y};
+  const int iconPx = mf::DipToPx(kDipSize, dpi_);
+  POINT want{w.left + screenDelta.x, w.top + screenDelta.y};
+  const RECT work = mf::WorkAreaForPoint(want);
+  lastPos_ = ClampAnchorToWorkArea(want, iconPx, work);
   hasLastPos_ = true;
   RelayoutAndRedraw();
 }
@@ -642,12 +672,14 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         drag_.moved = true;
         Log::Info(L"FolderWindow: 超过阈值 → 进入拖动");
       }
-      // 目标位置 = 起点 + 位移；随后交给 RelayoutAndRedraw() 走 LayoutEngine 避让
-      //   （贴边时面板不越界，锚点仍是图标左上角）
-      const int nx = drag_.startWin.x + dx;
-      const int ny = drag_.startWin.y + dy;
-      if (nx != lastPos_.x || ny != lastPos_.y || !hasLastPos_) {
-        lastPos_ = POINT{nx, ny};
+      // 目标位置 = 起点 + 位移；**先夹进工作区**（图标必须完整可见），
+      //   再交给 RelayoutAndRedraw() 走 LayoutEngine 避让（面板不越界、必要时翻转方向）
+      const int iconPx = mf::DipToPx(kDipSize, dpi_);
+      const RECT work = mf::WorkAreaForPoint(POINT{drag_.startWin.x + dx, drag_.startWin.y + dy});
+      POINT want{drag_.startWin.x + dx, drag_.startWin.y + dy};
+      const POINT tgt = ClampAnchorToWorkArea(want, iconPx, work);
+      if (tgt.x != lastPos_.x || tgt.y != lastPos_.y || !hasLastPos_) {
+        lastPos_ = tgt;
         hasLastPos_ = true;
         RelayoutAndRedraw();
       }

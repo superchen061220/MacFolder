@@ -540,6 +540,35 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"贴右时锚点仍在用户放置处", lay.icon.left == tx,
             L"icon.left=" + std::to_wstring(lay.icon.left) + L" 期望=" + std::to_wstring(tx));
     }
+    // ④ **拖出屏幕边界**必须被夹住（用户试用实测：图标可以拖到屏幕外 → "没有屏幕边界概念"）
+    {
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      RECT workNow = mf::WorkAreaForPoint(POINT{0, 0});
+      // 朝"右下方远远超出"拖：锚点应被夹到 工作区右下角 - 图标尺寸
+      widget.DragBy(POINT{9999, 9999});
+      const RECT r = widget.rect();
+      Check(L"拖出右下边界被夹住（图标完整可见）",
+            r.right <= workNow.right && r.bottom <= workNow.bottom,
+            L"win=" + RectStr(r) + L" work=" + RectStr(workNow));
+      // 朝"左上方远远超出"拖
+      widget.DragBy(POINT{-9999, -9999});
+      const RECT rLT = widget.rect();
+      Check(L"拖出左上边界被夹住",
+            rLT.left >= workNow.left && rLT.top >= workNow.top,
+            L"win=" + RectStr(rLT) + L" work=" + RectStr(workNow));
+      // 夹住之后展开：面板必须完整可见（这是"边界概念"的最终目的）
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const auto& lay = widget.layout();
+      Check(L"贴左上角展开后面板完整可见",
+            lay.panel.left >= workNow.left && lay.panel.top >= workNow.top &&
+                lay.panel.right <= workNow.right && lay.panel.bottom <= workNow.bottom,
+            L"panel=" + RectStr(lay.panel));
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+
     // 复位到中部，避免影响后面的定序截图
     widget.DragBy(POINT{wa.left + 200 - widget.rect().left,
                         wa.top + 200 - widget.rect().top});
