@@ -1,0 +1,83 @@
+# B4 test-layout 判定表
+# 口径: UI-v3 §6（尺寸/空态/翻转）+ 设计-v4 §3（边缘避让矩阵）+ §7.7（分页/DPI）
+# ⚠ 破坏模式：3x3 面板宽的期望值被 +1 —— 本表**必须**报 FAIL 且进程 exit≠0
+
+## ① 面板/包围盒尺寸（契约等式断言，DIP）
+FAIL 面板 3x3  实测=324x336 期望=325x336
+OK   perPage 3x3  实测=9 期望=9
+OK   面板 4x4  实测=424x436 期望=424x436
+OK   perPage 4x4  实测=16 期望=16
+OK   面板 5x4  实测=524x436 期望=524x436
+OK   perPage 5x4  实测=20 期望=20
+OK   空态面板 224x136  实测=224x136
+OK   空态 pageCount=0 且无圆点  pageCount=0
+OK   向下包围盒 324x440(=96+8+336)  实测=324x440
+OK   向右包围盒 428x336(=96+8+324 / max(96,336))  实测=428x336
+
+## ② 分页模型
+OK   21 项 @5x4 → pageCount=2  实测=2
+OK   第 2 页 itemsOnPage=1  page0 items=20
+OK   翻到第 2 页 itemsOnPage=1  page=1 items=1
+OK   越界 currentPage 收窄到末页  实测 page=1
+OK   圆点出现且数量=页数  dots=2
+OK   格子 92 间距 8 内边距 16  cell0=(816,520)-(908,612) 92x92 cell1=(916,520)-(1008,612) 92x92
+OK   子项数=9 时每页 9 项  cells=9
+
+## ③ DPI 缩放（物理像素 = round(DIP × dpi/96)）
+OK   3x3 @96 dpi  实测=324x336 期望=324x336
+OK   3x3 @120 dpi  实测=405x420 期望=405x420
+OK   3x3 @144 dpi  实测=486x504 期望=486x504
+OK   3x3 @192 dpi  实测=648x672 期望=648x672
+
+## ④ 翻转边界（下方空间 == 面板高+16 → 不翻转；少 1px → 翻转）
+OK   空间恰好 352 → 不翻转  flip=无 panel=(800,204)-(1124,540) 324x336
+OK   空间 351（少 1px）→ 翻转为向上  flip=下→上翻转 panel=(800,0)-(1124,336) 324x336
+
+## ⑤ 边缘避让矩阵（四边 × 两方向 × 三网格；合成 1920x1040 工作区）
+     左上角 3x3 down → panel=(0,104)-(324,440) 324x336 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     左上角 3x3 right → panel=(104,0)-(428,336) 324x336 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     左上角 4x4 down → panel=(0,104)-(424,540) 424x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     左上角 4x4 right → panel=(104,0)-(528,436) 424x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     左上角 5x4 down → panel=(0,104)-(524,540) 524x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     左上角 5x4 right → panel=(104,0)-(628,436) 524x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     右下角 3x3 down → panel=(1596,600)-(1920,936) 324x336 flip=下→上翻转 clamp(LTRB)=0010 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     右下角 3x3 right → panel=(1500,704)-(1824,1040) 324x336 flip=右对齐 clamp(LTRB)=0001 nudge=远离图标偏移(96dip) coversIcon=0 fullyVisible=1
+     右下角 4x4 down → panel=(1496,500)-(1920,936) 424x436 flip=下→上翻转 clamp(LTRB)=0010 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     右下角 4x4 right → panel=(1400,604)-(1824,1040) 424x436 flip=右对齐 clamp(LTRB)=0001 nudge=远离图标偏移(96dip) coversIcon=0 fullyVisible=1
+     右下角 5x4 down → panel=(1396,500)-(1920,936) 524x436 flip=下→上翻转 clamp(LTRB)=0010 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     右下角 5x4 right → panel=(1300,604)-(1824,1040) 524x436 flip=右对齐 clamp(LTRB)=0001 nudge=远离图标偏移(96dip) coversIcon=0 fullyVisible=1
+     右边缘中部 3x3 down → panel=(1596,504)-(1920,840) 324x336 flip=无 clamp(LTRB)=0010 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     右边缘中部 3x3 right → panel=(1500,400)-(1824,736) 324x336 flip=右对齐 clamp(LTRB)=0000 nudge=远离图标偏移(96dip) coversIcon=0 fullyVisible=1
+     右边缘中部 4x4 down → panel=(1496,504)-(1920,940) 424x436 flip=无 clamp(LTRB)=0010 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     右边缘中部 4x4 right → panel=(1400,400)-(1824,836) 424x436 flip=右对齐 clamp(LTRB)=0000 nudge=远离图标偏移(96dip) coversIcon=0 fullyVisible=1
+     右边缘中部 5x4 down → panel=(1396,504)-(1920,940) 524x436 flip=无 clamp(LTRB)=0010 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     右边缘中部 5x4 right → panel=(1300,400)-(1824,836) 524x436 flip=右对齐 clamp(LTRB)=0000 nudge=远离图标偏移(96dip) coversIcon=0 fullyVisible=1
+     底边缘中部 3x3 down → panel=(800,600)-(1124,936) 324x336 flip=下→上翻转 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     底边缘中部 3x3 right → panel=(904,704)-(1228,1040) 324x336 flip=无 clamp(LTRB)=0001 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     底边缘中部 4x4 down → panel=(800,500)-(1224,936) 424x436 flip=下→上翻转 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     底边缘中部 4x4 right → panel=(904,604)-(1328,1040) 424x436 flip=无 clamp(LTRB)=0001 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     底边缘中部 5x4 down → panel=(800,500)-(1324,936) 524x436 flip=下→上翻转 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     底边缘中部 5x4 right → panel=(904,604)-(1428,1040) 524x436 flip=无 clamp(LTRB)=0001 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     正中 3x3 down → panel=(800,504)-(1124,840) 324x336 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     正中 3x3 right → panel=(904,400)-(1228,736) 324x336 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     正中 4x4 down → panel=(800,504)-(1224,940) 424x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     正中 4x4 right → panel=(904,400)-(1328,836) 424x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     正中 5x4 down → panel=(800,504)-(1324,940) 524x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+     正中 5x4 right → panel=(904,400)-(1428,836) 524x436 flip=无 clamp(LTRB)=0000 nudge=无(0dip) coversIcon=0 fullyVisible=1
+OK   矩阵全部用例：面板完整可见（规则①②）  用例=30 越界=0
+OK   矩阵全部用例：不覆盖图标格（规则④）  用例=30 遮挡=0
+
+## ⑥ 真机显示器与工作区（任务栏扣减的证据）
+    显示器数量=1
+    #0(主) full=(0,0)-(1920,1200) 1920x1200 work=(0,0)-(1920,1200) 1920x1200 扣减(左/上/右/下)=0/0/0/0
+OK   至少 1 个显示器  count=1
+    ⚠ 多屏边界（规则⑤）：本机仅 1 个显示器 → **未测**（不得写通过）
+OK   真机工作区 3x3 锚点 × 2 方向：全部完整可见  越界=0
+
+## ⑦ 负向自证：断言函数必须能报红
+FAIL [自证] 3x3 面板宽 = 999（故意错）  负向用例
+OK   负向自证：错误期望值确实被判红  已报红
+
+## 汇总
+checks=28 fail=1
+结论: fail

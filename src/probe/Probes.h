@@ -29,4 +29,13 @@ int RunProbeShortcuts(const std::wstring& outDir);
 // --test-launch=<次数>：程序内 API 启动 N 次 + 进程快照核对（默认 100）
 int RunTestLaunch(int count);
 
+// ---- B4（窗口/网格/展开收起 · M3a）----
+
+// --test-layout=<目录>：几何/分页/DPI/边缘避让矩阵的**可判定判定表**（B4 切片 1）。
+// 与其他探针不同：它的结论本身就是对错，故**退出码有意义**（0 = 全部断言通过；2 = 有 FAIL），
+// 并内含"负向自证"（故意用错误期望值跑断言，必须报红）。
+// injectBreak=true（CLI：`--test-layout-break`）：**故意把期望值改错**，用于门禁 0 的
+// 「这套判定表真的会红吗」证明 —— tools/b4-selftest.ps1 会断言此模式必须 exit≠0 且报告含 FAIL。
+int RunTestLayout(const std::wstring& outDir, bool injectBreak = false);
+
 }  // namespace mf
