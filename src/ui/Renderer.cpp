@@ -1,0 +1,510 @@
+// MacFolder · ui/Renderer.cpp
+// B4 切片 2 实现。材质口径见 Renderer.h 头部（逐条对应 UI-v3 §3.1/§5 的 token）。
+//
+// 渲染路径（实测决定，勿凭猜改）：
+//   `IWICImagingFactory::CreateBitmap(GUID_WICPixelFormat32bppPBGRA)` →
+//   `ID2D1Factory::CreateWicBitmapRenderTarget(format=B8G8R8A8_UNORM, alpha=PREMULTIPLIED)`
+//   → 画 → `IWICBitmap::Lock` 取回像素。
+//   为什么不用 `ID2D1DCRenderTarget` + 自建 DIB：DC 目标对"预乘 alpha"的支持在各版本上行为不一，
+//   而 B1 已经踩过"GDI 不写 alpha"（KI-056）。WIC 位图目标明确支持 PREMULTIPLIED，且与随后的
+//   PNG 编码共用同一个 WIC 工厂。**渲染目标 DPI 固定 96**：本渲染器一切坐标都用**物理像素**
+//   （LayoutResult 也是物理像素），DIP 常量在这里按 dpi/96 手工换算，保证只有一套坐标系。
+
+#include "ui/Renderer.h"
+
+#include <d2d1_1.h>
+#include <dwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <unordered_map>
+#include <vector>
+
+#include "common/Log.h"
+#include "common/Util.h"
+
+#pragma comment(lib, "d2d1.lib")
+#pragma comment(lib, "dwrite.lib")
+#pragma comment(lib, "windowscodecs.lib")
+
+using Microsoft::WRL::ComPtr;
+
+namespace mf {
+namespace {
+
+D2D1_COLOR_F Rgba(int r, int g, int b, float a) {
+  return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
+}
+D2D1_COLOR_F RgbaF(float r, float g, float b, float a) { return D2D1::ColorF(r, g, b, a); }
+D2D1_RECT_F RectF(float l, float t, float r, float b) { return D2D1::RectF(l, t, r, b); }
+
+D2D1_RECT_F ToLocal(const RECT& r, const RECT& origin) {
+  return RectF((float)(r.left - origin.left), (float)(r.top - origin.top),
+               (float)(r.right - origin.left), (float)(r.bottom - origin.top));
+}
+D2D1_ROUNDED_RECT RoundedLocal(const RECT& r, const RECT& origin, float radius) {
+  return D2D1::RoundedRect(ToLocal(r, origin), radius, radius);
+}
+
+}  // namespace
+
+struct Renderer::Impl {
+  ComPtr<ID2D1Factory1> d2d;
+  ComPtr<IDWriteFactory> dwrite;
+  ComPtr<IWICImagingFactory> wic;
+  ComPtr<IDWriteTextFormat> nameFormat;
+  ComPtr<IDWriteTextFormat> emptyFormat;
+  ComPtr<IDWriteTextFormat> badgeFormat;
+  std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> iconCache;
+  int cachedFormatScale = -1;   // 字号随 DPI 变 → 缩放档变化时重建 TextFormat
+
+  bool EnsureFormat(ComPtr<IDWriteTextFormat>* slot, const wchar_t* family, float sizePx,
+                    DWRITE_TEXT_ALIGNMENT align, DWRITE_PARAGRAPH_ALIGNMENT parAlign) const {
+    if (slot->Get()) return true;
+    ComPtr<IDWriteTextFormat> f;
+    HRESULT hr = dwrite->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                         sizePx, L"zh-CN", f.GetAddressOf());
+    if (FAILED(hr)) return false;
+    f->SetTextAlignment(align);
+    f->SetParagraphAlignment(parAlign);
+    f->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    *slot = f;
+    return true;
+  }
+};
+
+Renderer::~Renderer() { Shutdown(); }
+
+bool Renderer::Init() {
+  if (ready()) return true;
+  if (!impl_) impl_ = new Impl();
+
+  D2D1_FACTORY_OPTIONS opts{};
+  HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
+                                 reinterpret_cast<void**>(impl_->d2d.GetAddressOf()));
+  if (FAILED(hr)) {
+    Log::Error(L"Renderer: D2D1CreateFactory 失败 " + HrText(hr));
+    return false;
+  }
+  hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                           reinterpret_cast<IUnknown**>(impl_->dwrite.GetAddressOf()));
+  if (FAILED(hr)) {
+    Log::Error(L"Renderer: DWriteCreateFactory 失败 " + HrText(hr));
+    return false;
+  }
+  hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                        IID_PPV_ARGS(impl_->wic.GetAddressOf()));
+  if (FAILED(hr)) {
+    Log::Error(L"Renderer: WIC 工厂创建失败 " + HrText(hr));
+    return false;
+  }
+  d2d_ = impl_->d2d.Get();
+  dwrite_ = impl_->dwrite.Get();
+  Log::Info(L"Renderer: D2D/DWrite/WIC 就绪");
+  return true;
+}
+
+void Renderer::Shutdown() {
+  if (impl_) {
+    impl_->iconCache.clear();
+    impl_->nameFormat.Reset();
+    impl_->emptyFormat.Reset();
+    impl_->badgeFormat.Reset();
+    impl_->wic.Reset();
+    impl_->dwrite.Reset();
+    impl_->d2d.Reset();
+    delete impl_;
+    impl_ = nullptr;
+  }
+  d2d_ = nullptr;
+  dwrite_ = nullptr;
+}
+
+bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
+  if (!surface) return false;
+  surface->bgra.clear();
+  surface->w = surface->h = 0;
+  if (!in.layout.ok) {
+    Log::Error(L"Renderer: layout 无效（ok=false），拒绝渲染");
+    return false;
+  }
+  if (!Init()) return false;
+
+  const RECT origin = in.layout.widget;
+  const int w = origin.right - origin.left;
+  const int h = origin.bottom - origin.top;
+  if (w <= 0 || h <= 0) {
+    Log::Error(L"Renderer: 包围盒非正 " + std::to_wstring(w) + L"x" + std::to_wstring(h));
+    return false;
+  }
+  const float scale = (float)in.dpi / 96.0f;
+
+  const int scaleKey = (int)std::lround(scale * 100.0f);
+  if (impl_->cachedFormatScale != scaleKey) {
+    impl_->nameFormat.Reset();
+    impl_->emptyFormat.Reset();
+    impl_->badgeFormat.Reset();
+    impl_->cachedFormatScale = scaleKey;
+  }
+  if (!impl_->EnsureFormat(&impl_->nameFormat, L"Segoe UI Variable Text", kNameFontDip * scale,
+                           DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR) ||
+      !impl_->EnsureFormat(&impl_->emptyFormat, L"Segoe UI Variable Text", 11.0f * scale,
+                           DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER) ||
+      !impl_->EnsureFormat(&impl_->badgeFormat, L"Segoe UI Variable Text", 10.0f * scale,
+                           DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) {
+    Log::Error(L"Renderer: CreateTextFormat 失败");
+    return false;
+  }
+
+  // ---- 渲染目标：WIC 位图（预乘 alpha）----
+  ComPtr<IWICBitmap> target;
+  HRESULT hr = impl_->wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppPBGRA,
+                                       WICBitmapCacheOnLoad, target.GetAddressOf());
+  if (FAILED(hr)) {
+    Log::Error(L"Renderer: WIC CreateBitmap 失败 " + HrText(hr));
+    return false;
+  }
+  const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+      D2D1_RENDER_TARGET_TYPE_DEFAULT,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+      96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+  ComPtr<ID2D1RenderTarget> rt;
+  hr = impl_->d2d->CreateWicBitmapRenderTarget(target.Get(), props, rt.GetAddressOf());
+  if (FAILED(hr)) {
+    Log::Error(L"Renderer: CreateWicBitmapRenderTarget 失败 " + HrText(hr));
+    return false;
+  }
+
+  ComPtr<ID2D1SolidColorBrush> brush;
+  if (FAILED(rt->CreateSolidColorBrush(Rgba(255, 255, 255, 1.0f), brush.GetAddressOf()))) {
+    Log::Error(L"Renderer: CreateSolidColorBrush 失败");
+    return false;
+  }
+
+  // 图标解码 + 缓存（展开态与收起态**共用**）。
+  // ⚠ 收起态分支原来**只查缓存、从不解码** → "先画收起态"时微预览永远是空的。
+  //   首次运行靠**视觉回验**抓到（9 格全是我那条"缺图标"占位块），而像素断言当时看不见它
+  //   —— 因为"首格图标 ≥2 色"被 1px 描边的抗锯齿喂饱了。
+  //   逐级 hr 都留日志，避免"图标没画出来"退化成无法定位的沉默。
+  auto getIcon = [&](const std::wstring& path) -> ComPtr<ID2D1Bitmap> {
+    if (path.empty()) return nullptr;
+    auto found = impl_->iconCache.find(path);
+    if (found != impl_->iconCache.end()) return found->second;
+    ComPtr<IWICBitmapDecoder> dec;
+    const HRESULT h1 = impl_->wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                             WICDecodeMetadataCacheOnDemand,
+                                                             dec.GetAddressOf());
+    if (FAILED(h1)) {
+      Log::Warn(L"Renderer: 图标解码失败(decoder) " + HrText(h1) + L" — " + path);
+      return nullptr;
+    }
+    ComPtr<IWICBitmapFrameDecode> frame;
+    const HRESULT h2 = dec->GetFrame(0, frame.GetAddressOf());
+    ComPtr<IWICFormatConverter> conv;
+    const HRESULT h3 = SUCCEEDED(h2) ? impl_->wic->CreateFormatConverter(conv.GetAddressOf()) : h2;
+    const HRESULT h4 = SUCCEEDED(h3)
+                           ? conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA,
+                                              WICBitmapDitherTypeNone, nullptr, 0.0,
+                                              WICBitmapPaletteTypeCustom)
+                           : h3;
+    ComPtr<ID2D1Bitmap> b;
+    const HRESULT h5 = SUCCEEDED(h4)
+                           ? rt->CreateBitmapFromWicBitmap(conv.Get(), nullptr, b.GetAddressOf())
+                           : h4;
+    if (FAILED(h5) || !b) {
+      Log::Warn(L"Renderer: 图标解码失败(frame/convert/d2dbmp) GetFrame=" + HrText(h2) +
+                L" conv=" + HrText(h3) + L" init=" + HrText(h4) + L" d2dbmp=" + HrText(h5) +
+                L" — " + path);
+      return nullptr;
+    }
+    impl_->iconCache.emplace(path, b);
+    return b;
+  };
+
+  rt->BeginDraw();
+  rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  rt->Clear(RgbaF(0, 0, 0, 0));
+
+  if (!in.collapsed) {
+    // ================= 面板 =================
+    const D2D1_ROUNDED_RECT panel = RoundedLocal(in.layout.panel, origin, kPanelRadiusDip * scale);
+
+    // ① 深色可读性罩（UI-v3 §3.2 面板 .panel 深色层：上 .30 → 下 .16）
+    //    B7a-2 起会在它**下面**垫真实折射结果；本切片没有折射，故它同时承担"看得清"的职责。
+    {
+      D2D1_GRADIENT_STOP stops[2]{};
+      stops[0].position = 0.0f;
+      stops[0].color = Rgba(16, 17, 22, 0.30f);
+      stops[1].position = 1.0f;
+      stops[1].color = Rgba(16, 17, 22, 0.16f);
+      ComPtr<ID2D1GradientStopCollection> coll;
+      if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
+        ComPtr<ID2D1LinearGradientBrush> lg;
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp{};
+        lp.startPoint = D2D1::Point2F(panel.rect.left, panel.rect.top);
+        lp.endPoint = D2D1::Point2F(panel.rect.left, panel.rect.bottom);
+        if (SUCCEEDED(rt->CreateLinearGradientBrush(lp, coll.Get(), lg.GetAddressOf()))) {
+          rt->FillRoundedRectangle(panel, lg.Get());
+        }
+      }
+    }
+    // ② 染色层 --glass-tint = rgba(255,255,255,.07)
+    brush->SetColor(Rgba(255, 255, 255, 0.07f));
+    rt->FillRoundedRectangle(panel, brush.Get());
+    // ③ 1px 亮边 --glass-line = rgba(255,255,255,.34)
+    brush->SetColor(Rgba(255, 255, 255, 0.34f));
+    rt->DrawRoundedRectangle(panel, brush.Get(), 1.0f);
+
+    // ================= 条目 =================
+    const float iconPx = kIconDip * scale;
+    const float tileDip = (float)LayoutEngine::kTileDip * scale;
+    const int n = (int)in.items.size();
+    for (int i = 0; i < in.layout.itemsOnPage && i < n; ++i) {
+      const RECT cell = in.layout.cells[i];
+      const float cellX = (float)(cell.left - origin.left);
+      const float cellY = (float)(cell.top - origin.top);
+
+      const RenderItem& it = in.items[(size_t)i];
+      const float ix = cellX + (tileDip - iconPx) / 2.0f;
+      const float iy = cellY + 6.0f * scale;
+      const float opacity = it.missing ? 0.42f : 1.0f;
+      const D2D1_ROUNDED_RECT iconRR = D2D1::RoundedRect(
+          RectF(ix, iy, ix + iconPx, iy + iconPx), kIconRadiusDip * scale, kIconRadiusDip * scale);
+
+      // 图标：圆角裁剪（12）+ 1px 内描边；失效条目整体降透明度
+      // ⚠ 插值只能用 D2D1_BITMAP_INTERPOLATION_MODE_{NEAREST_NEIGHBOR,LINEAR} ——
+      //   `HIGH_QUALITY_CUBIC` 属于 1.1 的 `D2D1_INTERPOLATION_MODE`，只在 ID2D1DeviceContext 上可用
+      //   （实测编译失败 C2065 后，直接读 SDK 头 d2d1.h:238-244 确认；本渲染器用的是基础 RenderTarget）
+      ComPtr<ID2D1Bitmap> bmp = getIcon(it.iconPng);
+
+      if (bmp) {
+        // ⚠⚠ 实测（2026-10-13，视觉回验抓出）：**不要用 PushLayer(geometricMask) 做图标圆角裁剪**。
+        //   本渲染器（WIC 位图目标的 ID2D1RenderTarget）上，加了这一层之后 `DrawBitmap`
+        //   **零输出**：渲染图里只剩 1px 描边，框内像素与面板底色逐值相同。
+        //   证据链：①`--test-render` 的像素断言当时**看不见**这个问题（"颜色数=48" 是被描边
+        //   抗锯齿喂饱的，弱断言）；②扫描线实测：cell0 图标框内 x∈[42,82] 与面板背景同值；
+        //   ③同一次渲染的**收起态微预览**（同一个 getIcon、**没有 PushLayer**）9 个图标全部正常
+        //   —— 单变量对照，确定是层而不是位图。
+        //   修法：直接 DrawBitmap，用它的 **opacity 参数**表达失效条目的 .42 淡出（无需层）；
+        //   圆角观感由图标自身的 alpha 形状 + 1px 圆角描边承担。
+        //   若 B7b 真需要硬裁剪（例如把方形缩略图裁成圆角），改用 ID2D1DeviceContext 的
+        //   `CreateRoundedRectangleGeometry` + `PushLayer` 之前，**必须先写一个最小对照实验**。
+        rt->DrawBitmap(bmp.Get(), RectF(ix, iy, ix + iconPx, iy + iconPx), opacity,
+                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        brush->SetColor(Rgba(255, 255, 255, it.missing ? 0.07f : 0.16f));
+        rt->DrawRoundedRectangle(iconRR, brush.Get(), 1.0f);
+      } else {
+        // 没有图标也要**看得见东西**（不许静默画成透明 —— 那会让"缺图标"伪装成"渲染失败"）
+        brush->SetColor(Rgba(255, 255, 255, 0.12f));
+        rt->FillRoundedRectangle(iconRR, brush.Get());
+      }
+
+      // 失效徽标：右上角 15 DIP #ffb020 圆 + 深色 "!"
+      if (it.missing) {
+        const float br = 7.5f * scale;
+        const float bx = ix + iconPx - br;
+        const float by = iy + br;
+        brush->SetColor(Rgba(0xFF, 0xB0, 0x20, 1.0f));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), br, br), brush.Get());
+        brush->SetColor(Rgba(0x20, 0x14, 0x00, 1.0f));
+        const wchar_t* bang = L"!";
+        rt->DrawText(bang, 1, impl_->badgeFormat.Get(),
+                     RectF(bx - br, by - br + 1.0f * scale, bx + br, by + br + 1.0f * scale),
+                     brush.Get());
+      }
+
+      // 名称：11 DIP / 行高 14 / 最多 2 行 + 末尾截断（D5）
+      if (!it.name.empty()) {
+        const float nameTop = iy + iconPx + 4.0f * scale;
+        const float nameW = tileDip - 8.0f * scale;
+        const float nameX = cellX + 4.0f * scale;
+        ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
+                                                      impl_->nameFormat.Get(), nameW,
+                                                      kNameLineDip * 2.0f * scale,
+                                                      layout.GetAddressOf()))) {
+          layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, kNameLineDip * scale,
+                                 kNameLineDip * scale * 0.8f);
+          ComPtr<IDWriteInlineObject> ellipsis;
+          if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
+                                                                 ellipsis.GetAddressOf()))) {
+            DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            layout->SetTrimming(&trimming, ellipsis.Get());
+          }
+          brush->SetColor(Rgba(255, 255, 255, it.missing ? 0.60f : 1.0f));
+          rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout.Get(), brush.Get());
+        }
+      }
+    }
+
+    // ================= 空态 =================
+    if (in.layout.empty) {
+      const float dw = kEmptyDashWDip * scale;
+      const float dh = kEmptyDashHDip * scale;
+      const float dx = (float)(in.layout.panel.left - origin.left) +
+                       ((float)(in.layout.panel.right - in.layout.panel.left) - dw) / 2.0f;
+      const float dy = (float)(in.layout.panel.top - origin.top) + 16.0f * scale;
+      ComPtr<ID2D1StrokeStyle> dashed;
+      const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+          D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_MITER,
+          10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
+      impl_->d2d->CreateStrokeStyle(sp, nullptr, 0, dashed.GetAddressOf());
+      const D2D1_ROUNDED_RECT dash = D2D1::RoundedRect(RectF(dx, dy, dx + dw, dy + dh),
+                                                       kEmptyDashRadiusDip * scale,
+                                                       kEmptyDashRadiusDip * scale);
+      brush->SetColor(Rgba(255, 255, 255, 0.34f));
+      if (dashed) rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f, dashed.Get());
+      else rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f);
+
+      const wchar_t* l1 = L"空文件夹";
+      const wchar_t* l2 = L"把桌面上的快捷方式拖进来";
+      brush->SetColor(Rgba(255, 255, 255, 0.90f));
+      rt->DrawText(l1, (UINT32)wcslen(l1), impl_->emptyFormat.Get(),
+                   RectF(dx, dy + 8.0f * scale, dx + dw, dy + 44.0f * scale), brush.Get());
+      brush->SetColor(Rgba(255, 255, 255, 0.62f));
+      rt->DrawText(l2, (UINT32)wcslen(l2), impl_->emptyFormat.Get(),
+                   RectF(dx, dy + 44.0f * scale, dx + dw, dy + 80.0f * scale), brush.Get());
+    }
+  } else {
+    // ================= 收起态：96×96 圆角块 + 3×3 内容微预览 =================
+    // UI-v3 §1：微预览 24 / 间距 4 / 内边距 8 → 3×24 + 2×4 + 2×8 = 96 ✓
+    const RECT iconRect = in.layout.icon;
+    const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, kCollapsedRadiusDip * scale);
+    {
+      D2D1_GRADIENT_STOP stops[2]{};
+      stops[0].position = 0.0f;
+      stops[0].color = Rgba(16, 17, 22, 0.24f);
+      stops[1].position = 1.0f;
+      stops[1].color = Rgba(16, 17, 22, 0.10f);
+      ComPtr<ID2D1GradientStopCollection> coll;
+      if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
+        ComPtr<ID2D1LinearGradientBrush> lg;
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp{};
+        lp.startPoint = D2D1::Point2F(tile.rect.left, tile.rect.top);
+        lp.endPoint = D2D1::Point2F(tile.rect.right, tile.rect.bottom);
+        if (SUCCEEDED(rt->CreateLinearGradientBrush(lp, coll.Get(), lg.GetAddressOf()))) {
+          rt->FillRoundedRectangle(tile, lg.Get());
+        }
+      }
+    }
+    brush->SetColor(Rgba(255, 255, 255, 0.07f));
+    rt->FillRoundedRectangle(tile, brush.Get());
+    brush->SetColor(Rgba(255, 255, 255, 0.34f));
+    rt->DrawRoundedRectangle(tile, brush.Get(), 1.0f);
+
+    const float micro = 24.0f * scale;
+    const float mgap = 4.0f * scale;
+    const float mpad = 8.0f * scale;
+    const int n = (int)in.items.size();
+    for (int i = 0; i < 9 && i < n; ++i) {
+      const int col = i % 3, row = i / 3;
+      const float mx = (float)(iconRect.left - origin.left) + mpad + col * (micro + mgap);
+      const float my = (float)(iconRect.top - origin.top) + mpad + row * (micro + mgap);
+      ComPtr<ID2D1Bitmap> bmp = getIcon(in.items[(size_t)i].iconPng);
+      if (bmp) {
+        rt->DrawBitmap(bmp.Get(), RectF(mx, my, mx + micro, my + micro), 1.0f,
+                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+      } else {
+        brush->SetColor(Rgba(255, 255, 255, 0.14f));
+        rt->FillRoundedRectangle(
+            D2D1::RoundedRect(RectF(mx, my, mx + micro, my + micro), 4.0f * scale, 4.0f * scale),
+            brush.Get());
+      }
+    }
+    // `9+` 角标（设计-v4 §3：第 10 项起显示；空/少量项不显示）
+    if (n > 9) {
+      const float br = 7.5f * scale;
+      const float bx = (float)(iconRect.right - origin.left) - br - 2.0f * scale;
+      const float by = (float)(iconRect.bottom - origin.top) - br - 2.0f * scale;
+      brush->SetColor(Rgba(255, 255, 255, 0.34f));
+      rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), br, br), brush.Get());
+      brush->SetColor(Rgba(0x1C, 0x1C, 0x1E, 1.0f));
+      const wchar_t* t = L"9+";
+      rt->DrawText(t, 2, impl_->badgeFormat.Get(),
+                   RectF(bx - br, by - br + 0.5f * scale, bx + br, by + br + 0.5f * scale),
+                   brush.Get());
+    }
+  }
+
+  const HRESULT end = rt->EndDraw();
+  if (FAILED(end)) {
+    Log::Error(L"Renderer: EndDraw 失败 " + HrText(end));
+    return false;
+  }
+
+  // ---- 取回像素 ----
+  WICRect lockRect{0, 0, w, h};
+  ComPtr<IWICBitmapLock> lock;
+  hr = target->Lock(&lockRect, WICBitmapLockRead, lock.GetAddressOf());
+  if (FAILED(hr)) {
+    Log::Error(L"Renderer: WIC Lock 失败 " + HrText(hr));
+    return false;
+  }
+  UINT cb = 0;
+  BYTE* data = nullptr;
+  hr = lock->GetDataPointer(&cb, &data);
+  if (FAILED(hr) || !data) {
+    Log::Error(L"Renderer: WIC GetDataPointer 失败 " + HrText(hr));
+    return false;
+  }
+  UINT stride = 0;
+  lock->GetStride(&stride);
+  surface->w = w;
+  surface->h = h;
+  surface->bgra.resize((size_t)w * (size_t)h * 4);
+  for (int y = 0; y < h; ++y) {
+    memcpy(surface->bgra.data() + (size_t)y * (size_t)w * 4, data + (size_t)y * stride,
+           (size_t)w * 4);
+  }
+  return true;
+}
+
+bool Renderer::SavePng(const std::wstring& path, const RenderSurface& s) {
+  if (s.w <= 0 || s.h <= 0 || s.bgra.size() < (size_t)s.w * s.h * 4) return false;
+  ComPtr<IWICImagingFactory> wic;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(wic.GetAddressOf())))) {
+    return false;
+  }
+  // 预乘 → 直通：PNG 里存的是**非预乘** BGRA；不换算则半透明处偏暗、看图工具显示错误。
+  std::vector<uint8_t> straight((size_t)s.w * s.h * 4);
+  for (size_t i = 0; i < (size_t)s.w * s.h; ++i) {
+    const uint8_t a = s.bgra[i * 4 + 3];
+    for (int c = 0; c < 3; ++c) {
+      const uint8_t v = s.bgra[i * 4 + c];
+      straight[i * 4 + c] =
+          (a == 0) ? 0 : (uint8_t)std::min(255, (int)std::lround(v * 255.0 / a));
+    }
+    straight[i * 4 + 3] = a;
+  }
+
+  ComPtr<IWICStream> stream;
+  ComPtr<IWICBitmapEncoder> enc;
+  ComPtr<IWICBitmapFrameEncode> frame;
+  bool ok = false;
+  do {
+    if (FAILED(wic->CreateStream(stream.GetAddressOf()))) break;
+    if (FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE))) break;
+    if (FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.GetAddressOf()))) break;
+    if (FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache))) break;
+    if (FAILED(enc->CreateNewFrame(frame.GetAddressOf(), nullptr))) break;
+    if (FAILED(frame->Initialize(nullptr))) break;
+    if (FAILED(frame->SetSize((UINT)s.w, (UINT)s.h))) break;
+    WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(frame->SetPixelFormat(&fmt))) break;
+    if (FAILED(frame->WritePixels((UINT)s.h, (UINT)s.w * 4, (UINT)straight.size(),
+                                  straight.data())))
+      break;
+    if (FAILED(frame->Commit())) break;
+    if (FAILED(enc->Commit())) break;
+    ok = true;
+  } while (false);
+  return ok;
+}
+
+}  // namespace mf

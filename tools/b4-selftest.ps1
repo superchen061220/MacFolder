@@ -93,6 +93,50 @@ if (Test-Path -LiteralPath $rep2) {
   Write-Output 'FAIL 破坏模式报告缺失（负向证明不成立）'
 }
 
+# ---------- ③ 渲染器像素自证（B4 切片 2）----------
+# 渲染到内存 + 断言像素，**不抓屏**（故与附录 C.2 红线①无冲突）
+$rDir = Join-Path $evDir 'B4-render-out'
+$rc3 = RunProbe @(('--test-render=' + $rDir))
+Check '渲染自证 exit=0' ($rc3 -eq 0) "exit=$rc3"
+$rrep = Join-Path $rDir 'render-report.txt'
+if (Test-Path -LiteralPath $rrep) {
+  $rt = [IO.File]::ReadAllText($rrep, [Text.Encoding]::UTF8)
+  $rsum = [regex]::Matches($rt, 'checks=(\d+) fail=(\d+)') | Select-Object -Last 1
+  Check '渲染汇总 fail=0' ($null -ne $rsum -and $rsum.Groups[2].Value -eq '0') $rsum.Value
+  Check '渲染断言数 ≥ 40' ($null -ne $rsum -and [int]$rsum.Groups[1].Value -ge 40) $rsum.Value
+  Check '渲染结论 pass' ($rt -match '结论: pass') ''
+  # 关键像素事实必须逐条出现（不是"看起来画了"）
+  foreach ($needle in @('面板左上角透明（圆角生效）', '首格图标有真实内容', '名称带画上了文字',
+                        '失效徽标 #ffb020 出现', '微预览区有真实内容', '`9+` 角标出现',
+                        '空态虚线比面板内部更亮', '圆角内侧不透明')) {
+    Check ("渲染断言出现: " + $needle) ($rt -match [regex]::Escape($needle)) ''
+  }
+  $rFail = @($rt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })
+  Check '渲染无 FAIL 行（自证行除外）' ($rFail.Count -eq 0) "非自证 FAIL=$($rFail.Count)"
+  # 六种状态各自的 PNG 必须真的落盘（否则"自证"只是文本）
+  foreach ($png in @('收起态(12项).png', '3x3(9项).png', '4x4(16项).png', '5x4(20项).png', '空态.png', '3x3@192dpi.png')) {
+    $f = Join-Path $rDir $png
+    Check ("渲染 PNG 落盘: " + $png) ((Test-Path -LiteralPath $f) -and ((Get-Item -LiteralPath $f).Length -gt 1000)) ''
+  }
+} else {
+  $script:bad++
+  Write-Output 'FAIL 渲染报告缺失'
+}
+
+# 渲染的负向证明（门禁 0）
+$rbrkDir = Join-Path $evDir 'B4-render-break-out'
+$rc4 = RunProbe @(('--test-render=' + $rbrkDir), '--test-render-break')
+Check '渲染破坏模式 exit≠0（门禁真的会红）' ($rc4 -ne 0) "exit=$rc4"
+$rrep2 = Join-Path $rbrkDir 'render-report.txt'
+if (Test-Path -LiteralPath $rrep2) {
+  $rt2 = [IO.File]::ReadAllText($rrep2, [Text.Encoding]::UTF8)
+  Check '渲染破坏模式报告含 FAIL' ($rt2 -match '(?m)^FAIL ') ''
+  Check '渲染破坏模式结论 fail' ($rt2 -match '结论: fail') ''
+} else {
+  $script:bad++
+  Write-Output 'FAIL 渲染破坏模式报告缺失'
+}
+
 Write-Output ''
 if ($script:bad -eq 0) { Write-Output 'B4 自检（切片 1）全部通过。'; exit 0 }
 Write-Output ("B4 自检失败 {0} 项。" -f $script:bad)

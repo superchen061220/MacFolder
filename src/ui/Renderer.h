@@ -1,0 +1,97 @@
+#pragma once
+// MacFolder · ui/Renderer.h
+// B4 切片 2：D2D 1.1 + DirectWrite 渲染，输出**纯 CPU 的预乘 BGRA 缓冲**。
+//
+// 为什么"渲染到内存而不是直接渲染到窗口"（关键设计决定）：
+//   · 命中测试、截屏/自证、动画中间帧都需要"同一份像素"能被**反复取用与断言**；
+//   · 分层窗口最终必须走 `UpdateLayeredWindow`（B1 路线 1），它本来就吃 DIB —— 内存缓冲天然对接；
+//   · 于是**渲染器可以脱离窗口被测**：`--test-render` 不需要任何窗口就能断言"圆角真的透明、
+//     图标真的有内容、文字真的画上了"，把"观感"变成可判定的像素事实。
+//
+// 本切片的材质口径（照 [UI-v3 §3.1/§5] 的 token，不自行发明数值）：
+//   面板 = 深色可读性罩 `rgba(16,17,22,.30)→rgba(16,17,22,.16)` + 染色 `rgba(255,255,255,.07)`
+//          + 1px `--glass-line = rgba(255,255,255,.34)` 亮边；圆角 30 DIP
+//   收起态图标底 = `rgba(16,17,22,.24)→rgba(16,17,22,.10)`，圆角 24 DIP
+//   条目 = 格子 92×92 / 圆角 16；图标 48 / 圆角 12 / 1px 内描边 `rgba(255,255,255,.16)`
+//   名称 = `#fff`、11 DIP / 行高 14、**最多 2 行 + 末尾截断（D5）**
+//   失效条目 = 图标透明度 .42 + 右上角 15px `#ffb020` 圆形徽标（深色 "!"）
+//   空态 = 虚线框 192×92 / 圆角 18 / `1px dashed rgba(255,255,255,.34)` + 两行提示文案
+//   ⚠ **投影（`--drop`）、悬停/按压反馈、主题浅色、grayscale 文字效果**不属本切片：
+//      双层阴影与主题在 B7b，效果链在 B7a-2（本片先只做深色、无投影）。
+
+#include <windows.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "ui/LayoutEngine.h"
+
+namespace mf {
+
+// 一条要画的东西。**渲染器不认识 IconService / ConfigStore**（依赖倒置）：
+// 图标已经由调用方解析成 PNG 路径，渲染器只负责解码 + 落屏。
+struct RenderItem {
+  std::wstring name;       // 显示名（截断由渲染器按格子宽度处理）
+  std::wstring iconPng;    // 图标 PNG 路径；空 → 画占位方块（不静默画成透明）
+  bool missing = false;    // A7：失效条目（灰显 + 徽标）
+};
+
+struct RenderInput {
+  LayoutResult layout{};                 // 矩形全部来自 LayoutEngine（物理像素）
+  std::vector<RenderItem> items{};       // 与 layout.cells[0..itemsOnPage) 一一对应
+  bool collapsed = false;                // 收起态：只画 96×96 图标块
+  UINT dpi = 96;
+  int hoverIndex = -1;                   // 预留（B7b 悬停）；本切片忽略
+};
+
+struct RenderSurface {
+  int w = 0;
+  int h = 0;
+  std::vector<uint8_t> bgra;   // **预乘 alpha**，top-down，stride = w*4
+  const uint8_t* Px(int x, int y) const {
+    return bgra.data() + ((size_t)y * (size_t)w + (size_t)x) * 4;
+  }
+  uint8_t AlphaAt(int x, int y) const { return Px(x, y)[3]; }
+  bool InBounds(int x, int y) const { return x >= 0 && y >= 0 && x < w && y < h; }
+};
+
+class Renderer {
+ public:
+  Renderer() = default;
+  ~Renderer();
+  Renderer(const Renderer&) = delete;
+  Renderer& operator=(const Renderer&) = delete;
+
+  // 幂等：反复调用只建一次工厂。COM 必须由调用方先初始化（main 已做，见 ComScope）。
+  bool Init();
+  void Shutdown();
+  bool ready() const { return d2d_ != nullptr && dwrite_ != nullptr; }
+
+  // 渲染成 CPU 缓冲。surface 的尺寸 = layout.widget 的宽高。
+  // 失败返回 false 并写 log（不抛、不静默返回空图）。
+  bool Render(const RenderInput& in, RenderSurface* surface);
+
+  // 把预乘 BGRA 编码为 PNG（WIC）。用于探针自证与人工查看。
+  static bool SavePng(const std::wstring& path, const RenderSurface& s);
+
+  // 供探针/自检复核的材质常量（与 UI-v3 token 一一对应，改一处必须同步）
+  static constexpr int kPanelRadiusDip = 30;
+  static constexpr int kTileRadiusDip = 16;
+  static constexpr int kIconRadiusDip = 12;
+  static constexpr int kCollapsedRadiusDip = 24;
+  static constexpr int kNameFontDip = 11;
+  static constexpr int kNameLineDip = 14;
+  static constexpr int kIconDip = 48;
+  static constexpr int kEmptyDashWDip = 192;
+  static constexpr int kEmptyDashHDip = 92;
+  static constexpr int kEmptyDashRadiusDip = 18;
+
+ private:
+  struct Impl;
+  Impl* impl_ = nullptr;
+  void* d2d_ = nullptr;       // ID2D1Factory1*
+  void* dwrite_ = nullptr;    // IDWriteFactory*
+};
+
+}  // namespace mf

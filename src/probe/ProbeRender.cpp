@@ -1,0 +1,471 @@
+// MacFolder · probe/ProbeRender.cpp
+// B4 切片 2 探针：`--test-render=<目录>`
+//
+// 为什么这样设计：
+//   · 渲染器输出的是**内存里的预乘 BGRA**，所以本探针**不需要窗口、也不需要抓屏** ——
+//     于是"圆角真的透明吗""图标真的画上了吗""文字真的排上了吗"全都变成**可断言的像素事实**，
+//     而不是靠人眼看截图（也顺带完全避开附录 C.2 红线①与 KI-058 的"屏幕像素落盘"争议）。
+//   · 退出码有意义：全部断言通过 → 0；任一不过 → 2。
+//   · 内含**负向自证**：故意用错误的期望值跑同一断言函数，必须报红后回滚（门禁 0）。
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "common/Log.h"
+#include "common/Util.h"
+#include "probe/Probes.h"
+#include "shell/IconService.h"
+#include "ui/LayoutEngine.h"
+#include "ui/Renderer.h"
+
+namespace mf {
+namespace {
+
+int g_bad = 0;
+int g_checks = 0;
+std::wstring g_table;
+
+void Row(const std::wstring& s) { g_table += s + L"\n"; }
+
+void Check(const wchar_t* name, bool cond, const std::wstring& detail) {
+  ++g_checks;
+  if (cond) {
+    Row(std::wstring(L"OK   ") + name + L"  " + detail);
+  } else {
+    ++g_bad;
+    Row(std::wstring(L"FAIL ") + name + L"  " + detail);
+  }
+  Log::Info(std::wstring(cond ? L"[render] OK   " : L"[render] FAIL ") + name + L" " + detail);
+}
+
+std::wstring RectStr(const RECT& r) {
+  wchar_t b[96];
+  swprintf_s(b, L"(%ld,%ld)-(%ld,%ld) %ldx%ld", r.left, r.top, r.right, r.bottom,
+             r.right - r.left, r.bottom - r.top);
+  return b;
+}
+
+RECT MakeRect(int l, int t, int w, int h) {
+  RECT r{};
+  r.left = l; r.top = t; r.right = l + w; r.bottom = t + h;
+  return r;
+}
+int ScaleDipLocal(int dip, UINT dpi) { return (int)std::lround(dip * (double)dpi / 96.0); }
+
+int CountOpaque(const RenderSurface& s, int x0, int y0, int x1, int y1) {
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(s.w, x1); y1 = std::min(s.h, y1);
+  int n = 0;
+  for (int y = y0; y < y1; ++y)
+    for (int x = x0; x < x1; ++x)
+      if (s.AlphaAt(x, y) > 0) ++n;
+  return n;
+}
+
+int CountColors(const RenderSurface& s, int x0, int y0, int x1, int y1) {
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(s.w, x1); y1 = std::min(s.h, y1);
+  std::set<unsigned> colors;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const uint8_t* p = s.Px(x, y);
+      if (p[3] == 0) continue;
+      colors.insert(((unsigned)p[2] << 16) | ((unsigned)p[1] << 8) | p[0]);
+    }
+  }
+  return (int)colors.size();
+}
+
+// 饱和像素数（max-min 通道差 ≥ minSat）。
+// **为什么必须有这一条**（2026-10-13 实测教训）：初版"图标有真实内容 = 颜色数≥2"被
+// **1px 描边的抗锯齿**喂饱 —— 图标整块没画出来时它照样报"颜色数=48"通过。
+// 真实应用图标是彩色的（实测源图：regedit 96×96 里 1036/1044 个不透明像素饱和），
+// 而缺失图标时那块区域只有面板灰（实测饱和像素 = 0）⇒ 饱和计数是大分离度的判据。
+int CountSaturated(const RenderSurface& s, int x0, int y0, int x1, int y1, int minSat) {
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(s.w, x1); y1 = std::min(s.h, y1);
+  int n = 0;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const uint8_t* p = s.Px(x, y);
+      if (p[3] < 32) continue;
+      const int mx = std::max((int)p[0], std::max((int)p[1], (int)p[2]));
+      const int mn = std::min((int)p[0], std::min((int)p[1], (int)p[2]));
+      if (mx - mn >= minSat) ++n;
+    }
+  }
+  return n;
+}
+
+// 数"接近某颜色"的不透明像素（用于徽标/角标这类特定色断言）
+int CountNearColor(const RenderSurface& s, int x0, int y0, int x1, int y1, int r, int g, int b,
+                   int tol) {
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(s.w, x1); y1 = std::min(s.h, y1);
+  int n = 0;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const uint8_t* p = s.Px(x, y);
+      if (p[3] < 200) continue;
+      if (abs((int)p[2] - r) <= tol && abs((int)p[1] - g) <= tol && abs((int)p[0] - b) <= tol) ++n;
+    }
+  }
+  return n;
+}
+
+// 预乘亮度（0..255）：透明像素贡献 0 —— 这正是"这一层往背景上叠了多少光"的度量。
+// 用它做**差分**断言，半透明元素（`9+` 角标 = --glass-line .34、虚线 = .34）才判得准：
+// 直接按"白色不透明"去找会一条都找不到（预乘后 0.34 白的通道值只有 ~87）。
+double MeanLuma(const RenderSurface& s, int x0, int y0, int x1, int y1) {
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(s.w, x1); y1 = std::min(s.h, y1);
+  if (x1 <= x0 || y1 <= y0) return 0.0;
+  double sum = 0.0;
+  int n = 0;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const uint8_t* p = s.Px(x, y);
+      sum += 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+      ++n;
+    }
+  }
+  return n ? sum / n : 0.0;
+}
+
+// 统计矩形内"比阈值更亮"的像素数（用于虚线这类稀疏笔画）
+int CountBrighterThan(const RenderSurface& s, int x0, int y0, int x1, int y1, double threshold) {
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(s.w, x1); y1 = std::min(s.h, y1);
+  int n = 0;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const uint8_t* p = s.Px(x, y);
+      if (0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2] > threshold) ++n;
+    }
+  }
+  return n;
+}
+
+// 不透明像素的外接矩形（本地坐标）。空图返回 {0,0,0,0}
+RECT OpaqueBBox(const RenderSurface& s) {
+  RECT r{ s.w, s.h, -1, -1 };
+  for (int y = 0; y < s.h; ++y) {
+    for (int x = 0; x < s.w; ++x) {
+      if (s.AlphaAt(x, y) > 0) {
+        if (x < r.left) r.left = x;
+        if (y < r.top) r.top = y;
+        if (x > r.right) r.right = x;
+        if (y > r.bottom) r.bottom = y;
+      }
+    }
+  }
+  if (r.right < r.left || r.bottom < r.top) return RECT{0, 0, 0, 0};
+  r.right += 1; r.bottom += 1;
+  return r;
+}
+
+bool NearRect(const RECT& got, const RECT& want, int tol) {
+  return abs(got.left - want.left) <= tol && abs(got.top - want.top) <= tol &&
+         abs(got.right - want.right) <= tol && abs(got.bottom - want.bottom) <= tol;
+}
+
+struct IconPick {
+  std::wstring name;
+  std::wstring png;
+  bool missing = false;
+};
+
+// 取一批真实图标（走产品自己的 IconService，**按 DPI 传 dim** —— KI-070）
+std::vector<IconPick> CollectIcons(const std::wstring& cacheDir, UINT dpi, int* okCount) {
+  struct Src { const wchar_t* name; const wchar_t* path; };
+  const Src srcs[] = {
+      {L"记事本",   L"C:\\Windows\\System32\\notepad.exe"},
+      {L"命令提示符", L"C:\\Windows\\System32\\cmd.exe"},
+      {L"DirectX 诊断", L"C:\\Windows\\System32\\dxdiag.exe"},
+      {L"字符映射表", L"C:\\Windows\\System32\\charmap.exe"},
+      {L"注册表编辑器", L"C:\\Windows\\regedit.exe"},
+      {L"Windows", L"C:\\Windows"},
+      {L"用户目录", L"C:\\Users"},
+      {L"资源管理器", L"C:\\Windows\\explorer.exe"},
+      {L"一个很长的条目名称用来验证两行与末尾截断行为是否真的生效啊", L"C:\\Windows\\System32\\calc.exe"},
+      {L"坏条目", L"C:\\no\\such\\target.exe"},   // 必然失败 → 用于缺失态
+  };
+  *okCount = 0;
+  std::vector<IconPick> out;
+  const int dim = (int)std::lround(96.0 * dpi / 96.0);   // 落屏 48 DIP → 2× 取图
+  IconService svc(cacheDir);
+  for (const auto& s : srcs) {
+    IconResult r = svc.GetPng(s.path, dim);
+    IconPick p;
+    p.name = s.name;
+    if (r.ok) {
+      p.png = r.pngPath;
+      ++(*okCount);
+    } else {
+      p.missing = true;   // 取图失败 → 走"失效条目"画法（渲染器仍必须画出东西）
+    }
+    out.push_back(p);
+  }
+  return out;
+}
+
+struct StateCase {
+  const wchar_t* name;
+  GridSpec grid;
+  int items;
+  bool collapsed;
+  bool empty;
+  UINT dpi;
+};
+
+}  // namespace
+
+int RunTestRender(const std::wstring& outDir, bool injectBreak) {
+  g_bad = 0;
+  g_checks = 0;
+  g_table.clear();
+
+  Log::Info(L"test-render 开始，输出目录: " + outDir +
+            (injectBreak ? L"（**破坏模式**：期望值被故意改错）" : L""));
+  g_table += L"# B4 test-render 判定表（渲染器像素自证；不抓屏、不落屏幕像素）\n";
+  g_table += L"# 口径: UI-v3 §3.1/§5（圆角 30/24、格子 92、图标 48、名称 11/14、失效徽标 #ffb020）\n";
+  if (injectBreak) g_table += L"# !! 破坏模式：圆角断言被故意反向 —— 本表必须报 FAIL\n";
+
+  Renderer renderer;
+  if (!renderer.Init()) {
+    Check(L"Renderer 初始化（D2D/DWrite/WIC）", false, L"Init 失败");
+    Row(std::wstring(L"结论: fail"));
+    return 2;
+  }
+  Check(L"Renderer 初始化（D2D/DWrite/WIC）", true, L"");
+
+  const std::wstring dir = outDir.empty() ? L"render-out" : outDir;
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring iconDir = dir + L"\\icons";
+  int iconOk = 0;
+  std::vector<IconPick> icons = CollectIcons(iconDir, 96, &iconOk);
+  Check(L"取到足够真实图标（≥4）", iconOk >= 4,
+        L"成功=" + std::to_wstring(iconOk) + L"/" + std::to_wstring(icons.size()));
+
+  // 合成一个"无 clamp 干扰"的工作区：锚点取 (100,100)，向下展开时面板远不触边
+  const RECT anchor = MakeRect(100, 100, 96, 96);
+
+  const StateCase cases[] = {
+      {L"收起态(12项)", GridSpec{3, 3}, 12, true, false, 96},
+      {L"3x3(9项)",     GridSpec{3, 3}, 9,  false, false, 96},
+      {L"4x4(16项)",    GridSpec{4, 4}, 16, false, false, 96},
+      {L"5x4(20项)",    GridSpec{5, 4}, 20, false, false, 96},
+      {L"空态",         GridSpec{3, 3}, 0,  false, true,  96},
+      {L"3x3@192dpi",   GridSpec{3, 3}, 9,  false, false, 192},
+  };
+
+  for (const auto& c : cases) {
+    Row(std::wstring(L"\n## ") + c.name);
+
+    LayoutInput li;
+    li.grid = c.grid;
+    li.itemCount = c.items;
+    li.anchor = MakeRect(anchor.left, anchor.top, ScaleDipLocal(96, c.dpi),
+                         ScaleDipLocal(96, c.dpi));
+    li.workArea = MakeRect(0, 0, ScaleDipLocal(1920, c.dpi), ScaleDipLocal(1080, c.dpi));
+    li.dpi = c.dpi;
+    li.dir = ExpandDir::Down;
+    LayoutResult lay = LayoutEngine::Compute(li);
+    if (!lay.ok) {
+      Check(L"layout 有效", false, L"ok=false");
+      continue;
+    }
+
+    RenderInput in;
+    in.layout = lay;
+    in.collapsed = c.collapsed;
+    in.dpi = c.dpi;
+    const int nItems = c.empty ? 0 : std::min((int)icons.size(), std::max(c.items, 1));
+    for (int i = 0; i < nItems; ++i) {
+      RenderItem it;
+      it.name = icons[(size_t)(i % icons.size())].name;
+      it.iconPng = icons[(size_t)(i % icons.size())].png;
+      it.missing = icons[(size_t)(i % icons.size())].missing;
+      in.items.push_back(it);
+    }
+
+    RenderSurface s;
+    if (!renderer.Render(in, &s)) {
+      Check(L"渲染成功", false, L"Render 返回 false");
+      continue;
+    }
+    const int expW = lay.widget.right - lay.widget.left;
+    const int expH = lay.widget.bottom - lay.widget.top;
+    Check(L"画布尺寸 = 包围盒", s.w == expW && s.h == expH,
+          L"实测=" + std::to_wstring(s.w) + L"x" + std::to_wstring(s.h) + L" 期望=" +
+              std::to_wstring(expW) + L"x" + std::to_wstring(expH));
+
+    // 逐用例落 PNG（人工可看；预乘→直通换算已做）
+    const std::wstring png = dir + L"\\" + c.name + L".png";
+    Check(L"PNG 已写出", Renderer::SavePng(png, s), png);
+
+    // ---- 关键断言：不透明区域必须**恰好**是面板（或收起态图标块）----
+    RECT want{};
+    if (c.collapsed) {
+      want = RECT{lay.icon.left - lay.widget.left, lay.icon.top - lay.widget.top,
+                  lay.icon.right - lay.widget.left, lay.icon.bottom - lay.widget.top};
+    } else {
+      want = RECT{lay.panel.left - lay.widget.left, lay.panel.top - lay.widget.top,
+                  lay.panel.right - lay.widget.left, lay.panel.bottom - lay.widget.top};
+    }
+    RECT got = OpaqueBBox(s);
+    Row(L"     期望不透明框=" + RectStr(want) + L"  实测=" + RectStr(got));
+    Check(L"不透明框 = 期望矩形（±3px）", NearRect(got, want, 3),
+          L"实测=" + RectStr(got) + L" 期望=" + RectStr(want));
+
+    // ---- 圆角：角点必须**透明**（直角的话这里会是不透明）----
+    // 收起态的 96×96 图标块同样是圆角（24），故两种情形用**同一个真实测量**，不再特判。
+    {
+      const bool cornerOpaque = s.AlphaAt(want.left, want.top) > 0;
+      // 破坏模式（门禁 0）：把"角点应透明"**反过来期望**，该断言必须因此报红
+      const bool expectCornerTransparent = !injectBreak;
+      Check(L"面板左上角透明（圆角生效）",
+            expectCornerTransparent ? (!cornerOpaque) : cornerOpaque,
+            L"角点 alpha=" + std::to_wstring(s.AlphaAt(want.left, want.top)));
+      // 圆心方向 1/4 半径处的点应当不透明（证明透明只发生在角上，不是整块没画）
+      const int r = (c.collapsed ? Renderer::kCollapsedRadiusDip : Renderer::kPanelRadiusDip) *
+                    (int)c.dpi / 96;
+      const int px = want.left + r, py = want.top + r;
+      Check(L"圆角内侧不透明（不是整块缺失）", s.InBounds(px, py) && s.AlphaAt(px, py) > 0,
+            L"(" + std::to_wstring(px) + L"," + std::to_wstring(py) + L") alpha=" +
+                std::to_wstring(s.AlphaAt(px, py)));
+    }
+
+    // ---- 内部必须是"有材质"的（不是全透明空心）----
+    {
+      const int cx = (want.left + want.right) / 2;
+      const int cy = (want.top + want.bottom) / 2;
+      Check(L"中心像素不透明且 alpha 合理", s.InBounds(cx, cy) && s.AlphaAt(cx, cy) >= 40,
+            L"alpha=" + std::to_wstring(s.AlphaAt(cx, cy)));
+    }
+
+    if (!c.collapsed && !c.empty) {
+      // ---- 首格图标：必须**颜色丰富 + 有饱和像素**（下限按实测留足余量）----
+      //   实测标定：图标**没画出来**时该区 13 色 / 0 饱和；图标正常时数百色 / 数百饱和。
+      const RECT cell = lay.cells[0];
+      const int x0 = cell.left - lay.widget.left, y0 = cell.top - lay.widget.top;
+      const int x1 = x0 + 92 * (int)c.dpi / 96, y1 = y0 + 60 * (int)c.dpi / 96;
+      const int colors = CountColors(s, x0, y0, x1, y1);
+      const int sat = CountSaturated(s, x0, y0, x1, y1, 40);
+      Check(L"首格图标有真实内容（颜色数≥60 且 饱和像素≥20）", colors >= 60 && sat >= 20,
+            L"颜色数=" + std::to_wstring(colors) + L" 饱和=" + std::to_wstring(sat));
+
+      // ---- 名称带：必须有像素（文字真的排上了）----
+      const int ny0 = y0 + 56 * (int)c.dpi / 96;
+      const int opaqueName = CountOpaque(s, x0, ny0, x0 + 92 * (int)c.dpi / 96, ny0 + 30 * (int)c.dpi / 96);
+      Check(L"名称带画上了文字", opaqueName > 0, L"不透明像素=" + std::to_wstring(opaqueName));
+
+      // ---- 失效徽标：找 #ffb020 附近色 ----
+      int badge = 0;
+      for (int i = 0; i < in.layout.itemsOnPage && i < (int)in.items.size(); ++i) {
+        if (!in.items[(size_t)i].missing) continue;
+        const RECT cc = lay.cells[i];
+        const int bx = cc.left - lay.widget.left, by = cc.top - lay.widget.top;
+        badge += CountNearColor(s, bx, by, bx + 92 * (int)c.dpi / 96, by + 60 * (int)c.dpi / 96,
+                                0xFF, 0xB0, 0x20, 26);
+      }
+      const bool anyMissing = std::any_of(in.items.begin(), in.items.end(),
+                                          [](const RenderItem& r) { return r.missing; });
+      if (anyMissing) {
+        Check(L"失效徽标 #ffb020 出现", badge > 0, L"匹配像素=" + std::to_wstring(badge));
+      } else {
+        Row(L"     （本用例无失效条目 → 徽标断言不适用）");
+      }
+    }
+
+    if (c.empty) {
+      // 空态虚线：**必须比面板内部更亮**（虚线是 .34 白叠在面板上）。
+      // 不用"该区域有不透明像素"——那连面板底色一起算，等于恒真（弱断言）。
+      const int dx = want.left + ((want.right - want.left) - 192 * (int)c.dpi / 96) / 2;
+      const int dy = want.top + 16 * (int)c.dpi / 96;
+      const int dw = 192 * (int)c.dpi / 96;
+      const int dh = 92 * (int)c.dpi / 96;
+      const double innerMean = MeanLuma(s, dx + 30, dy + 30, dx + dw - 30, dy + dh - 30);
+      // ⚠ 只在**顶边 3 行**里数（那里只有虚线、没有文字）：
+      //   首版把整个虚线框都算进去，结果文字自己就能凑够亮像素数 ——
+      //   "看起来通过"但根本没证明虚线存在（弱断言，已实测识别并收紧）。
+      const int ringMean = (int)MeanLuma(s, dx, dy, dx + dw, dy + 3);
+      const int bright = CountBrighterThan(s, dx, dy, dx + dw, dy + 3, innerMean + 8.0);
+      Check(L"空态虚线比面板内部更亮（真画出虚线，且只在顶边计数）", bright > 30,
+            L"顶边更亮像素=" + std::to_wstring(bright) + L" 顶边带均值=" +
+                std::to_wstring(ringMean) + L" 内部均值=" + std::to_wstring((int)innerMean));
+      const int text = CountOpaque(s, dx, dy + 8 * (int)c.dpi / 96, dx + dw, dy + 80 * (int)c.dpi / 96);
+      Check(L"空态两行文案已画", text > 100, L"不透明像素=" + std::to_wstring(text));
+    }
+
+    if (c.collapsed) {
+      // 收起态：3×3 微预览区域必须有内容；12 项 → `9+` 角标必须出现
+      const int mx = want.left + 8 * (int)c.dpi / 96;
+      const int my = want.top + 8 * (int)c.dpi / 96;
+      const int colors = CountColors(s, mx, my, mx + 80 * (int)c.dpi / 96, my + 80 * (int)c.dpi / 96);
+      const int sat = CountSaturated(s, mx, my, mx + 80 * (int)c.dpi / 96,
+                                     my + 80 * (int)c.dpi / 96, 40);
+      Check(L"微预览区有真实内容（颜色数≥60 且 饱和像素≥20）", colors >= 60 && sat >= 20,
+            L"颜色数=" + std::to_wstring(colors) + L" 饱和=" + std::to_wstring(sat));
+      // `9+` 角标：**差分断言**（角标区必须比镜像的对照区更亮）。
+      // ⚠ 不能按"不透明白"去找：规格里角标底色是 `--glass-line` = rgba(255,255,255,.34)，
+      //   预乘后通道值只有 ~87，按不透明白匹配会**一条都找不到**（首次运行实测踩到）。
+      const int br = 8 * (int)c.dpi / 96;
+      const double badgeMean = MeanLuma(s, want.right - 2 * br, want.bottom - 2 * br, want.right,
+                                        want.bottom);
+      const double ctrlMean = MeanLuma(s, want.left, want.bottom - 2 * br, want.left + 2 * br,
+                                       want.bottom);
+      Check(L"12 项时 `9+` 角标出现（角标区比对照区亮）", badgeMean > ctrlMean + 8.0,
+            L"角标区均值=" + std::to_wstring((int)badgeMean) + L" 对照区均值=" +
+                std::to_wstring((int)ctrlMean));
+    }
+  }
+
+  // ---- 负向自证（门禁 0）----
+  Row(L"\n## 负向自证");
+  {
+    const int savedBad = g_bad;
+    const int savedChecks = g_checks;
+    RenderSurface empty;
+    Check(L"[自证] 空画布也应该有 >0 个不透明像素（故意错）", CountOpaque(empty, 0, 0, 10, 10) > 0,
+          L"负向用例");
+    const bool caught = (g_bad == savedBad + 1);
+    g_bad = savedBad;
+    g_checks = savedChecks;
+    Check(L"负向自证：错误期望值确实被判红", caught, caught ? L"已报红" : L"未报红（夹具不可信！）");
+  }
+
+  const int realBad = g_bad;
+  Row(L"\n## 汇总");
+  Row(L"checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(realBad));
+  Row(std::wstring(L"结论: ") + (realBad == 0 ? L"pass" : L"fail"));
+
+  if (!outDir.empty()) {
+    const std::wstring path = outDir + L"\\render-report.txt";
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      const std::string u8 = Narrow(g_table);
+      DWORD wrote = 0;
+      WriteFile(h, u8.data(), (DWORD)u8.size(), &wrote, nullptr);
+      CloseHandle(h);
+      Log::Info(L"test-render 报告已写: " + path);
+    }
+  } else {
+    Log::Info(g_table);
+  }
+
+  Log::Info(L"test-render 完成 checks=" + std::to_wstring(g_checks) + L" fail=" +
+            std::to_wstring(realBad));
+  renderer.Shutdown();
+  return (realBad == 0) ? 0 : 2;
+}
+
+}  // namespace mf

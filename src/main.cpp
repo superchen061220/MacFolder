@@ -219,6 +219,8 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunTestLaunch(n);
   } else if (cl.Has(L"test-layout")) {
     rc = mf::RunTestLayout(cl.Get(L"test-layout", L"layout-out"), cl.Has(L"test-layout-break"));
+  } else if (cl.Has(L"test-render")) {
+    rc = mf::RunTestRender(cl.Get(L"test-render", L"render-out"), cl.Has(L"test-render-break"));
   } else if (cl.Has(L"help")) {
     mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′）：");
     mf::Log::Info(L"  --probe-desktop-layer   桌面层 Z 序实验（A 组机器可判 / B 组人工）+ 共存进程记录");
@@ -231,6 +233,8 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --test-launch=<次数>     程序内 API 启动 N 次 + 残留核对（B2′）");
     mf::Log::Info(L"  --test-layout=<目录>     几何/分页/DPI/边缘避让判定表（B4）；退出码 0=全过 2=有 FAIL");
     mf::Log::Info(L"  --test-layout-break     与上者同跑，但**故意把期望值改错**（门禁 0：证明判定表会红）");
+    mf::Log::Info(L"  --test-render=<目录>     渲染器像素自证：五状态落 PNG + 圆角/图标/文字/徽标断言（B4）");
+    mf::Log::Info(L"  --test-render-break     与上者同跑，但故意反向圆角期望（门禁 0：证明渲染断言会红）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");

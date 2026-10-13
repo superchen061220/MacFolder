@@ -38,4 +38,10 @@ int RunTestLaunch(int count);
 // 「这套判定表真的会红吗」证明 —— tools/b4-selftest.ps1 会断言此模式必须 exit≠0 且报告含 FAIL。
 int RunTestLayout(const std::wstring& outDir, bool injectBreak = false);
 
+// --test-render=<目录>：**渲染器像素自证**（B4 切片 2）。
+// 渲染到内存（预乘 BGRA）→ 逐状态落 PNG + 断言"圆角透明/图标有内容/文字排上/徽标出现"。
+// **不创建窗口、不抓屏**，故与附录 C.2 红线①（绝不落盘屏幕像素）无冲突。
+// 退出码：0 = 全部断言通过；2 = 有 FAIL。injectBreak=true（`--test-render-break`）为门禁 0 负向证明。
+int RunTestRender(const std::wstring& outDir, bool injectBreak = false);
+
 }  // namespace mf
