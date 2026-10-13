@@ -130,6 +130,24 @@ int RunTestWidget(const std::wstring& outDir) {
   const long long f0 = widget.frameCount();
   Check(L"首绘已发生（帧计数 > 0）", f0 > 0, L"frames=" + std::to_wstring(f0));
 
+  // ================= ①-b 收起态窗口必须停在锚点（用户实测"卡死"的那个 bug） =================
+  {
+    // ⚠ 这条来自真实事故：`RelayoutAndRedraw` 里 SetWindowPos 误用了**局部** `lay.widget`
+    //   （收起态已把**成员** layout_.widget 覆盖成图标矩形）⇒ 收起态窗口被放到**面板**的位置，
+    //   日志实证 win=(1515,…) 而 anchor=(1800,…)，差 285px；用户看到"图标在 A、窗口在 B"，
+    //   拖动时视觉上图标不动，表现得像"卡死、无法继续右移"。
+    const RECT rr = widget.rect();
+    const auto& ll = widget.layout();
+    Check(L"收起态窗口 == 图标块（不是面板位置）",
+          rr.left == ll.icon.left && rr.top == ll.icon.top &&
+              (rr.right - rr.left) == px96 && (rr.bottom - rr.top) == px96,
+          L"win=" + RectStr(rr) + L" icon=" + RectStr(ll.icon));
+    RECT wk = mf::WorkAreaForPoint(POINT{0, 0});
+    Check(L"收起态窗口整体在工作区内",
+          rr.left >= wk.left && rr.top >= wk.top && rr.right <= wk.right && rr.bottom <= wk.bottom,
+          L"win=" + RectStr(rr) + L" work=" + RectStr(wk));
+  }
+
   // ================= ② 展开态 =================
   Row(L"\n## 展开态");
   {
@@ -576,6 +594,11 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"拖出右下边界被夹住（图标完整可见）",
             r.right <= workNow.right && r.bottom <= workNow.bottom,
             L"win=" + RectStr(r) + L" work=" + RectStr(workNow));
+      // 精确到像素：右上限 = 工作区右缘 - 图标宽（本机 1920-120=1800）
+      Check(L"右下夹取精确贴边（右缘 == 工作区右缘）",
+            r.right == workNow.right && r.bottom == workNow.bottom,
+            L"win.right=" + std::to_wstring(r.right) + L" work.right=" +
+                std::to_wstring(workNow.right));
       // 朝"左上方远远超出"拖
       widget.DragBy(POINT{-9999, -9999});
       const RECT rLT = widget.rect();

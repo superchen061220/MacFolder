@@ -93,13 +93,18 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
 
   dpi_ = mf::SystemDpi();
 
-  // 初始位置做一次工作区 clamp（B1 行为保留；B4 起完整避让交给 LayoutEngine）
-  POINT pt{x, y};
-  RECT work = mf::WorkAreaForPoint(pt);
-  if (x < work.left) x = work.left;
-  if (y < work.top) y = work.top;
-  if (x + 96 > work.right) x = work.right - 96;
-  if (y + 96 > work.bottom) y = work.bottom - 96;
+  // 初始位置做一次工作区 clamp —— 用 DPI 缩放后的图标尺寸，**不要写死 96**：
+  //   本机 120 DPI ⇒ 图标是 120px；写死 96 会让图标右/下边超出工作区 24px
+  //   （实测日志：anchor.x 达 1857，而正确上限是 1920-120=1800）。
+  //   与拖动路径共用同一个夹取函数，保证"屏幕边界概念"只有一处实现。
+  const int iconPx0 = mf::DipToPx(kDipSize, dpi_);
+  {
+    POINT want{x, y};
+    const RECT wk = mf::WorkAreaForPoint(want);
+    const POINT c = ClampAnchorToWorkArea(want, iconPx0, wk);
+    x = c.x;
+    y = c.y;
+  }
 
   // B4 切片 3：**先用 B1 的 96×96 建窗**，随后 RelayoutAndRedraw() 按包围盒改尺寸。
   //   原因：CreateWindowExW 的位置/尺寸在分层窗口上最稳；而"展开态包围盒"依赖
@@ -363,21 +368,16 @@ void FolderWindow::RelayoutAndRedraw() {
                  lay.panel.left, lay.panel.top, lay.panel.right, lay.panel.bottom, (int)lay.flip);
     mf::Log::Info(d);
   }
-  // ⚠⚠ 窗口位置必须用 **layout_.widget（并集包围盒）**，不能用锚点 —— 这是一个真实缺陷：
-  //   渲染器把屏幕坐标映射到画面时用的原点是 `layout.widget`（见 Renderer 的 ToLocal），
-  //   若窗口放在 `anchor` 而画面原点在 `widget`，二者不一致时**整张图会被平移**。
-  //   向下展开时二者恰好重合（widget.top == anchor.top、widget.left == anchor.left），所以一直没暴露；
-  //   一旦**向上翻转**（widget.top = panel.top < anchor.top）或**水平 clamp**
-  //   （widget.left = panel.left < anchor.left），画面就整体错位：
-  //   面板跑到图标的位置、图标与面板下半被推出屏幕 ——
-  //   用户截图实证：拖到底部展开后，面板只剩第一行可见，其余被屏幕下缘吃掉。
-  //   修法：窗口放在并集包围盒左上角；锚点（图标位置）仍由 lastPos_ 记录用于持久化。
   // 位置用**并集包围盒**（不是锚点）—— 理由见上。
+  // ⚠⚠ 必须用**成员 `layout_.widget`**，不能用局部 `lay.widget`：收起态刚把 `layout_.widget`
+  //    覆盖成图标矩形，而 `lay.widget` 仍是展开包围盒 ⇒ 收起态窗口会被放到**面板**的位置
+  //    （实测日志实证：win=(1515,…) 而 anchor=(1800,…)，差 285px；用户看到"图标在 A、窗口在 B"，
+  //    拖动时视觉上图标不动、像是"卡死"）。
   // ⚠ 并且必须**屏蔽 WM_WINDOWPOSCHANGED 对锚点的覆写**：引擎自己重排会移动窗口，
-  //   若那次移动被当成"用户放置"，锚点会被带偏（向上翻转时偏整整一个"面板高+间隙"）。
+  //   若那次移动被当成"用户放置"，锚点会被带偏（向上翻转时偏整整"面板高+间隙"）。
   //   实测证据：修复窗口原点后，DragBy 的位移基准被污染 430px（= panelH 420 + gap 10）。
   selfMoving_ = true;
-  SetWindowPos(hwnd_, nullptr, lay.widget.left, lay.widget.top, bw, bh,
+  SetWindowPos(hwnd_, nullptr, layout_.widget.left, layout_.widget.top, bw, bh,
                SWP_NOZORDER | SWP_NOACTIVATE);
   selfMoving_ = false;
 
@@ -569,15 +569,15 @@ void FolderWindow::RestorePosition(const ConfigStore& store) {
   }
   if (it == store.cfg.positions.end()) return;
 
-  int px = mf::DipToPx(kDipSize, dpi_);
-  POINT pt{it->second.x, it->second.y};
-  RECT work = mf::WorkAreaForPoint(pt);
-  int x = it->second.x, y = it->second.y;
-  if (x < work.left) x = work.left;
-  if (y < work.top) y = work.top;
-  if (x + px > work.right) x = work.right - px;
-  if (y + px > work.bottom) y = work.bottom - px;
-  SetWindowPos(hwnd_, nullptr, x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+  const int px = mf::DipToPx(kDipSize, dpi_);
+  POINT want{it->second.x, it->second.y};
+  const RECT work = mf::WorkAreaForPoint(want);
+  // 与拖动/Create 共用同一个夹取函数（"屏幕边界概念"只有一处实现）
+  const POINT c = ClampAnchorToWorkArea(want, px, work);
+  // 只设位置并**同步锚点**：否则 RelayoutAndRedraw 仍按旧锚点布局（窗口会被搬回去）
+  lastPos_ = c;
+  hasLastPos_ = true;
+  SetWindowPos(hwnd_, nullptr, c.x, c.y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
   RelayoutAndRedraw();
 }
 
