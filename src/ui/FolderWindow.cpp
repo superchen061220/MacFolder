@@ -386,6 +386,15 @@ RECT FolderWindow::rect() const {
   return r;
 }
 
+void FolderWindow::DragBy(POINT screenDelta) {
+  // 探针用：与真实鼠标走**同一条**代码路径（不是另抄一份），否则"程序化测过"证明不了"鼠标能用"。
+  if (!hwnd_) return;
+  RECT w = rect();
+  lastPos_ = POINT{w.left + screenDelta.x, w.top + screenDelta.y};
+  hasLastPos_ = true;
+  RelayoutAndRedraw();
+}
+
 bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface) {
   if (!surface) return false;
   RenderInput in;
@@ -596,14 +605,24 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return HTCLIENT;
 
     case WM_LBUTTONDOWN: {
-      // B4 切片 3/4 最小交互：单击图标块 = 展开/收起；单击条目格 = 聚焦 + 记日志（真启动归 B5）。
+      // B4 停等点补充：**挂件本体可拖动**（此前恒 HTCLIENT + 无鼠标移动处理 = 完全动不了，
+      //   实测用户试用时当场发现）。设计 §7.6 允许"SetCapture 或 WM_ACTIVATE 两条路之一"，
+      //   这里用 SetCapture（不注册全局钩子，附录 C 第 1 条）。
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ClientToScreen(hwnd_, &pt);
       int cell = -1;
-      HitPart part = HitTestPart(pt, &cell);
+      const HitPart part = HitTestPart(pt, &cell);
+      // 拖动只从"图标块"发起：面板里的点击仍归条目/面板语义（条目拖放是 B5 的 OLE，两套机制不混）
       if (part == HitPart::IconTile) {
-        Log::Info(L"FolderWindow: 单击图标块 → 切换展开态");
-        ToggleExpand();
+        drag_.active = true;
+        drag_.moved = false;
+        drag_.startScreen = pt;
+        RECT w = rect();
+        drag_.startWin = POINT{w.left, w.top};
+        drag_.threshold = (std::max)((int)GetSystemMetrics(SM_CXDRAG), (int)GetSystemMetrics(SM_CYDRAG));
+        SetCapture(hwnd_);
+        Log::Info(L"FolderWindow: 按下图标块 → 进入拖动候选（阈值 " +
+                  std::to_wstring(drag_.threshold) + L"px）");
       } else if (part == HitPart::Cell) {
         focusedCell_ = cell;
         lastActivated_ = cell;
@@ -611,6 +630,57 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       }
       return 0;
     }
+
+    case WM_MOUSEMOVE: {
+      if (!drag_.active) break;
+      POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ClientToScreen(hwnd_, &pt);
+      const int dx = pt.x - drag_.startScreen.x;
+      const int dy = pt.y - drag_.startScreen.y;
+      if (!drag_.moved) {
+        if (std::abs(dx) <= drag_.threshold && std::abs(dy) <= drag_.threshold) return 0;   // 还没过阈值
+        drag_.moved = true;
+        Log::Info(L"FolderWindow: 超过阈值 → 进入拖动");
+      }
+      // 目标位置 = 起点 + 位移；随后交给 RelayoutAndRedraw() 走 LayoutEngine 避让
+      //   （贴边时面板不越界，锚点仍是图标左上角）
+      const int nx = drag_.startWin.x + dx;
+      const int ny = drag_.startWin.y + dy;
+      if (nx != lastPos_.x || ny != lastPos_.y || !hasLastPos_) {
+        lastPos_ = POINT{nx, ny};
+        hasLastPos_ = true;
+        RelayoutAndRedraw();
+      }
+      return 0;
+    }
+
+    case WM_LBUTTONUP: {
+      if (drag_.active) {
+        const bool wasDrag = drag_.moved;
+        ReleaseCapture();
+        drag_.active = false;
+        drag_.moved = false;
+        if (wasDrag) {
+          // 拖动结束：位置已由 WM_MOUSEMOVE 落进 lastPos_，这里只需记一笔（退出时 SavePosition 存盘）
+          Log::Info(L"FolderWindow: 拖动结束 → (" + std::to_wstring(lastPos_.x) + L"," +
+                    std::to_wstring(lastPos_.y) + L")");
+        } else {
+          // 没过阈值 = 点击 → 才触发展开/收起（否则"想点一下"会把挂件搬走）
+          Log::Info(L"FolderWindow: 单击图标块 → 切换展开态");
+          ToggleExpand();
+        }
+      }
+      return 0;
+    }
+
+    case WM_CAPTURECHANGED:
+      // 捕获被外力夺走（Alt-Tab / 系统菜单）：安全退出拖动态，别把 active 卡住
+      if (drag_.active) {
+        drag_.active = false;
+        drag_.moved = false;
+        Log::Info(L"FolderWindow: 鼠标捕获被夺走 → 取消拖动");
+      }
+      return 0;
 
     case WM_CLOSE:
       mf::Log::Info(L"FolderWindow: 收到 WM_CLOSE，忽略（生命周期由 App 管理）");

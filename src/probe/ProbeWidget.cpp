@@ -321,6 +321,153 @@ int RunTestWidget(const std::wstring& outDir) {
           widget.layout().itemsOnPage == 20, L"itemsOnPage=" + std::to_wstring(widget.layout().itemsOnPage));
   }
 
+  // ================= ⑥-b 拖动挂件本体（B4 停等点补充） =================
+  Row(L"\n## 拖动挂件本体");
+  {
+    // 复位到收起态 + 3×3，避免上一段翻页/展开状态干扰
+    widget.SetGrid(mf::GridSpec{3, 3});
+    {
+      std::vector<mf::FolderWindow::Item> nine;
+      for (int i = 0; i < 9; ++i) {
+        mf::FolderWindow::Item it;
+        it.name = L"条目 " + std::to_wstring(i);
+        it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+        nine.push_back(it);
+      }
+      widget.SetItems(std::move(nine));
+    }
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    widget.RelayoutAndRedraw();
+
+    const RECT before = widget.rect();
+    const POINT anchorBefore{before.left, before.top};
+
+    // ① 拖动（与真实鼠标同一条路径：改 lastPos_ + RelayoutAndRedraw）
+    widget.DragBy(POINT{120, 60});
+    const RECT after = widget.rect();
+    Check(L"拖动后窗口整体位移 (120,60)",
+          (after.left - before.left) == 120 && (after.top - before.top) == 60,
+          L"before=(" + std::to_wstring(before.left) + L"," + std::to_wstring(before.top) + L") after=(" +
+              std::to_wstring(after.left) + L"," + std::to_wstring(after.top) + L")");
+    Check(L"拖动不改变窗口尺寸", (after.right - after.left) == (before.right - before.left) &&
+          (after.bottom - after.top) == (before.bottom - before.top), L"");
+    Check(L"布局锚点跟着窗口走", widget.layout().icon.left == after.left &&
+          widget.layout().icon.top == after.top, L"");
+
+    // ② 展开态拖动：面板跟着一起走，且仍完整可见（避让仍生效）
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    const RECT expBefore = widget.rect();
+    widget.DragBy(POINT{-80, 40});
+    const RECT expAfter = widget.rect();
+    Check(L"展开态拖动：整体位移 (-80,40)",
+          (expAfter.left - expBefore.left) == -80 && (expAfter.top - expBefore.top) == 40,
+          L"expBefore=(" + std::to_wstring(expBefore.left) + L"," + std::to_wstring(expBefore.top) +
+              L") expAfter=(" + std::to_wstring(expAfter.left) + L"," +
+              std::to_wstring(expAfter.top) + L")");
+    Check(L"展开态拖动后面板仍完整落在工作区内",
+          widget.layout().panel.left >= mf::WorkAreaForPoint(POINT{expAfter.left, expAfter.top}).left &&
+              widget.layout().panel.right <=
+                  mf::WorkAreaForPoint(POINT{expAfter.left, expAfter.top}).right,
+          L"panel=" + RectStr(widget.layout().panel));
+    // 拖回原处，避免影响后面的定序截图坐标
+    widget.DragBy(POINT{-40, -100});
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+    // ③ 负向：位移为 0 不得改变位置（证明"拖动"不是无条件重排）
+    const RECT zeroBefore = widget.rect();
+    widget.DragBy(POINT{0, 0});
+    const RECT zeroAfter = widget.rect();
+    Check(L"位移为 0 时位置不变", zeroBefore.left == zeroAfter.left && zeroBefore.top == zeroAfter.top,
+          L"");
+    // ④ **真实消息路径**验证（SendInput/mouse_event 被附录 C 第 1 条禁止，故用 PostMessage
+    //    把鼠标消息投递到**本进程自己的窗口**消息队列 —— 不经系统级注入，打不到别的程序）。
+    //    覆盖 DragBy 覆盖不到的部分：按下/阈值判定/SetCapture/抬起时才切换展开。
+    {
+      widget.DragBy(POINT{-40, -100});
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const RECT beforeMsg = widget.rect();
+      const POINT iconPt{widget.layout().icon.left + 4, widget.layout().icon.top + 4};
+
+      auto lParamFor = [](POINT sc, HWND h) -> LPARAM {
+        POINT c = sc;
+        ScreenToClient(h, &c);
+        return (LPARAM)(((unsigned short)(unsigned short)c.y << 16) | (unsigned short)c.x);
+      };
+      // ⚠ 探针线程**没有消息循环**：PostMessage 只是入队，没人 DispatchMessage，
+      //   于是 WM_MOUSEMOVE/WM_LBUTTONUP 永远不执行 —— 首次实测 3 条断言全 FAIL
+      //   （"越阈值后进入拖动"失败、位置不变、纯点击不展开），而程序化 DragBy 全过。
+      //   修法：发完消息**就地泵几次**（PeekMessage + DispatchMessage）。
+      //   仍然不注入系统级输入（SendInput/mouse_event 依旧不用，附录 C 第 1 条）。
+      auto pump = [&](int ms) {
+        const DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < (DWORD)ms) {
+          MSG m{};
+          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+          }
+          Sleep(4);
+        }
+      };
+      const HWND h = widget.hwnd();
+      // 按下（在图标块上）
+      PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(iconPt, h));
+      pump(30);
+      // 移动：先小步（不超过阈值），再大步越过阈值
+      PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON,
+                   lParamFor(POINT{iconPt.x + 2, iconPt.y + 1}, h));
+      pump(20);
+      const bool notDraggingYet = !widget.dragging();   // ≤阈值 → 仍未判定为拖动
+      PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON,
+                   lParamFor(POINT{iconPt.x + 60, iconPt.y + 30}, h));
+      pump(30);
+      const bool nowDragging = widget.dragging();
+      PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON,
+                   lParamFor(POINT{iconPt.x + 90, iconPt.y + 45}, h));
+      pump(30);
+      PostMessageW(h, WM_LBUTTONUP, 0, lParamFor(POINT{iconPt.x + 90, iconPt.y + 45}, h));
+      pump(60);
+      const RECT afterMsg = widget.rect();
+      Check(L"真实消息路径：小步不判拖动（阈值生效）", notDraggingYet, L"");
+      Check(L"真实消息路径：越阈值后进入拖动", nowDragging, L"");
+      Check(L"真实消息路径：拖动后位置改变", afterMsg.left != beforeMsg.left ||
+            afterMsg.top != beforeMsg.top,
+            L"before=(" + std::to_wstring(beforeMsg.left) + L"," + std::to_wstring(beforeMsg.top) +
+                L") after=(" + std::to_wstring(afterMsg.left) + L"," +
+                std::to_wstring(afterMsg.top) + L")");
+      Check(L"真实消息路径：拖动后不触发展开（仍是收起态）", !widget.expanded(), L"expanded=0");
+
+      // ⑤ 负向：纯点击（不移动）必须仍然能展开 —— 证明"阈值"没把点击功能吃掉
+      //   ⚠ 必须用**当前**布局重算图标块坐标：上面拖动过，窗口已经不在原处，
+      //     用旧坐标点击会点到窗外（首次实测就是这么 FAIL 的 —— 探针自己的 bug，
+      //     但也说明"拖动后马上点旧位置会点空"这个体验问题是真实的）。
+      const POINT iconNow{widget.layout().icon.left + 4, widget.layout().icon.top + 4};
+      const bool expBeforeClick = widget.expanded();
+      PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(iconNow, h));
+      pump(30);
+      PostMessageW(h, WM_LBUTTONUP, 0, lParamFor(iconNow, h));
+      pump(60);
+      Check(L"纯点击仍能切换展开（阈值没吃掉点击）", widget.expanded() != expBeforeClick,
+            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
+      // ⑥ 体验回归：拖动后点"新位置"的图标块也必须能展开（实时命中，不能用陈旧坐标）
+      const POINT iconAfter{widget.layout().icon.left + 4, widget.layout().icon.top + 4};
+      const bool exp2 = widget.expanded();
+      PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(iconAfter, h));
+      pump(30);
+      PostMessageW(h, WM_LBUTTONUP, 0, lParamFor(iconAfter, h));
+      pump(60);
+      Check(L"拖动后点新位置仍能切换展开", widget.expanded() != exp2, L"");
+      // 收回去，保持后续截图状态干净
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+    (void)anchorBefore;
+  }
+
   // ================= ⑦ 定序截图（B4 切片 4：收起 / 动画中 / 展开完成） =================
   Row(L"\n## 定序截图");
   {

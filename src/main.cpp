@@ -72,7 +72,7 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-int RunApp() {
+int RunApp(bool trialMode = false) {
   HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // 单实例：第二个实例把指令转给首实例后自己退出
@@ -146,6 +146,19 @@ int RunApp() {
     widget.SetItems(std::move(items));
     widget.SetGrid(mf::GridSpec{3, 3});
     widget.RelayoutAndRedraw();
+
+    // --trial（B4 停等点试用模式）：**默认展开**，并把操作说明写进日志/stdout。
+    //   刻意做成开关而不是改默认行为：设计 §3 的常态是"收起"，常驻语义不能被试用改掉。
+    if (trialMode) {
+      widget.SetExpanded(true);
+      mf::Log::Info(L"—— B4 试用模式 ——");
+      mf::Log::Info(L"· 单击图标块：展开 / 收起（300ms 动画）");
+      mf::Log::Info(L"· Esc：收起");
+      mf::Log::Info(L"· 1-9：启动当前页第 N 项（日志可见，真启动归 B5）");
+      mf::Log::Info(L"· PageUp / PageDown 或 ← / →：翻页");
+      mf::Log::Info(L"· Enter：启动聚焦项");
+      mf::Log::Info(L"· 托盘右键 → 退出；日志在 %APPDATA%\\MacFolder\\MacFolder-*.log");
+    }
   }
 
   // 托盘（用一个隐藏消息窗口承载回调）
@@ -231,6 +244,7 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   }
 
   mf::CmdLine cl = mf::CmdLine::Parse(lpCmdLine ? lpCmdLine : L"");
+  const bool trialMode = cl.Has(L"trial");
 
   // DPI 感知必须在创建任何窗口之前（设计-v4 §5.1）
   mf::EnablePerMonitorDpiAwareness();
@@ -276,11 +290,12 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --test-render=<目录>     渲染器像素自证：五状态落 PNG + 圆角/图标/文字/徽标断言（B4）");
     mf::Log::Info(L"  --test-render-break     与上者同跑，但故意反向圆角期望（门禁 0：证明渲染断言会红）");
     mf::Log::Info(L"  --test-widget=<目录>     真窗口集成自证：收起/展开/命中表四态/零重绘/翻页收窄（B4）");
+    mf::Log::Info(L"  --trial                 B4 停等点试用模式：默认展开 + 打印操作说明");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");
   } else {
-    rc = RunApp();
+    rc = RunApp(trialMode);
   }
 
   mf::Log::Shutdown();

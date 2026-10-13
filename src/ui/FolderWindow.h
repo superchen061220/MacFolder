@@ -90,6 +90,15 @@ class FolderWindow {
   //   progress=1 → 终态；0..1 → 动画中间态。
   bool RenderToSurface(double expandProgress, RenderSurface* surface);
 
+  // ---- 挂件本体拖动（B4 停等点补充；设计 §7.6 允许 SetCapture 路径，不用全局钩子）----
+  // 为什么补：此前 WM_NCHITTEST 恒 HTCLIENT 且无鼠标移动处理 ⇒ **挂件完全动不了**
+  //   （用户试用 B4 时当场发现），而 positions 持久化/避让/锚点全都白做了。
+  // 语义：只有"图标块"能发起拖动（面板里的拖放是 B5 的 OLE，两套机制不混）；
+  //   位移 ≤ 系统 SM_CXDRAG/SM_CYDRAG 阈值 → 仍算**点击**（抬起时才切换展开/收起）。
+  bool dragging() const { return drag_.active && drag_.moved; }
+  // 程序化拖动（探针用；等价于"按下→移动→抬起"，但不依赖真实光标）
+  void DragBy(POINT screenDelta);
+
   // 渲染帧计数 —— **静止时必须为 0**（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
   // 当前布局（探针断言用）
@@ -118,6 +127,16 @@ class FolderWindow {
   double maxFrameMs_ = 0.0;
   int focusedCell_ = -1;
   int lastActivated_ = -1;
+
+  // 拖动态（仅图标块发起；拖动中不触发展开/收起）
+  struct DragState {
+    bool active = false;
+    bool moved = false;
+    POINT startScreen{0, 0};
+    POINT startWin{0, 0};
+    int threshold = 4;
+  } drag_;
+
   GridSpec grid_{3, 3};
   std::vector<Item> items_;
   std::vector<RenderItem> renderItems_;   // 图标已解析（SetItems 时一次做完，帧内不解析）
