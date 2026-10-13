@@ -28,6 +28,14 @@ class LaunchService {
                              const std::wstring& args = L"",
                              const std::wstring& workDir = L"",
                              bool admin = false);
+
+  // 失败码 → 提示文案（设计-v4 §7.4 的失败分支）。
+  // 为什么公开：**它是可单元断言的纯映射**。B2′ 复检（KI-065）实测，想在真机上制造
+  // ERROR_NO_ASSOCIATION 只能去启动一个"无关联扩展名"的文件，而这在这台机器上会
+  // ①被外壳接管（ShellExecuteEx 反而返回成功，分支根本没走到）②在
+  // HKCU\...\Explorer\FileExts\.<ext> 留下 OpenWithList 记录（污染用户注册表）。
+  // 故：真机只保留"坏目标"这一条真实失败证据，映射本身改为直接断言，不再制造副作用。
+  static std::wstring HintForError(DWORD err);
 };
 
 }  // namespace mf

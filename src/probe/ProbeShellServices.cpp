@@ -107,6 +107,23 @@ std::vector<EntrySpec> BuildEntrySet(const std::wstring& scratchDir, std::wstrin
   MakeLnk(longName, L"C:\\Windows\\System32\\notepad.exe", doc);
   MakeLnk(badLnk, scratchDir + L"\\no_such_target.exe", L"");
 
+  // **无目标** lnk（KI-067 的回归夹具）：不设 path 就保存 → GetPath 返回空。
+  // 它模拟 PIDL-only 类目标（控制面板项 / shell:AppsFolder / URL 快捷方式）的
+  // "链接有效但没有文件路径"这一情形 —— 必须**不得**被判成失效。
+  std::wstring noTargetLnk = scratchDir + L"\\notarget.lnk";
+  {
+    IShellLinkW* sl = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl))) && sl) {
+      IPersistFile* pf = nullptr;
+      sl->SetDescription(L"MacFolder probe: no-target link");
+      if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && pf) {
+        pf->Save(noTargetLnk.c_str(), TRUE);
+        pf->Release();
+      }
+      sl->Release();
+    }
+  }
+
   std::vector<EntrySpec> v;
   auto push = [&](const wchar_t* kind, const std::wstring& p, const wchar_t* note) {
     v.push_back({kind, p, note});
@@ -209,26 +226,39 @@ int RunProbeShortcuts(const std::wstring& outDir) {
   std::wstring scratch = outDir + L"\\entries";
   std::wstring uwp;
   auto entries = BuildEntrySet(scratch, uwp);
+  // KI-067 回归夹具：**无目标**链接（文件由 BuildEntrySet 一并生成）。
+  // 只加进本探针（不加进 icons 条目集，避免改动 A7/A8 那 21 行的既有口径）。
+  entries.push_back({L"lnk-notarget", scratch + L"\\notarget.lnk",
+                     L"无目标链接（KI-067：无路径≠失效）"});
 
+  // 列口径（KI-067 后）：hasPath/exists/missing/shellResolvable 四列替代原来的单个 targetExists ——
+  // 因为"有没有路径"与"失没失效"是**两件事**，混成一列正是漏判的根源。
   std::wstring table =
-      L"# B2 probe-shortcuts 解析表\n# path | ok | targetExists | ms | target | args | workDir | desc\n";
-  int lnkCount = 0, parsedOk = 0;
+      L"# B2 probe-shortcuts 解析表\n# path | ok | hasPath | exists | missing | shellResolvable | ms | target | args | workDir | desc\n";
+  int lnkCount = 0, parsedOk = 0, missingCount = 0, noPathCount = 0;
   for (auto& e : entries) {
     if (e.kind.rfind(L"lnk-", 0) != 0) continue;
     ++lnkCount;
     ShortcutInfo i = svc.Parse(e.path);
     if (i.ok) ++parsedOk;
-    bool texists = svc.TargetExists(i);
+    TargetCheck tc = svc.CheckTarget(i);
+    const bool missing = (tc.verdict == TargetVerdict::TargetMissing);
+    if (missing) ++missingCount;
+    if (tc.verdict == TargetVerdict::NoPathUnknown) ++noPathCount;
     wchar_t line[2048];
-    swprintf_s(line, L"%s\t%d\t%d\t%.2f\t%s\t%s\t%s\t%s\n",
-               e.path.c_str(), i.ok ? 1 : 0, texists ? 1 : 0, i.ms,
+    swprintf_s(line, L"%s\t%d\t%d\t%d\t%d\t%d\t%.2f\t%s\t%s\t%s\t%s\n",
+               e.path.c_str(), i.ok ? 1 : 0, tc.hasPath ? 1 : 0, tc.exists ? 1 : 0,
+               missing ? 1 : 0, tc.shellResolvable ? 1 : 0, i.ms,
                i.target.c_str(), i.args.c_str(), i.workDir.c_str(), i.desc.c_str());
     table += line;
   }
-  table += L"\nlnkTotal=" + std::to_wstring(lnkCount) + L" parsedOk=" + std::to_wstring(parsedOk) + L"\n";
+  table += L"\nlnkTotal=" + std::to_wstring(lnkCount) + L" parsedOk=" + std::to_wstring(parsedOk) +
+           L" missing=" + std::to_wstring(missingCount) +
+           L" noPathUnknown=" + std::to_wstring(noPathCount) + L"\n";
   WriteReport(outDir + L"\\shortcuts-report.txt", table);
   Log::Info(L"probe-shortcuts 完成 lnk=" + std::to_wstring(lnkCount) +
-            L" parsedOk=" + std::to_wstring(parsedOk));
+            L" parsedOk=" + std::to_wstring(parsedOk) + L" missing=" + std::to_wstring(missingCount) +
+            L" noPathUnknown=" + std::to_wstring(noPathCount));
   return 0;
 }
 
@@ -320,20 +350,50 @@ int RunTestLaunch(int count) {
   int pidSnapshotNoise = 0;
   for (DWORD p : pids) if (ProcessAlive(p)) ++pidSnapshotNoise;
 
-  // 失败分支验证（A7）：坏目标 + runas 拒绝路径（不真实弹 UAC：用坏目标测 runas 分支会弹窗，
-  // 故只测坏目标的普通与"伪 runas"记录，不注入、不弹窗）
+  // 失败分支验证（A7）：真机只跑"坏目标"这一条真实失败证据。
+  //
+  // ⚠ B2′ 复检（KI-065）全过程，值得留档：
+  //   ① 原实现用 `C:\Windows\System32\readme.txt` 当"无关联"用例 —— 该文件**并不存在**，
+  //      于是它与"坏目标"走的是**同一条** ERROR_FILE_NOT_FOUND，日志却把两条分别命名
+  //      （"永远通过的夹具"同族：看起来覆盖了两个分支，实际只覆盖一个）。
+  //   ② 第一版修法：在 %TEMP% 造一个真·无关联扩展名的文件再启动它。**实测更糟** ——
+  //      这台机器上 ShellExecuteEx 对未知扩展名**返回成功**（外壳接管，err=0，分支根本没走到），
+  //      并且在 `HKCU\...\Explorer\FileExts\.<ext>` 留下 OpenWithList 记录（**污染用户注册表**）。
+  //      该键已清理，夹具已废。
+  //   ③ 最终修法：真机不再制造无关联场景；映射本身（纯函数）改为**直接单元断言**，
+  //      既能证明 `ERROR_NO_ASSOCIATION` 有正确文案，又零副作用、零 UI。
   LaunchResult bad = LaunchService::Launch(L"C:\\no\\such\\target.exe", L"", L"", false);
-  LaunchResult noassoc = LaunchService::Launch(L"C:\\Windows\\System32\\readme.txt", L"", L"", false);
+
+  // 映射单元断言：每条的期望文案是**契约**（设计-v4 §7.4 的失败分支），必须逐字相等
+  struct HintCase { DWORD err; const wchar_t* expect; };
+  const HintCase hintCases[] = {
+      {ERROR_FILE_NOT_FOUND, L"目标不存在或已被移动"},
+      {ERROR_PATH_NOT_FOUND, L"路径不存在"},
+      {ERROR_ACCESS_DENIED, L"没有权限执行该目标"},
+      {ERROR_CANCELLED, L"已取消（用户拒绝了管理员授权）"},
+      {ERROR_NO_ASSOCIATION, L"该文件类型没有关联的打开方式"},
+      {ERROR_SHARING_VIOLATION, L"目标正被占用"},
+  };
+  int hintFail = 0;
+  for (const auto& h : hintCases) {
+    if (LaunchService::HintForError(h.err) != h.expect) {
+      ++hintFail;
+      Log::Error(L"test-launch: 失败分支文案不符 err=" + std::to_wstring(h.err) + L" 实测=" +
+                 LaunchService::HintForError(h.err) + L" 期望=" + h.expect);
+    }
+  }
+  // 未知错误码必须回落到"带错误码的通用文案"（不得空串）
+  if (LaunchService::HintForError(0xDEADBEEFu).empty()) ++hintFail;
 
   Log::Info(L"test-launch 完成 ok=" + std::to_wstring(okCount) + L"/" + std::to_wstring(count) +
             L" 失败=" + std::to_wstring(failCount) +
             L" allExited=" + std::to_wstring(allExited ? 1 : 0) +
             L" handleTimeoutLeft=" + std::to_wstring(handleTimeoutLeft) +
             L" pidSnapshotNoise=" + std::to_wstring(pidSnapshotNoise) +
-            L" 坏目标失败分支=" + bad.failureHint +
-            L" 无关联分支=" + noassoc.failureHint);
-  // 验收：100/100 成功 + 句柄级等待后无残留 + 坏目标确实走了失败分支 → 退出码 0，否则 2
-  if (okCount == count && allExited && handleTimeoutLeft == 0 && !bad.ok && !noassoc.ok) return 0;
+            L" 坏目标失败分支=" + bad.failureHint + L"(err=" + std::to_wstring(bad.lastError) + L")" +
+            L" 失败映射单元断言=" + (hintFail == 0 ? L"6+1 全通过" : (std::to_wstring(hintFail) + L" 项失败")));
+  // 验收：100/100 成功 + 句柄级等待后无残留 + 坏目标确实走了失败分支 + 失败映射逐条正确 → 0，否则 2
+  if (okCount == count && allExited && handleTimeoutLeft == 0 && !bad.ok && hintFail == 0) return 0;
   return 2;
 }
 

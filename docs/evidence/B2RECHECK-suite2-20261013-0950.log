@@ -1,0 +1,281 @@
+# 证据: B2RECHECK-suite2
+命令: pwsh -NoProfile -File tools/recheck/b2-recheck.ps1 -Label suite2 -Only env,proofs,regression,build,selftests
+环境: PowerShell 7.6.6 / 临时目录 C:\Users\19155\AppData\Local\Temp\mf-recheck-2b53d895 / Root C:\Users\19155\Desktop\MacFolder
+时间: 2026-10-13 09:50
+目标: 独立复检 B2′（外壳服务三件套）—— 不采信上一批自述，重新实测
+范围: env-check · 门禁0 负向证明 ×2 · 基线回归 · 全量重建 · B1 自检 · B2 自检
+--- 原始输出开始 ---
+
+### step: env-check   exit=0
+    | # 证据: ENV-check
+    | 命令: pwsh -NoProfile -File tools/env-check.ps1
+    | 环境: Windows zh-CN / PowerShell 7.6.6
+    | 时间: 2026-10-13 09:50
+    | --- 原始输出开始 ---
+    | OK   PowerShell 7             v7.6.6 Core
+    | OK   系统代码页                    ACP=936（936：原生进程 stdout 不可走管道，见设计经验）
+    | OK   Edge 无头渲染                v156.0.4314.15 @ C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+    | OK   MSVC cl.exe              MSVC 14.51.36231
+    | OK   vcvars64.bat             就位
+    | OK   CMake                    cmake version 4.3.1-msvc1
+    | OK   Ninja                    就位
+    | OK   Windows SDK 头文件          4/4 就位
+    | OK   git                      git version 2.55.0.windows.5 / autocrlf=true / quotepath=false
+    | OK   仓库状态                     HEAD=9a7c0e2 tags=[v0.1-design-baseline,v0.1.1-r0-plan-v2,v0.2-design-baseline,v0.3-design-fixed,v0.4-design-reviewed,v0.5-b1-probes] 未提交文件=18
+    | OK   第三方文件哈希                  3/3 相符
+    | --- 原始输出结束 ---
+    | 结论: pass（共 11 项，失败 0 项）
+    | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\ENV-check-20261013-0950.log
+    | 
+[stderr] 
+OK   env-check exit=0                               exit=0
+
+### step: prove-env-check-can-fail   exit=0
+    | # 证据: R6-env-gate-proof
+    | 命令: pwsh -NoProfile -File tools/prove-env-check-can-fail.ps1 -Batch R6
+    | 环境: PowerShell 7.6.6 / 夹具目录 C:\Users\19155\AppData\Local\Temp\mf-env-proof-c639e480
+    | 时间: 2026-10-13 09:50
+    | --- 原始输出开始 ---
+    | git 目录: C:\Program Files\Git\cmd
+    | 
+    | [控制组] PATH 含 git → exit=0
+    |     | OK   第三方文件哈希                  3/3 相符
+    |     | --- 原始输出结束 ---
+    |     | 结论: pass（共 11 项，失败 0 项）
+    |     | 证据: C:\Users\19155\AppData\Local\Temp\mf-env-proof-c639e480\ENV-check-20261013-0950.log
+    | 
+    | [实验组] PATH 移除 git → exit=2
+    |     | FAIL 仓库状态                     术语 'git' 不会被识别为 cmdlet、函数、脚本文件或可执行程序的名称。
+    |     | 请检查名称的拼写或验证路径是否正确(如果包含路径)，然后重试。
+    |     | OK   第三方文件哈希                  3/3 相符
+    |     | --- 原始输出结束 ---
+    |     | 结论: fail（共 11 项，失败 2 项）
+    |     | 证据: C:\Users\19155\AppData\Local\Temp\mf-env-proof-c639e480\ENV-check-20261013-0950.log
+    | 
+    | 控制组报绿（exit 0 且结论 pass）:            True
+    | 实验组报红（exit ≠ 0 且 FAIL git）:           True
+    | --- 原始输出结束 ---
+    | 结论: pass（PROOF PASS · env-check 既能在 git 正常时报绿、也能在 git 不可用时报红）
+    | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\R6-env-gate-proof-20261013-0950.log
+    | 
+[stderr] 
+OK   prove-env-check-can-fail exit=0                exit=0
+OK   env 门禁负向证明含 PROOF PASS                         匹配=True
+
+### step: prove-gate-can-fail   exit=0
+    | # 证据: B2RECHECK-gate-proof
+    | 命令: pwsh -NoProfile -File tools/prove-gate-can-fail.ps1 -Batch B2RECHECK -Break clicktest
+    | 环境: PowerShell 7.6.6 / 夹具目录 C:\Users\19155\AppData\Local\Temp\mf-gate-proof-ba994063
+    | 时间: 2026-10-13 09:50
+    | --- 原始输出开始 ---
+    | 注入: -Break clicktest → 已把 [window.__MF.clickTest = runClickSelfTest();] 替换为 throw（命中 1 次）
+    | 
+    | [控制组] exit=0
+    |     | 
+    |     | --- 点击回归（点图标是否真能展开）---
+    |     | OK   点 mini 图标 → 应展开            after=True  expect=True  被点节点仍在文档=True
+    |     | OK   点图标间隙(.tile) → 应展开         after=True  expect=True  被点节点仍在文档=True
+    |     | OK   已展开时点 mini 图标 → 应收起        after=False expect=False 被点节点仍在文档=True
+    |     | OK   收起态图标右键 → 应弹出菜单且首项为"展开"    after=展开    expect=展开    被点节点仍在文档=True
+    |     | 
+    |     | 自检全部通过。
+    | 
+    | [实验组] exit=2
+    |     | OK   负向:非法grid        主题✓  玻璃✓  网格态✓(3x3)  面板折射✓  格数✓(9)  尺寸✓(324x336)  网格✓(repeat(3, 92px))  无异常✓
+    |     |      尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+    |     |      backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+    |     | 
+    |     | --- 点击回归（点图标是否真能展开）---
+    |     | FAIL 点击回归：样板未返回 clickTest（?clicktest=1 未生效）
+    |     | 
+    |     | 自检失败项: 1
+    | 
+    | 控制组报绿（exit 0 且含 [自检全部通过]）: True
+    | 实验组报红（exit ≠ 0）:                     True
+    | --- 原始输出结束 ---
+    | 结论: pass（PROOF PASS · 门禁既能在正常时报绿、也能在破坏时报红）
+    | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\B2RECHECK-gate-proof-20261013-0950.log
+    | 
+[stderr] 
+OK   prove-gate-can-fail exit=0                     exit=0
+OK   样板门禁负向证明含 PROOF PASS                           匹配=True
+
+### step: regression   exit=0
+    | # 证据: B2RECHECK-regression
+    | 命令: pwsh -NoProfile -File tools/regression.ps1 -Batch B2RECHECK
+    | 环境: PowerShell 7.6.6 / 临时目录 C:\Users\19155\AppData\Local\Temp\mf-regression-568cfbc8
+    | 时间: 2026-10-13 09:51
+    | --- 原始输出开始 ---
+    | OK   env-check        exit=0
+    |     | OK   vcvars64.bat             就位
+    |     | OK   CMake                    cmake version 4.3.1-msvc1
+    |     | OK   Ninja                    就位
+    |     | OK   Windows SDK 头文件          4/4 就位
+    |     | OK   git                      git version 2.55.0.windows.5 / autocrlf=true / quotepath=false
+    |     | OK   仓库状态                     HEAD=9a7c0e2 tags=[v0.1-design-baseline,v0.1.1-r0-plan-v2,v0.2-design-baseline,v0.3-design-fixed,v0.4-design-reviewed,v0.5-b1-probes] 未提交文件=22
+    |     | OK   第三方文件哈希                  3/3 相符
+    |     | --- 原始输出结束 ---
+    |     | 结论: pass（共 11 项，失败 0 项）
+    |     | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\ENV-check-20261013-0951.log
+    | OK   selftest-v2-门禁   exit=0
+    |     |      尺寸: panel=324x336 inner=322x334 | cols=repeat(3, 92px) | label=#fff | tint=rgba(255,255,255,.07) | innerBg=rgba(255, 255, 255, 0.07)
+    |     |      backend=svg-refraction applied=[taskbar,tile,panel] bodyClass='(none)'
+    |     | 
+    |     | --- 点击回归（点图标是否真能展开）---
+    |     | OK   点 mini 图标 → 应展开            after=True  expect=True  被点节点仍在文档=True
+    |     | OK   点图标间隙(.tile) → 应展开         after=True  expect=True  被点节点仍在文档=True
+    |     | OK   已展开时点 mini 图标 → 应收起        after=False expect=False 被点节点仍在文档=True
+    |     | OK   收起态图标右键 → 应弹出菜单且首项为"展开"    after=展开    expect=展开    被点节点仍在文档=True
+    |     | 
+    |     | 自检全部通过。
+    | --- 原始输出结束 ---
+    | 结论: pass（检查项 2，失败 0）
+    | 允许差异区域: 无（本脚本只判退出码）
+    | 证据: C:\Users\19155\Desktop\MacFolder\docs\evidence\B2RECHECK-regression-20261013-0951.log
+    | 
+[stderr] 
+OK   regression exit=0                              exit=0
+
+### step: rebuild-clean   exit=0
+    | [1/2] configure
+    | -- The CXX compiler identification is MSVC 19.51.36257.0
+    | -- Detecting CXX compiler ABI info
+    | -- Detecting CXX compiler ABI info - done
+    | -- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe - skipped
+    | -- Detecting CXX compile features
+    | -- Detecting CXX compile features - done
+    | -- Configuring done (1.5s)
+    | -- Generating done (0.1s)
+    | -- Build files have been written to: C:/Users/19155/Desktop/MacFolder/build
+    | [2/2] build
+    | [0/2] Re-checking globbed directories...
+    | [1/25] Building CXX object CMakeFiles\MacFolder.dir\src\common\Dpi.cpp.obj
+    | [2/25] Building CXX object CMakeFiles\MacFolder.dir\src\app\TrayHost.cpp.obj
+    | [3/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ShellDesktopLayer.cpp.obj
+    | [4/25] Building CXX object CMakeFiles\MacFolder.dir\src\app\SingleInstance.cpp.obj
+    | [5/25] Building CXX object CMakeFiles\MacFolder.dir\src\common\CmdLine.cpp.obj
+    | [6/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\DxgiCapture.cpp.obj
+    | [7/25] Building CXX object CMakeFiles\MacFolder.dir\src\main.cpp.obj
+    | [8/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ProbeDuplication.cpp.obj
+    | [9/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\CoexistScan.cpp.obj
+    | [10/25] Building CXX object CMakeFiles\MacFolder.dir\src\common\Json.cpp.obj
+    | [11/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ProbeDesktopLayer.cpp.obj
+    | [12/25] Building CXX object CMakeFiles\MacFolder.dir\src\common\Log.cpp.obj
+    | [13/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ProbeGlassChain.cpp.obj
+    | [14/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ProbeDwmBackdrop.cpp.obj
+    | [15/25] Building CXX object CMakeFiles\MacFolder.dir\src\config\ConfigStore.cpp.obj
+    | [16/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ProbeShots.cpp.obj
+    | [17/25] Building CXX object CMakeFiles\MacFolder.dir\src\common\Util.cpp.obj
+    | [18/25] Building CXX object CMakeFiles\MacFolder.dir\src\shell\LaunchService.cpp.obj
+    | [19/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ShotCapture.cpp.obj
+    | [20/25] Building CXX object CMakeFiles\MacFolder.dir\src\ui\FolderWindow.cpp.obj
+    | [21/25] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ProbeShellServices.cpp.obj
+    | [22/25] Building CXX object CMakeFiles\MacFolder.dir\src\shell\ShortcutService.cpp.obj
+    | [23/25] Building CXX object CMakeFiles\MacFolder.dir\src\shell\IconService.cpp.obj
+    | [24/25] Linking CXX executable bin\MacFolder.exe
+    | [OK] build succeeded
+    | 
+[stderr] 
+OK   clean rebuild exit=0                           exit=0
+OK   rebuild: 0 error                               error 行=0
+OK   rebuild: 0 warning（/W4）                        warning 行=0
+OK   构建脚本 stderr 为空                                 长度=0
+OK   exe 产出存在                                       C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+    exe sha256=6449253259C8F1BDE502063ACF1A8272380B4F76D01ABBA7692E4AC4F6DFF217 size=287232
+
+### step: b1-selftest   exit=0
+    | --- B1 自检：位置持久化 / 单实例 / 干净退出 ---
+    | OK   首实例启动                              进程存活
+    | OK   找到挂件窗口                             hwnd=8717466
+    | OK   窗口已移动                              实际=(333,277)
+    | OK   第二实例自行退出                           单实例互斥生效
+    | OK   第二实例走转发分支                          2026-10-13 09:51:57.067 [INF] 已是运行中的实例 → 转发指令并退出
+    | OK   首实例干净退出                            已退出
+    | OK   首实例退出码为 0                          exit=0 (0x00000000)
+    | OK   无进程残留                              残留=0
+    | OK   配置文件已生成                            C:\Users\19155\AppData\Roaming\MacFolder\folders.json
+    | --- 落盘内容 ---
+    | {
+    |   "folder": {
+    |     "id": "g-01",
+    |     "lastMonitor": "\\\\.\\DISPLAY1",
+    |     "name": "程序文件夹",
+    |     "positions": {
+    |       "\\\\.\\DISPLAY1": {
+    |         "x": 416,
+    |         "y": 346
+    |       }
+    |     }
+    |   },
+    |   "schema": 2
+    | }
+    | --- 结束 ---
+    | OK   schema=2                           schema=2
+    | OK   lastMonitor 已写入                    \\.\DISPLAY1
+    | OK   位置非默认值（确实被记录）                      存档=(416,346) 默认=(200,200)
+    | 
+    | --- 往返验证：重启后应回到存档位置 ---
+    | OK   重启后挂件存在                            hwnd=590860
+    | OK   位置跨重启保持                            重启前=(333,277) 重启后=(333,277)
+    | 
+    | B1 自检全部通过。
+    | 
+[stderr] 
+OK   b1-selftest exit=0                             exit=0
+OK   b1-selftest 声明全部通过                             
+OK   b1-selftest 无 FAIL 行                           有FAIL行=False
+
+### step: b2-selftest   exit=2
+    | OK   probe-icons 退出码 0  exit=0
+    | OK   icons-report.txt 存在  
+    | OK   条目数 = 21  rows=21
+    | OK   ok=18  ok=18
+    | OK   坏条目 3 条且全是 0x80070002  badHr=0
+    | OK   UWP 条目通过（shell:AppsFolder 前缀）  
+    | OK   中文/emoji/超长名条目通过（A8）  
+    | OK   二遍缓存命中 = ok 数  cacheSecondPass=18/21
+    | OK   PNG 文件数 = ok 数(去重 13)  png=13
+    | OK   PNG 非 0 字节  zero=0
+    | OK   PNG 全部可解码  不可解码=0
+    | OK   PNG 尺寸均为 96x96  尺寸异常=0
+    | OK   PNG 有真实内容（非全透明）  空图=0
+    | OK   probe-shortcuts 退出码 0  exit=0
+    | OK   lnk 行数 = 5  rows=5
+    | OK   解析成功 5/5  
+    | OK   坏链接 targetExists=0（RemoveReference 判定）  
+    | FAIL test-launch=100 退出码 0（100/100 + 无残留 + 失败分支）  exit=2
+    | FAIL test-launch=0 不崩（退 0）  exit=2
+    | FAIL test-launch=abc 不崩（回退 100，退 0）  exit=2
+    | OK   日志文件为 UTF-8（非 UTF-16LE 字节模式）  
+    | OK   日志可按 UTF-8 读出 test-launch 结论  
+    | OK   末次 100 次启动全部退出（句柄级）  test-launch 完成 ok=100/100 失败=0 allExited=1 handleTimeoutLeft=0
+    | 
+    | B2 自检失败 3 项。
+    | 
+[stderr] 
+FAIL b2-selftest exit=0                             exit=2
+FAIL b2-selftest 无 FAIL 行                           FAIL=3
+    b2-selftest OK 断言数 = 20
+
+--- 原始输出结束 ---
+结论: fail（失败 2 项）
+允许差异区域: 图标 PNG 字节可因源文件变化而不同；进程号/耗时/时间戳类数值允许不同（本套件只判退出码与文本断言）
+已知限制: 见 docs/known-issues.md §13（B2′）与复检追加条目
+
+--- 断言汇总 ---
+OK	env-check exit=0	exit=0
+OK	prove-env-check-can-fail exit=0	exit=0
+OK	env 门禁负向证明含 PROOF PASS	匹配=True
+OK	prove-gate-can-fail exit=0	exit=0
+OK	样板门禁负向证明含 PROOF PASS	匹配=True
+OK	regression exit=0	exit=0
+OK	clean rebuild exit=0	exit=0
+OK	rebuild: 0 error	error 行=0
+OK	rebuild: 0 warning（/W4）	warning 行=0
+OK	构建脚本 stderr 为空	长度=0
+OK	exe 产出存在	C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+OK	b1-selftest exit=0	exit=0
+OK	b1-selftest 声明全部通过	
+OK	b1-selftest 无 FAIL 行	有FAIL行=False
+FAIL	b2-selftest exit=0	exit=2
+FAIL	b2-selftest 无 FAIL 行	FAIL=3

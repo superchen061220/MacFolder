@@ -27,8 +27,13 @@ class IconService {
   // 失败不抛：结果带 hr；调用方决定灰显/降级。
   IconResult GetPng(const std::wstring& path, int dim);
 
-  // 供缓存键：路径 + 尺寸 + 源修改时间。UWP/虚拟路径 mtime 取不到时用 0。
-  static std::wstring CacheKey(const std::wstring& path, int dim, long long srcMtime);
+  // 供缓存键。**口径 = 设计-v4 §7.2**：`sha1(路径 + mtime + size + 目标 .lnk 的 mtime)`。
+  //  · srcMtime/srcSize：条目自身（UWP/虚拟路径取不到时用 0）；
+  //  · lnkTargetMtime：条目的**图标来源**。.lnk 的图标来自其目标（或关联），仅看 .lnk
+  //    自身的 mtime 会在"目标 exe 换了图标、.lnk 未变"时**永久命中陈旧图标**（B2′ 复检 KI-066）。
+  //    非 .lnk 传 0。
+  static std::wstring CacheKey(const std::wstring& path, int dim, long long srcMtime, long long srcSize,
+                               long long lnkTargetMtime);
 
  private:
   std::wstring cacheDir_;

@@ -1,6 +1,33 @@
-# tools/recheck · B1 复检夹具（独立于产品构建与门禁）
+# tools/recheck · 独立复检夹具（独立于产品构建与门禁）
 
-## 这是什么
+> 本目录同时承载 **B1 复检（2026-10-12）** 与 **B2′ 复检（2026-10-13）** 两轮独立复检的夹具。
+> B2′ 轮新增的**常驻**脚本见下方「B2′ 复检新增」一节（4 支，都进日常回归）；
+> 其中一次性诊断脚本已按用户 2026-10-13 指示清理（结论已全部落进
+> [known-issues §14](../../docs/known-issues.md)，不依赖脚本留存）。
+
+## B2′ 复检新增（2026-10-13 · 常驻，均可重跑）
+
+| 脚本 | 作用 | 门禁 0（可被反证）吗 |
+|---|---|---|
+| `b2-recheck.ps1` | **B2′ 复检套件**：环境自检 · 门禁 0 负向证明 ×2 · 基线回归 · 全量重建 · B1/B2 自检 | 由 `prove-recheck-can-fail.ps1` 证明 |
+| `prove-recheck-can-fail.ps1` | 证明**复检套件本身**两端可反证（控制组报绿 / 注入破坏必红） | 是（控制组+实验组两组都验） |
+| `inspect-icon-png.ps1` | 图标 PNG **逐像素复核**（尺寸/不透明像素/颜色数）—— 补 b2-selftest 曾经"只查非 0 字节"的空白 | 是（全透明/单色/尺寸错都会红） |
+| `verify-build-gate.ps1` | **KI-074 的常驻双向证明**：受控失败（独占锁 exe + 推新 `.obj` 使链接边变脏）必须 `[FAIL]`+exit≠0；正常必须 `[OK]`+exit=0 | 是（两侧都验） |
+
+```powershell
+pwsh -NoProfile -File tools/recheck/b2-recheck.ps1 -Label suite   # 全套（约 8 分钟）
+pwsh -NoProfile -File tools/recheck/prove-recheck-can-fail.ps1    # 套件自身可反证（约 30 秒）
+pwsh -NoProfile -File tools/recheck/inspect-icon-png.ps1          # 图标内容复核
+pwsh -NoProfile -File tools/recheck/verify-build-gate.ps1         # 构建门禁双向证明
+```
+
+> **构建门禁的两个历史坑（读脚本前先看，别再踩）**：
+> ① `if errorlevel 1` 的语义是「**≥ 1**」——失败进程可能留下**负的** errorlevel（实测 `-1`），
+> 于是判定永不触发（KI-074：构建失败仍报 `[OK]`）。必须"立刻取值 + 字符串比较"。
+> ② 在 `cmd /c "A & echo %errorlevel%"` 里，`%errorlevel%` 在**整行解析时**就展开（拿到旧值），
+> 且 `cmd /c "A & B"` 的进程退出码取**最后一条命令**的 —— 想测 A 的真实退出码，**只跑 A 并直接读进程退出码**。
+
+## 这是什么（B1 轮）
 
 2026-10-12 对 B1（首批工作）做**独立复检**时用的夹具与运行脚本。
 `docs/evidence/B1-RECHECK-defects-*.log` / `B1-RECHECK-fixes-*.log` 的全部实测数据

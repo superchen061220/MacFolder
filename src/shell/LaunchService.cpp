@@ -16,7 +16,10 @@
 namespace mf {
 namespace {
 
-std::wstring HintFor(DWORD err) {
+}  // namespace
+
+// 失败码 → 提示文案（公开：供探针做无副作用的单元断言，见 LaunchService.h 的说明）
+std::wstring LaunchService::HintForError(DWORD err) {
   switch (err) {
     case ERROR_FILE_NOT_FOUND: return L"目标不存在或已被移动";
     case ERROR_PATH_NOT_FOUND: return L"路径不存在";
@@ -27,8 +30,6 @@ std::wstring HintFor(DWORD err) {
     default:                   return L"启动失败（错误码 " + std::to_wstring(err) + L"）";
   }
 }
-
-}  // namespace
 
 LaunchResult LaunchService::Launch(const std::wstring& target, const std::wstring& args,
                                    const std::wstring& workDir, bool admin) {
@@ -54,7 +55,7 @@ LaunchResult LaunchService::Launch(const std::wstring& target, const std::wstrin
   // D20：启动后默认不收起 —— 收起决策不在本服务（调用方/挂件层处理），这里不触发任何收起逻辑。
   if (!ShellExecuteExW(&see)) {
     r.lastError = GetLastError();
-    r.failureHint = HintFor(r.lastError);
+    r.failureHint = HintForError(r.lastError);
     r.ms = NowMs() - t0;
     Log::Warn(L"LaunchService: 启动失败 err=" + std::to_wstring(r.lastError) + L" (" + r.failureHint +
               L") — " + target);

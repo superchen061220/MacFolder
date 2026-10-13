@@ -51,19 +51,61 @@ if (Test-Path -LiteralPath $rep) {
   #   会假值（实测最小复现）。必须先算成显式布尔再传入。
   $zeroPng = @($pngs | Where-Object { $_.Length -eq 0 })
   Check 'PNG 非 0 字节' ($zeroPng.Count -eq 0) "zero=$($zeroPng.Count)"
+
+  # ⚠ B2′ 复检追加（KI-069）：上面两条只查"文件在 + 非 0 字节"。全透明图、纯色图、
+  #   尺寸错误的图**都会让自检全绿** —— "永远通过的夹具"同族。
+  #   实测（2026-10-13）：13 个 PNG 内容确实正常（96×96、数千不透明像素），
+  #   但此前的断言根本不可能发现异常，属"结论对、门禁弱"。故补三条内容断言。
+  Add-Type -AssemblyName System.Drawing
+  $undecodable = 0; $badDim = 0; $blank = 0
+  foreach ($p in $pngs) {
+    $bmp = $null
+    try { $bmp = [System.Drawing.Bitmap]::FromFile($p.FullName) } catch { $undecodable++; continue }
+    try {
+      if ($bmp.Width -ne 96 -or $bmp.Height -ne 96) { $badDim++ }
+      $opaque = $false
+      # 步长 4 采样（24×24 点），够快且足以识破全透明图
+      for ($y = 0; $y -lt $bmp.Height -and -not $opaque; $y += 4) {
+        for ($x = 0; $x -lt $bmp.Width; $x += 4) {
+          if ($bmp.GetPixel($x, $y).A -gt 0) { $opaque = $true; break }
+        }
+      }
+      if (-not $opaque) { $blank++ }
+    } finally { $bmp.Dispose() }
+  }
+  Check 'PNG 全部可解码' ($undecodable -eq 0) "不可解码=$undecodable"
+  Check 'PNG 尺寸均为 96x96' ($badDim -eq 0) "尺寸异常=$badDim"
+  Check 'PNG 有真实内容（非全透明）' ($blank -eq 0) "空图=$blank"
 } else { $bad++; Write-Output 'FAIL icons 表缺失，后续断言跳过' }
 
-# ---- ② probe-shortcuts：5 lnk 全解析、坏链接 targetExists=0 ----
-$rc = RunProbe ('--probe-shortcuts=' + $out)
+# ---- ② probe-shortcuts：6 lnk 全解析；失效判定三态（KI-067）----
+#  列口径: path | ok | hasPath | exists | missing | shellResolvable | ms | target | ...
+#  ⚠ KI-067 复检后列数变了（原来只有一列 targetExists）——"有没有路径"与"失没失效"是两件事。
+$rc = RunProbe('--probe-shortcuts=' + $out)
 Check 'probe-shortcuts 退出码 0' ($rc -eq 0) "exit=$rc"
 $srep = Join-Path $out 'shortcuts-report.txt'
 if (Test-Path -LiteralPath $srep) {
   $s = [IO.File]::ReadAllText($srep, [Text.Encoding]::UTF8)
   $srows = @(($s -split "`n") | Where-Object { $_ -match '\.lnk\t' })
-  Check 'lnk 行数 = 5' ($srows.Count -eq 5) "rows=$($srows.Count)"
-  Check '解析成功 5/5' ($srows | Where-Object { ($_ -split "`t")[1] -eq '1' }).Count -eq 5
+  Check 'lnk 行数 = 6' ($srows.Count -eq 6) "rows=$($srows.Count)"
+  Check '解析成功 6/6' ($srows | Where-Object { ($_ -split "`t")[1] -eq '1' }).Count -eq 6
+
   $broken = @($srows | Where-Object { $_ -match 'broken\.lnk' })[0]
-  Check '坏链接 targetExists=0（RemoveReference 判定）' ($broken -and ($broken -split "`t")[2] -eq '0')
+  $bc = if ($broken) { $broken -split "`t" } else { @() }
+  Check '坏链接：hasPath=1 且 exists=0 且 missing=1' (
+    $bc.Count -gt 5 -and $bc[2] -eq '1' -and $bc[3] -eq '0' -and $bc[4] -eq '1') "row=$broken"
+
+  # KI-067 的**回归断言**：无目标链接（PIDL-only 类情形）不得被判失效
+  $nt = @($srows | Where-Object { $_ -match 'notarget\.lnk' })[0]
+  $nc = if ($nt) { $nt -split "`t" } else { @() }
+  Check '无目标链接：hasPath=0（确实没有路径）' ($nc.Count -gt 5 -and $nc[2] -eq '0') "row=$nt"
+  Check '无目标链接：missing=0（无路径≠失效）' ($nc.Count -gt 5 -and $nc[4] -eq '0') "row=$nt"
+  Check '无目标链接：shellResolvable=1（链接自身有效）' ($nc.Count -gt 5 -and $nc[5] -eq '1') "row=$nt"
+
+  $sum = [regex]::Matches($s, 'lnkTotal=(\d+) parsedOk=(\d+) missing=(\d+) noPathUnknown=(\d+)') | Select-Object -Last 1
+  Check '汇总：lnkTotal=6 parsedOk=6 missing=1 noPathUnknown=1' (
+    $null -ne $sum -and $sum.Groups[1].Value -eq '6' -and $sum.Groups[2].Value -eq '6' -and
+    $sum.Groups[3].Value -eq '1' -and $sum.Groups[4].Value -eq '1') $sum.Value
 } else { $bad++; Write-Output 'FAIL shortcuts 表缺失' }
 
 # ---- ③ test-launch：退出码 0 = 100/100 成功 + 无残留 + 失败分支生效 ----

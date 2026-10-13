@@ -4,7 +4,7 @@
 |---|---|
 | 版本 | v1（首次建立；逐条维护中） |
 | 日期 | 2026-10-11 |
-| 状态 | 逐条维护：**R1–R4 已整改完毕**；**v3 复审 10 项已修复（KI-021…KI-030）**；**R5 新增 KI-031…KI-033**（§7）；**R6 新增 KI-034…KI-043**（§8，其中 KI-034/035/036/037 已修）；**B1 新增 KI-044…KI-048**（§9）；**B1 复检新增 KI-049…KI-054**（§10，其中 **KI-049/050/051/052/053 已修**，KI-054 未修）；**B1 补做交付项新增 KI-055…059**（§12，**KI-055/056/057/057b 已修**，KI-058/059 待拍板/B7a-2）；B2′ 新增 KI-060…064（§13，全部已修复） |
+| 状态 | 逐条维护：**R1–R4 已整改完毕**；**v3 复审 10 项已修复（KI-021…KI-030）**；**R5 新增 KI-031…KI-033**（§7）；**R6 新增 KI-034…KI-043**（§8，其中 KI-034/035/036/037 已修）；**B1 新增 KI-044…KI-048**（§9）；**B1 复检新增 KI-049…KI-054**（§10，其中 **KI-049/050/051/052/053 已修**，KI-054 未修）；**B1 补做交付项新增 KI-055…059**（§12，**KI-055/056/057/057b 已修**，KI-058/059 待拍板/B7a-2）；B2′ 新增 KI-060…064（§13，全部已修复）；**B2′ 复检新增 KI-065…KI-074（§14；KI-065/066/069/072/073/074 已修，KI-067/068/070/071 待处置）** |
 | 来源 | 只读审查报告 v2（`C:\Users\19155\Desktop\MacFolder-审查报告\MacFolder-审查报告-2026-10-11-v2.md`，基线 `d14a4fa`）· 首批审查报告 v1 的遗留项 · **功能设计审查报告（同目录 `MacFolder-功能设计审查-2026-10-11.md`，FD-01…FD-25）** · 本项目自查 |
 | 规则 | 「带缺陷收尾」的批次必须在此登记编号；修复后把状态改为"已修复"并附**证据文件路径**，不删除记录 |
 
@@ -237,3 +237,44 @@
 | KI-062 | P1 | `src/probe/ProbeShellServices.cpp` | 进程残留判定撞 PID 复用：事后 OpenProcess(pid) 查到无关新进程，leftAlive=90~100 假阳性 | 已修复（LaunchResult 保留 hProcess，句柄级等待判定；PID 快照只作诊断） |
 | KI-063 | P1 | `src/probe/ProbeShellServices.cpp` | 100 连发不等待 → cmd 窗口级联堆积，句柄等待 10s 全超时且越跑越糟（80→100） | 已修复（每 10 个一批等待 + 收尾 30s 宽限；3 连跑稳定） |
 | KI-064 | P1 | `tools/b2-selftest.ps1` | 自检脚本自伤三处（KI-053 同族）：函数内 $bad++ 作用域假绿；`Check 'x' -not (pipeline)` 参数绑定假值；[regex]::Match 取第一个匹配抓到历史失败行 | 已修复（$script:bad / 显式布尔先行 / Matches|Select -Last 1）；SABOTAGE 注入验证必红 |
+
+---
+
+## 14. B2′ 复检新增（2026-10-13，独立复检）
+
+> **复检方式**：不采信 B2′ 的自述，重跑「环境自检 · 门禁 0 负向证明 ×2 · 基线回归 · 全量重建 · B1 自检 · B2 自检」，
+> 并对三件套做**对抗性代码审查**（PNG 逐像素抽检、缓存键与 [设计-v4 §7.2](Windows桌面程序文件夹-设计-v4.md) 逐字对照、
+> 失败分支与退出码语义核对、构建脚本 stderr 单变量实验）。
+> 复检套件：`tools/recheck/b2-recheck.ps1`（自带门禁 0 负向证明 `tools/recheck/prove-recheck-can-fail.ps1`）·
+> 图标内容复核 `tools/recheck/inspect-icon-png.ps1`。
+> **结论**：**B2′ 的验收结论本身成立**（21 行条目表 / 100% 启动 / 坏目标提示 / 日志编码），
+> 但复检查出 **5 项必须修的缺陷**（KI-065/066/069/072/073）+ **4 项待处置**（KI-067/068/070/071）。
+
+| 编号 | 级别 | 位置 | 问题 | 状态 |
+|---|---|---|---|---|
+| **KI-065** | **P1（夹具）** | `src/probe/ProbeShellServices.cpp` `RunTestLaunch` | 「无关联分支」用例用的是 `C:\Windows\System32\readme.txt` —— **该文件并不存在**，于是它与「坏目标」走的是**同一条** `ERROR_FILE_NOT_FOUND` 分支；日志却把两条分别命名，`ERROR_NO_ASSOCIATION` 分支**从未被验证**（实测旧日志两行 hint 完全相同；"永远通过的夹具"同族） | **已修复（含一次修错→改正，全过程留档）**：① 原用例确为重复分支；② **第一版修法更糟**——在 `%TEMP%` 造真·无关联扩展名文件去启动它，实测本机 ShellExecuteEx 对未知扩展名**返回成功**（外壳接管，`err=0`，分支仍未走到），并在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.mfprobe\OpenWithList` **留下注册表记录**（已清理，夹具已废）；③ **最终修法**：真机只保留「坏目标」这一条真实失败证据，失败文案映射改为**纯函数 `LaunchService::HintForError` + 逐条单元断言**（6 条已知码逐字比对 + 未知码不得空串），零副作用、零 UI |
+| **KI-066** | **P1（契约）** | `src/shell/IconService.cpp` `CacheKey` | 缓存键只有 `路径 + dim + 自身 mtime`，**缺设计-v4 §7.2 明文要求的 `size` 与 `目标 .lnk 的 mtime`** → 目标 exe 换了图标而 `.lnk` 自身未变时**永久命中陈旧图标**；`shell:AppsFolder\` 等虚拟路径 mtime 恒为 0 → 永不失效 | **已修复**：键式改为 `路径+dim+mtime+size+目标.lnk的mtime`；`.lnk` 经 `ShortcutService::Parse` 取目标 mtime |
+| **KI-069** | **P1（夹具）** | `tools/b2-selftest.ps1` | 图标断言只查「PNG 非 0 字节」 → **全透明图 / 纯色图 / 尺寸错误**都会让自检全绿。复检实测 13 个 PNG 内容其实正常（96×96、不透明像素 3765–7772、颜色数 71–255），属"结论对、门禁弱" | **已修复**：补「可解码 + 96×96 + 采样点含不透明像素」三条断言；另新增 `tools/recheck/inspect-icon-png.ps1` 做逐像素复核 |
+| **KI-072** | **P2（证据通道）** | `tools/build-b1.cmd` | 脚本含非 ASCII 注释（中文 + ⚠）且以 UTF-8 落盘。**实测单变量实验**：经 `Start-Process`（**无继承控制台**，即本项目 `regression.ps1` / 复检套件的调用方式）调用时，cmd 按 **OEM CP 936** 解析批处理 → 每次构建往 stderr 写 **2 条假"不是内部或外部命令"**（139 字节）；而 `& cmd /c` 方式为 0 字节 —— 所以此前从未暴露。与"工具链/夹具失真"同族：**会搅浑"0 error"这个结论** | **已修复**：脚本改为**纯 ASCII**（非 ASCII 字节 = 0，CRLF 54 行）；复测 **3 种调用方式 × 2 种代码页 stderr 全为 0 字节**，构建仍 `[OK]` |
+| **KI-073** | **P2（夹具）** | `tools/recheck/b2-recheck.ps1`（本次新增的复检套件） | `Start-Process -Wait` **会连后代进程一起等**：构建留下的 MSVC `mspdbsrv.exe` 长期驻留 → 构建**其实早已成功**（`rebuild-clean.out.txt` 已写完 `[OK] build succeeded`、25/25），套件却永久挂住（实测卡死 >6 分钟；无子进程、无输出）；另：子进程 stderr 按 UTF-8 读，cmd 实际写 GBK → 证据里是乱码 | **已修复**：改为「只等**直接子进程** + 600s 硬超时」；输出改按「严格 UTF-8 试解 → 失败落 CP936」读取（先认编码，不猜） |
+| **KI-067** | P1（语义 · 已按用户"按你说的办"落地） | `src/shell/ShortcutService.cpp`（原 `TargetExists`） | `GetPath` 为空即判"不存在"。但 **PIDL-only 目标**（控制面板项 / `shell:AppsFolder` / URL 快捷方式）**链接有效却 GetPath 为空** → B5/F3「失效清理」可能把**有效引用**当失效并提示"移除引用" | **已修复（口径收紧为三态）**：`TargetExists(bool)` 换成 `CheckTarget()` → `TargetVerdict{HasTarget / TargetMissing / NoPathUnknown}`；**"失效"的唯一口径 = `hasPath && !exists`**，无路径一律 `NoPathUnknown`（附 `shellResolvable` 作辅助证据，**不据此判失效**）。**回归夹具**：新增真·无目标链接 `notarget.lnk`（不设 path 直接保存 → `GetPath` 空），实测 `hasPath=0 / missing=0 / shellResolvable=1`；`broken.lnk` 实测 `hasPath=1 / exists=0 / missing=1`。断言已进 `tools/b2-selftest.ps1`（28 项全绿）。**遗留一条**：设计-v4 §7.3 的措辞「`GetFileAttributesW` 失败 → 标记 missing」对**空路径**同样会误判，建议 **B5 落 F3 时同步收紧该句**（本批不擅自改契约文档，只登记） |
+| KI-068 | P3（口径） | `src/probe/ProbeShellServices.cpp` `BuildEntrySet` | 「20 异构条目 / 21 行」里其实只有 **13 个不同路径**（doc×3、bad×3、uwp×3、lnk-long×2 是重复行）。**8 类覆盖成立**，但"21 条"不能读成 21 个不同条目；重复行只额外覆盖了"二遍缓存命中" | **待处置**：口径澄清即可（不必改代码）；若要真 20 个不同条目，需补 7 个新路径 |
+| KI-070 | P3（策略） | `src/shell/IconService.cpp` `GetPng` | 按 `dim` 分档缓存、未用 `SIIGBF_BIGGERSIZEOK`，与设计-v4 §7.2「`GetImage({256,256}, …\|SIIGBF_BIGGERSIZEOK)`、缓存 256 单份、落屏按 DPI 缩放」**策略不一致**（分档缓存本身合理，甚至更清晰；风险在调用方） | **待处置**：**B4 落屏取图时必须按 DPI 传 dim**（96/120/144/192），否则 150%/200% 下会被放大而模糊 |
+| KI-071 | P3（API 用法） | `src/shell/LaunchService.cpp` | 用了 `SEE_MASK_FLAG_DDEWAIT`（MSDN 标注 **Do not use**，应为 `SEE_MASK_NOASYNC`），且未用设计-v4 §7.4 要求的 `SEE_MASK_NOASYNC` / `SEE_MASK_INVOKEIDLIST` | **待处置**：B5 接入真实启动路径时一并改（本批实测无功能影响） |
+| **KI-074** | **P0（门禁假绿 · 复检二审发现）** | `tools/build-b1.cmd` | **构建失败时脚本仍打印 `[OK] build succeeded` 并 exit 0** —— 于是门禁第 1 条「构建通过：Release 零错误」**可以被假绿**。**受控实测**（`FileShare.None` 独占 exe + 推新一个 `.obj` 让链接边必然变脏）：`ninja -C build` exit=**2**、`cmake --build` exit=**2**（两者都可信），而脚本 exit=**0** 且打印 `[OK]`。**根因**：批处理里 `%errorlevel%` 实测为 **-1**（0xFFFFFFFF），而 `if errorlevel N` 的语义是「**≥ N**」—— `-1 >= 1` 为假，判定分支**永不触发**（首次定位时我一度误判为"cmake 吞掉失败"，是被自己的两个 cmd 取值陷阱骗了：`A & echo %errorlevel%` 在**解析时**就展开了旧值，且 `cmd /c "A & B"` 的退出码取最后一条命令） | **已修复**：改为「立刻 `set RC=%errorlevel%` + 按字符串比较」（实测 `rc=-1` → `[FAIL] build failed rc=-1` + **exit 6**）；另加**产出物兜底**（exe 必须存在且 >64KB，防"所有退出码都在说谎"）与 `cd /d "%~dp0.."`（脚本与调用方工作目录无关）。**双向验证**：受控失败 → exit 6 + `[FAIL]`；正常 → exit 0 + `[OK]` + 0 warning/0 error + stderr 0 字节 |
+
+> **KI-074 的影响面（必须说清，不能只修不回溯）**：此前各批的「构建通过 / 0 error / 0 warning」**都是用这支脚本的退出码**作为判据的，
+> 而它**在失败时会报绿** ⇒ 那些结论在**方法上**不可信。**但实质上仍成立**，理由是可独立复核的：
+> ① 本复检套件统计的是**构建输出文本里的 error/warning 行数**（不依赖脚本退出码），全量重建实测 **0 / 0**；
+> ② 构建脚本 stderr 为空（另一条独立断言）；③ 每次构建的原始输出都归档在 `docs/evidence/` 里可回查。
+> 结论：**历史批次无需重做**，但**今后一切"构建通过"必须以 KI-074 修复后的脚本（或输出文本统计）为准**。
+
+**两条"留待登记"候选的落点（B2-计划 §备注）**：
+- ① 图标缓存对"内容相同但路径不同"的条目各自存一份 PNG（9 个条目共用 notepad 图标 → 多份文件）→ **口径问题，并入 KI-068 一并澄清**（每份 2–13 KB，非缺陷；按内容去重留 B6 作为可选项）。
+- ② `ShortcutService::TargetExists` 对网络路径用同步探测、可能卡 → **并入 KI-067**（B5 落 F3 时若实测卡顿再加超时上限）。
+
+**复检过程中"夹具/工具链自己出错"的两次实录（比缺陷本身更值得留档）**：
+- **KI-073**：复检套件自己用 `Start-Process -Wait` → 被 MSVC `mspdbsrv.exe` 拖住永久挂死（构建早已成功）。**"门禁挂了"与"被测对象挂了"必须能区分** —— 本次是靠"无子进程 + 输出文件已完整"两条旁证才判出来的。
+- **KI-065 的第二版修法**：为了让"无关联分支"真的被走到，去启动一个无关联扩展名的文件 → 结果是**污染了用户注册表**且分支仍未走到。**"为了让门禁变绿而制造真实副作用"是错误方向**；正解是把可判定的部分做成纯函数断言（零副作用），把不可判定的部分**如实登记为未测**。
+
+*本节由 B2′ 独立复检产生；修复证据见 `docs/evidence/B2RECHECK-*`。*

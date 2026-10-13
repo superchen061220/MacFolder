@@ -1,7 +1,8 @@
 // MacFolder · shell/IconService.cpp
 // B2′ 实现。要点：
 //  · IShellItemImageFactory::GetImage 直接吃 exe/lnk/文档/UWP 路径（parser 已挂载的 shell 命名空间）
-//  · PNG 缓存键 = 路径哈希 + 尺寸 + 源 mtime；键不符（源变了）→ 重建覆盖
+//  · PNG 缓存键 = 路径哈希 + 尺寸 + 源 mtime + 源 size + 目标 .lnk 的 mtime（设计-v4 §7.2）；
+//    键不符（源或图标来源变了）→ 重建覆盖
 //  · HBITMAP → PNG 走 WIC（主线程 STA，KI-057 已保证 CoInitialize）
 //  · 红线④：位图尺寸 > kMaxImageDim 拒绝解码（防御异常源）
 
@@ -17,6 +18,7 @@
 
 #include "common/Log.h"
 #include "common/Util.h"
+#include "shell/ShortcutService.h"
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "windowscodecs.lib")
@@ -41,6 +43,18 @@ long long FileMtime(const std::wstring& path) {
   if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return 0;
   ULARGE_INTEGER u{fa.ftLastWriteTime.dwLowDateTime, fa.ftLastWriteTime.dwHighDateTime};
   return (long long)u.QuadPart;
+}
+
+long long FileSize(const std::wstring& path) {
+  WIN32_FILE_ATTRIBUTE_DATA fa{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return 0;
+  ULARGE_INTEGER u{fa.nFileSizeLow, fa.nFileSizeHigh};
+  return (long long)u.QuadPart;
+}
+
+bool EndsWithNoCase(const std::wstring& s, const std::wstring& suffix) {
+  if (s.size() < suffix.size()) return false;
+  return _wcsicmp(s.c_str() + (s.size() - suffix.size()), suffix.c_str()) == 0;
 }
 
 std::wstring SanitizeName(const std::wstring& path) {
@@ -115,15 +129,24 @@ IconService::IconService(std::wstring cacheDir) : cacheDir_(std::move(cacheDir))
 
 IconService::~IconService() = default;
 
-std::wstring IconService::CacheKey(const std::wstring& path, int dim, long long srcMtime) {
-  return Sha1Lite(path + L"|" + std::to_wstring(dim) + L"|" + std::to_wstring(srcMtime));
+std::wstring IconService::CacheKey(const std::wstring& path, int dim, long long srcMtime, long long srcSize,
+                                  long long lnkTargetMtime) {
+  return Sha1Lite(path + L"|" + std::to_wstring(dim) + L"|" + std::to_wstring(srcMtime) + L"|" +
+                  std::to_wstring(srcSize) + L"|" + std::to_wstring(lnkTargetMtime));
 }
 
 IconResult IconService::GetPng(const std::wstring& path, int dim) {
   IconResult r;
   double t0 = NowMs();
 
-  std::wstring key = CacheKey(path, dim, FileMtime(path));
+  // 设计-v4 §7.2 的键式：路径 + mtime + size + 目标 .lnk 的 mtime。
+  // KI-066：原实现只有"路径 + dim + 自身 mtime"，目标换图标不会失效。
+  long long lnkTargetMtime = 0;
+  if (EndsWithNoCase(path, L".lnk")) {
+    ShortcutInfo si = ShortcutService{}.Parse(path);
+    if (!si.target.empty()) lnkTargetMtime = FileMtime(si.target);
+  }
+  std::wstring key = CacheKey(path, dim, FileMtime(path), FileSize(path), lnkTargetMtime);
   std::wstring png = cacheDir_ + L"\\" + key + L"-" + SanitizeName(path) + L".png";
   r.pngPath = png;
 

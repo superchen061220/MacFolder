@@ -1,0 +1,25 @@
+# 证据: R6-env-gate-proof
+命令: pwsh -NoProfile -File tools/prove-env-check-can-fail.ps1 -Batch R6
+环境: PowerShell 7.6.6 / 夹具目录 C:\Users\19155\AppData\Local\Temp\mf-env-proof-96037dbb
+时间: 2026-10-13 09:55
+--- 原始输出开始 ---
+git 目录: C:\Program Files\Git\cmd
+
+[控制组] PATH 含 git → exit=0
+    | OK   第三方文件哈希                  3/3 相符
+    | --- 原始输出结束 ---
+    | 结论: pass（共 11 项，失败 0 项）
+    | 证据: C:\Users\19155\AppData\Local\Temp\mf-env-proof-96037dbb\ENV-check-20261013-0955.log
+
+[实验组] PATH 移除 git → exit=2
+    | FAIL 仓库状态                     术语 'git' 不会被识别为 cmdlet、函数、脚本文件或可执行程序的名称。
+    | 请检查名称的拼写或验证路径是否正确(如果包含路径)，然后重试。
+    | OK   第三方文件哈希                  3/3 相符
+    | --- 原始输出结束 ---
+    | 结论: fail（共 11 项，失败 2 项）
+    | 证据: C:\Users\19155\AppData\Local\Temp\mf-env-proof-96037dbb\ENV-check-20261013-0955.log
+
+控制组报绿（exit 0 且结论 pass）:            True
+实验组报红（exit ≠ 0 且 FAIL git）:           True
+--- 原始输出结束 ---
+结论: pass（PROOF PASS · env-check 既能在 git 正常时报绿、也能在 git 不可用时报红）

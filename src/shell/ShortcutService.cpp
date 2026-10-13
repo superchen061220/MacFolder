@@ -49,10 +49,35 @@ ShortcutInfo ShortcutService::Parse(const std::wstring& lnkPath) {
   return info;
 }
 
-bool ShortcutService::TargetExists(const ShortcutInfo& info) {
-  if (info.target.empty()) return false;
-  // 网络路径存在性探测可能卡 → PathFileExists 也可能慢；本批先直查，超时问题登记（见 B2 计划风险表）
-  return FileExists(info.target);
+TargetCheck ShortcutService::CheckTarget(const ShortcutInfo& info) {
+  TargetCheck c;
+  c.hasPath = !info.target.empty();
+  if (c.hasPath) {
+    // 有路径：存在性就是判据（设计-v4 §7.3「GetFileAttributesW 失败 → 标记 missing」）
+    // 注意：网络路径的存在性探测可能卡（本批先直查；B5 落 F3 时若实测卡顿再加超时上限）
+    c.exists = FileExists(info.target);
+    if (c.exists) {
+      c.verdict = TargetVerdict::HasTarget;
+      c.reason = L"目标存在";
+    } else {
+      c.verdict = TargetVerdict::TargetMissing;
+      c.reason = L"有路径但路径不存在";
+    }
+    return c;
+  }
+
+  // 无路径：**绝不判失效**（KI-067）。改用"链接自身能否被 shell 解析"作为辅助证据：
+  // PIDL-only 目标（控制面板项 / shell:AppsFolder / URL 快捷方式）解析得到空路径，
+  // 但链接本身有效；把它当失效会让 F3 提示移除有效引用。
+  c.verdict = TargetVerdict::NoPathUnknown;
+  IShellItem* item = nullptr;
+  if (SUCCEEDED(SHCreateItemFromParsingName(info.path.c_str(), nullptr, IID_PPV_ARGS(&item))) && item) {
+    c.shellResolvable = true;
+    item->Release();
+  }
+  c.reason = c.shellResolvable ? L"无文件路径（PIDL-only 类目标），链接自身可解析 → 不判失效"
+                               : L"无文件路径且链接自身不可解析 → 记录但不自动处理";
+  return c;
 }
 
 }  // namespace mf
