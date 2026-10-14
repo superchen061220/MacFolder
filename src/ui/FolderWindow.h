@@ -94,6 +94,15 @@ class FolderWindow {
   //   progress=1 → 终态；0..1 → 动画中间态。
   bool RenderToSurface(double expandProgress, RenderSurface* surface);
 
+  // ---- 测试钩子：强制进入 / 退出"捕获兜底"模式（仅供探针）----
+  // 为什么需要它：兜底路径**只在真实激活被系统拒绝时**才生效（后台进程/前台锁）。
+  //   探针进程里激活通常会成功，于是那条路**无法被确定性触发** ⇒ 若不为它留注入口，
+  //   兜底分支就成了"写了但永远不会被测到"的死代码（比不写更糟：看起来覆盖了）。
+  //   本钩子只改 captureFallback_ 这一个状态位，随后走**与产品完全相同**的
+  //   SyncCapture / WM_CAPTURECHANGED 路径 —— 因此它测的仍是真实机制。
+  void SetCaptureFallbackForTest(bool on);
+  bool captureHeldForTest() const { return captureHeld_; }
+
   // ---- 挂件本体拖动（B4 停等点补充；设计 §7.6 允许 SetCapture 路径，不用全局钩子）----
   // 为什么补：此前 WM_NCHITTEST 恒 HTCLIENT 且无鼠标移动处理 ⇒ **挂件完全动不了**
   //   （用户试用 B4 时当场发现），而 positions 持久化/避让/锚点全都白做了。
@@ -133,6 +142,20 @@ class FolderWindow {
   int lastActivated_ = -1;
   // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）
   bool selfMoving_ = false;
+
+  // ---- 交互激活 / 鼠标捕获（2026-10-14 用户实测根因修复）----
+  // 根因（日志铁证）：挂件是 WS_EX_NOACTIVATE，而 SetExpanded 只**摘掉样式**——
+  //   **摘样式并不会让窗口变成激活态**。于是"展开后直接点别处"时我们从未激活过，
+  //   WM_ACTIVATE(WA_INACTIVE) 根本不产生 ⇒ 不收起；WM_KEYDOWN 也永不送达 ⇒ 键盘失效。
+  //   试用日志：10 次"面板外收起"**每次前面都有一次面板内点击**，而"失去键盘焦点"为 0 次。
+  // 修法：展开时**真正激活**窗口（SetForegroundWindow + SetFocus）；
+  //   若激活被系统拒绝（后台进程常见），退化为 SetCapture 兜底，保证"面板外点击"仍能收起。
+  bool captureHeld_ = false;      // 我们当前是否持有鼠标捕获
+  bool captureFallback_ = false;  // 是否因"激活失败"而改用捕获兜底
+  bool selfReleasing_ = false;    // 区分"主动 ReleaseCapture"与"被外力夺走"
+  void PrepareForInteraction();   // 展开时：激活（失败则捕获兜底）
+  void ReleaseInteraction();      // 收起时：解除兜底
+  void SyncCapture();             // 按 (drag_.active || 兜底) 收敛捕获 —— 唯一实现
 
   // 拖动态（仅图标块发起；拖动中不触发展开/收起）
   struct DragState {

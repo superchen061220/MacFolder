@@ -172,6 +172,54 @@ void FolderWindow::SetExpandDir(ExpandDir d) {
   RelayoutAndRedraw();
 }
 
+// 按「拖动中 或 激活兜底」收敛鼠标捕获 —— **唯一**的 SetCapture 实现。
+// 为什么必须集中：SetCapture 是**每线程唯一**的系统资源，两处各写一份会互相踩
+//   （实测首版就是这么坏掉的）：
+void FolderWindow::SyncCapture() {
+  if (!hwnd_) return;
+  const bool want = drag_.active || captureFallback_;
+  if (want && !captureHeld_) {
+    SetCapture(hwnd_);
+    captureHeld_ = true;
+  } else if (!want && captureHeld_) {
+    selfReleasing_ = true;   // 标记"主动释放"，避免被 WM_CAPTURECHANGED 误判成"被外力夺走"
+    ReleaseCapture();
+    selfReleasing_ = false;
+    captureHeld_ = false;
+  }
+}
+
+// 展开时准备交互：**真正激活**窗口（这是键盘与"点别处收起"共同的前提）。
+// 根因见头文件注释；此处只讲实现选择：
+//   · SetForegroundWindow 在"当前前台进程是我们"或"用户刚点过我们"时才被允许；
+//     系统拒绝时返回 FALSE（不抛异常），此时**退化为 SetCapture 兜底**——
+//     捕获期间点窗外会送来 WM_CAPTURECHANGED，我们据此收起，
+//     这条路径**不依赖激活状态**，因此对后台进程也成立。
+void FolderWindow::PrepareForInteraction() {
+  if (!hwnd_) return;
+  SetForegroundWindow(hwnd_);
+  SetFocus(hwnd_);
+  const bool active = (GetForegroundWindow() == hwnd_) || (GetActiveWindow() == hwnd_);
+  captureFallback_ = !active;
+  SyncCapture();
+  Log::Info(std::wstring(L"FolderWindow: 展开获取交互 → 激活=") + (active ? L"成功" : L"被拒") +
+            (captureFallback_ ? L"（改用 SetCapture 兜底）" : L""));
+}
+
+void FolderWindow::ReleaseInteraction() {
+  captureFallback_ = false;
+  SyncCapture();
+}
+
+// 测试钩子：把"激活被拒 ⇒ 捕获兜底"这一状态**确定性地**装进来。
+// 仅改状态位，随后仍走产品自己的 SyncCapture / WM_CAPTURECHANGED 路径。
+void FolderWindow::SetCaptureFallbackForTest(bool on) {
+  captureFallback_ = on;
+  SyncCapture();
+}
+
+
+
 void FolderWindow::SetItems(std::vector<Item> items) {
   items_ = std::move(items);
   // 图标解析**一次做完**（SetItems 时），帧内绝不解析：
@@ -209,6 +257,11 @@ bool FolderWindow::SetExpanded(bool on) {
   if (on) ex &= ~(LONG_PTR)WS_EX_NOACTIVATE;
   else ex |= (LONG_PTR)WS_EX_NOACTIVATE;
   SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex);
+  // ⚠ 摘掉 NOACTIVATE **只是允许**被激活，它本身**不会**让窗口变成激活态 ——
+  //   这正是"展开后点别处不收起 / 键盘完全无效"的根因（2026-10-14 日志实证）。
+  //   必须显式激活；激活被系统拒绝时走 SetCapture 兜底（两条路都覆盖"面板外点击"）。
+  if (on) PrepareForInteraction();
+  else ReleaseInteraction();
   // 动画帧定时器：只在动画期间存在（设计 §7.8）；16ms 一帧 ≈ 60fps
   SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
   Log::Info(std::wstring(L"FolderWindow: 展开态 → ") + (on ? L"展开" : L"收起") +
@@ -654,15 +707,18 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       OnKeyDown(wp);
       return 0;
 
-    // ---- 面板外点击收起（设计-v4 §7.6 的第 2 条路：WM_ACTIVATE / WM_KILLFOCUS）----
-    // 为什么走这条路而不是 SetCapture：
-    //   · 契约给的两条路是「SetCapture」或「临时注册 WM_ACTIVATE/WM_KILLFOCUS」，**不用全局钩子**；
-    //   · SetCapture 已被"拖动挂件本体"占用（见 WM_LBUTTONDOWN）：点击外面时若我们持有捕获，
-    //     那条路会把捕获交给我们自己，反而收不到"点到别处"的信号；
-    //   · 展开态已经按 §7.6 临时去掉 WS_EX_NOACTIVATE 拿到键盘焦点（见 SetExpanded），
-    //     于是"点到别的窗口"天然会送来 WM_ACTIVATE(WA_INACTIVE) / WM_KILLFOCUS。
-    // ⚠ 只在**展开态**收起：收起态挂件本就常驻桌面、且带 WS_EX_NOACTIVATE 不抢焦点，
-    //   若在那里也收起会把"点一下别的窗口就消失"这种荒谬行为装进去。
+    // ---- 面板外点击收起（设计-v4 §7.6）----
+    // 主路径 = SetCapture：展开时 PrepareForInteraction() 激活窗口，激活被拒则用捕获兜底；
+    //   两种情形下"点到窗外"都会走到 WM_CAPTURECHANGED（见下），那条路**不依赖激活状态**。
+    // 下面两条（WM_ACTIVATE/WM_KILLFOCUS）是**契约第 2 条路的补充**，不是主路径：
+    //   ⚠ 2026-10-14 修正：初版**只**靠这两条，结果用户实测"展开后点别处不收起"。
+    //     日志铁证：挂件是 WS_EX_NOACTIVATE，点图标展开那一刻窗口并未被激活，
+    //     而"摘掉 NOACTIVATE 样式"并不等于"变成激活态" ⇒ WA_INACTIVE 不产生。
+    //     试用期间 10 次收起**每次前面都有一次面板内点击**（那才真正激活），
+    //     且"失去键盘焦点"为 0 次、键盘日志为 0 条（键盘同样因此全程失效）。
+    //   现在 PrepareForInteraction() 会真正激活，所以这两条才真正可用。
+    // ⚠ 只在**展开态**收起：收起态挂件常驻桌面且带 WS_EX_NOACTIVATE 不抢焦点，
+    //   在那里收开会把"点一下别的窗口就消失"这种荒谬行为装进去。
     case WM_ACTIVATE:
       if (LOWORD(wp) == WA_INACTIVE && expanded_) {
         Log::Info(L"FolderWindow: 面板外点击（失去激活）→ 收起");
@@ -708,7 +764,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         RECT w = rect();
         drag_.startWin = POINT{w.left, w.top};
         drag_.threshold = (std::max)((int)GetSystemMetrics(SM_CXDRAG), (int)GetSystemMetrics(SM_CYDRAG));
-        SetCapture(hwnd_);
+        SyncCapture();
         Log::Info(L"FolderWindow: 按下图标块 → 进入拖动候选（阈值 " +
                   std::to_wstring(drag_.threshold) + L"px）");
       } else if (part == HitPart::Cell) {
@@ -751,9 +807,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONUP: {
       if (drag_.active) {
         const bool wasDrag = drag_.moved;
-        ReleaseCapture();
         drag_.active = false;
         drag_.moved = false;
+        // 拖动结束后**不能**无条件 ReleaseCapture：展开态若正在用捕获兜底，
+        //   释放掉就再也收不到"点到窗外"了。交给 SyncCapture 统一判断。
+        SyncCapture();
         if (wasDrag) {
           // 拖动结束：位置已由 WM_MOUSEMOVE 落进 lastPos_，这里只需记一笔（退出时 SavePosition 存盘）
           Log::Info(L"FolderWindow: 拖动结束 → (" + std::to_wstring(lastPos_.x) + L"," +
@@ -767,14 +825,25 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
-    case WM_CAPTURECHANGED:
-      // 捕获被外力夺走（Alt-Tab / 系统菜单）：安全退出拖动态，别把 active 卡住
+    case WM_CAPTURECHANGED: {
+      // 两条语义共用一个消息，按当前状态区分：
+      //   ① 拖动中 → 捕获被外力夺走（Alt-Tab / 系统菜单）：安全退出拖动态
+      //   ② 展开态 + 激活兜底中 → 用户点到了窗外 ⇒ **这正是"面板外点击"**（不依赖激活状态，
+      //      所以对后台进程也成立；这就是契约第 1 条路 SetCapture 的用途）
+      const bool wasHeld = captureHeld_;
+      captureHeld_ = false;
+      if (selfReleasing_) return 0;   // 我们自己主动释放的，不是用户点击
       if (drag_.active) {
         drag_.active = false;
         drag_.moved = false;
         Log::Info(L"FolderWindow: 鼠标捕获被夺走 → 取消拖动");
       }
+      if (expanded_ && wasHeld) {
+        Log::Info(L"FolderWindow: 面板外点击（捕获转移）→ 收起");
+        SetExpanded(false);
+      }
       return 0;
+    }
 
     case WM_CLOSE:
       mf::Log::Info(L"FolderWindow: 收到 WM_CLOSE，忽略（生命周期由 App 管理）");

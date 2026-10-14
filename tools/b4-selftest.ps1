@@ -181,10 +181,20 @@ if (Test-Path -LiteralPath $wrep) {
                         'right 方向：面板在图标右侧（不遮挡、不压在图标上）',
                         'right 方向：面板完整可见',
                         '切回 down 方向：面板回到图标下方',
-                        '面板外点击收起：WM_KILLFOCUS → 收起（真实消息路径）',
-                        '面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起（真实消息路径）',
+                        '面板外点击收起：WM_KILLFOCUS → 收起',
+                        '面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起',
                         '面板外点击收起：收起态失活为无操作（幂等）',
-                        '面板外点击收起：激活/获得焦点不收起（负向）')) {
+                        '面板外点击收起：激活/获得焦点不收起（负向）',
+                        # ↓ 2026-10-14 第二次修正（用户实测"点别处不收起"）新增的三条：
+                        #   旧断言用 PostMessage 直接投递就算通过 = 假绿夹具（绕过了真实激活状态机）。
+                        #   新断言先查"真实前置条件"（真激活 或 持有捕获），再驱动 SetCapture 兜底路径。
+                        '展开后交互前置条件成立（真激活 或 持有捕获）',
+                        '兜底模式：确实持有鼠标捕获',
+                        '面板外点击收起：捕获转移 → 收起（SetCapture 路径，不依赖激活）',
+                        # ↓ 键盘同根因（无焦点 ⇒ 收不到 WM_KEYDOWN）：前置条件 + 真实消息路径
+                        '键盘前置条件：展开后有焦点（否则 WM_KEYDOWN 永不送达）',
+                        '键盘真实消息路径：WM_KEYDOWN(''4'') → 第 4 项',
+                        '键盘真实消息路径：WM_KEYDOWN(Esc) → 收起')) {
     Check ("集成断言出现: " + $needle) ($wt -match [regex]::Escape($needle)) ''
   }
   $wFail = @($wt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })

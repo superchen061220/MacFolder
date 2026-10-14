@@ -1,5 +1,5 @@
 # B4 test-widget 判定表（真窗口 + LayoutEngine + Renderer，程序内驱动）
-OK   挂件窗口创建  hwnd=395160
+OK   挂件窗口创建  hwnd=3082862
 
 ## 收起态
 OK   收起态窗口 = 96 DIP  实测=(200,200)-(320,320) 120x120 期望=120x120
@@ -33,15 +33,19 @@ OK   收起态锚点与初始一致（可持久化）  实测=(200,200)
 
 ## 动画（展开 300ms / 收起 220ms）
 OK   展开启动动画  animating=1
-OK   动画在合理时间内结束（200–600ms）  ticks=20 耗时=319ms
-OK   动画期间持续出帧（≥10 帧）  ticks=20
+OK   动画在合理时间内结束（200–600ms）  ticks=35 耗时=313ms
+OK   动画期间持续出帧（≥10 帧）  ticks=35
 OK   动画结束后不再出帧（零重绘）  
-OK   帧时统计已采集  frames=20 maxMs=4
-OK   超预算帧比例 < 20%（开发机负载放宽）  over=0/20
+OK   帧时统计已采集  frames=35 maxMs=4
+OK   超预算帧比例 < 20%（开发机负载放宽）  over=0/35
 OK   收起启动动画  
-OK   收起动画结束且窗口回 96 DIP  ticks=15
+OK   收起动画结束且窗口回 96 DIP  ticks=34
 
 ## 键盘（Esc / 1-9 / PageUp·PageDown / Enter）
+OK   键盘前置条件：展开后有焦点（否则 WM_KEYDOWN 永不送达）  GetFocus()==hwnd? 1 激活=1
+     实测：hwnd=3082862 focus=3082862 fg=3082862
+OK   键盘真实消息路径：WM_KEYDOWN('4') → 第 4 项  before=-1 after=3
+OK   键盘真实消息路径：WM_KEYDOWN(Esc) → 收起  expanded=0
 OK   键盘 3 → 启动当前页第 3 项  last=2
 OK   Enter → 启动聚焦项  last=2
 OK   键盘 9 → 当前页第 9 项  last=8
@@ -97,8 +101,12 @@ OK   SetExpandDir(Right) 生效（不再是硬编码 Down）  dir=Right
 OK   right 方向：面板在图标右侧（不遮挡、不压在图标上）  panel.left=330 icon.right=320
 OK   right 方向：面板完整可见  panel=(330,200)-(735,620) 405x420
 OK   切回 down 方向：面板回到图标下方  panel.top=330 icon.bottom=320
-OK   面板外点击收起：WM_KILLFOCUS → 收起（真实消息路径）  expanded=0
-OK   面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起（真实消息路径）  expanded=0
+OK   展开后交互前置条件成立（真激活 或 持有捕获）  真激活=1 持有捕获=0（两者皆 0 ⇒ 面板外点击在真机上不可能生效）
+     实测：hwnd=3082862 fg=3082862 capture=0
+OK   面板外点击收起：WM_KILLFOCUS → 收起  expanded=0
+OK   面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起  expanded=0
+OK   兜底模式：确实持有鼠标捕获  GetCapture()==hwnd? 是
+OK   面板外点击收起：捕获转移 → 收起（SetCapture 路径，不依赖激活）  展开=1 原持有捕获=1 expanded=0
 OK   面板外点击收起：收起态失活为无操作（幂等）  expanded=0
 OK   面板外点击收起：激活/获得焦点不收起（负向）  expanded=1
 
@@ -116,5 +124,5 @@ FAIL [自证] 空矩形宽度应为 123（故意错）  负向用例
 OK   负向自证：错误期望值确实被判红  已报红
 
 ## 汇总
-checks=86 fail=0
+checks=92 fail=0
 结论: pass

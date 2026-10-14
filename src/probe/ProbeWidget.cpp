@@ -302,6 +302,54 @@ int RunTestWidget(const std::wstring& outDir) {
     widget.SetExpanded(true);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
 
+    // ★ 2026-10-14 新增（用户实测暴露）：**键盘的前置条件是窗口真的有键盘焦点**。
+    //   此前这一整段全部直接调 `OnKeyDown()`，**跳过了消息路径** ⇒
+    //   真机上"窗口从未被激活、收不到 WM_KEYDOWN"这件事**永远测不出来**
+    //   （用户试用日志实证：键盘日志 0 条，1-9/Enter/Esc/翻页键全程无效）。
+    //   教训同 KI-076：**别只测 handler，要测 handler 被真实触达的前提。**
+    {
+      const HWND h = widget.hwnd();
+      const bool hasFocus = (GetFocus() == h);
+      const bool active = (GetForegroundWindow() == h) || (GetActiveWindow() == h);
+      Check(L"键盘前置条件：展开后有焦点（否则 WM_KEYDOWN 永不送达）",
+            hasFocus || active,
+            std::wstring(L"GetFocus()==hwnd? ") + (hasFocus ? L"1" : L"0") + L" 激活=" +
+                (active ? L"1" : L"0"));
+      Row(L"     实测：hwnd=" + std::to_wstring((uintptr_t)h) + L" focus=" +
+          std::to_wstring((uintptr_t)GetFocus()) + L" fg=" +
+          std::to_wstring((uintptr_t)GetForegroundWindow()));
+    }
+
+    // ★ 真实消息路径：PostMessage(WM_KEYDOWN) 走 WndProc → OnKeyDown（不是直接调函数）
+    {
+      const HWND h = widget.hwnd();
+      const int beforeReal = widget.lastActivatedCell();
+      PostMessageW(h, WM_KEYDOWN, '4', 0);
+      const DWORD t0 = GetTickCount();
+      while (GetTickCount() - t0 < 50) {
+        MSG m{};
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Sleep(4);
+      }
+      Check(L"键盘真实消息路径：WM_KEYDOWN('4') → 第 4 项",
+            widget.lastActivatedCell() == 3 && beforeReal != 3,
+            L"before=" + std::to_wstring(beforeReal) + L" after=" +
+                std::to_wstring(widget.lastActivatedCell()));
+      // Esc 走真实消息路径 → 收起
+      PostMessageW(h, WM_KEYDOWN, VK_ESCAPE, 0);
+      const DWORD t1 = GetTickCount();
+      while (GetTickCount() - t1 < 50) {
+        MSG m{};
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Sleep(4);
+      }
+      Check(L"键盘真实消息路径：WM_KEYDOWN(Esc) → 收起", !widget.expanded(),
+            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
+      // 复位回展开态，供后面的直接调用断言继续用
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+
     widget.OnKeyDown('3');
     Check(L"键盘 3 → 启动当前页第 3 项", widget.lastActivatedCell() == 2,
           L"last=" + std::to_wstring(widget.lastActivatedCell()));
@@ -731,31 +779,48 @@ int RunTestWidget(const std::wstring& outDir) {
 
     // ---- 缺陷 D：面板外点击收起（设计-v4 §7.6）此前**完全没实现** ----
     //   契约给两条路：SetCapture 或 WM_ACTIVATE/WM_KILLFOCUS（不用全局钩子）。
-    //   SetCapture 已被拖动占用，故实现走第 2 条；这里用**真实消息路径**驱动它。
+    //   ⚠⚠ 2026-10-14 **第二次**修正（第一次修完用户实测仍然"点别处不收起"）：
+    //     首版断言用 PostMessage **直接投递** WM_ACTIVATE/WM_KILLFOCUS 就宣告通过 ——
+    //     那是**假绿的夹具**：它绕过了 Windows 真实的激活状态机，验的是"我的 handler 会不会收起"，
+    //     而不是"真机上这条交互会不会发生"。用户日志铁证推翻了它：
+    //       · 挂件是 WS_EX_NOACTIVATE，点图标展开时窗口**并未被激活**；
+    //       · "摘掉 NOACTIVATE 样式" ≠ "变成激活态" ⇒ WA_INACTIVE 根本不产生；
+    //       · 试用期间 10 次收起**每次前面都有一次面板内点击**，且"失去键盘焦点"为 0 次
+    //         （键盘也因此全程失效）。
+    //     ⇒ 现在的判据改为检查**真实前置条件**：展开后必须"要么真的激活、要么持有捕获"，
+    //       二者必有其一，否则"面板外点击"在真机上不可能发生（这才是可被反证的断言）。
     {
       widget.SetExpanded(false);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
-      const bool wasExpanded = widget.expanded();
 
-      auto pump = [&](int ms) {
-        const DWORD t0 = GetTickCount();
-        while (GetTickCount() - t0 < (DWORD)ms) {
-          MSG m{};
-          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&m);
-            DispatchMessageW(&m);
-          }
-          Sleep(4);
-        }
-      };
       const HWND h = widget.hwnd();
+      // ★ 决定性断言：真实前置条件必须成立（旧假绿夹具验不到这一条）
+      const bool reallyActive = (GetForegroundWindow() == h) || (GetActiveWindow() == h);
+      const bool holdsCapture = (GetCapture() == h);
+      Check(L"展开后交互前置条件成立（真激活 或 持有捕获）",
+            reallyActive || holdsCapture,
+            std::wstring(L"真激活=") + (reallyActive ? L"1" : L"0") + L" 持有捕获=" +
+                (holdsCapture ? L"1" : L"0") + L"（两者皆 0 ⇒ 面板外点击在真机上不可能生效）");
+
+      // 抓取当前真实状态，供报告留档（人工可复核）
+      Row(L"     实测：hwnd=" + std::to_wstring((uintptr_t)h) + L" fg=" +
+          std::to_wstring((uintptr_t)GetForegroundWindow()) + L" capture=" +
+          std::to_wstring((uintptr_t)GetCapture()));
 
       // ① 失去键盘焦点（点到别的窗口）→ 必须收起
+      const bool wasExpanded = widget.expanded();
       PostMessageW(h, WM_KILLFOCUS, 0, 0);
-      pump(60);
-      Check(L"面板外点击收起：WM_KILLFOCUS → 收起（真实消息路径）",
+      {
+        const DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 60) {
+          MSG m{};
+          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+          Sleep(4);
+        }
+      }
+      Check(L"面板外点击收起：WM_KILLFOCUS → 收起",
             wasExpanded && !widget.expanded(),
             std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
 
@@ -764,24 +829,82 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       const bool exp2 = widget.expanded();
       PostMessageW(h, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0);
-      pump(60);
-      Check(L"面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起（真实消息路径）",
+      {
+        const DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 60) {
+          MSG m{};
+          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+          Sleep(4);
+        }
+      }
+      Check(L"面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起",
             exp2 && !widget.expanded(),
             std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
 
-      // ③ 负向：**收起态**失活不得触发任何动作（状态本来就没变，且不得报错）
+      // ③ ★ 捕获转移（契约第 1 条路 SetCapture）—— **不依赖激活状态**，
+      //    这正是"展开后直接点别处"在**激活被拒**时唯一可靠的通路。
+      //    ⚠ 兜底路径只在真实激活被系统拒绝时才自然生效（后台进程/前台锁）；
+      //      探针里激活通常成功，所以必须用测试钩子**确定性地**装进该状态，
+      //      否则这条分支会变成"写了但永远测不到"的死代码。
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      // 装上兜底 ⇒ 必须真的持有捕获（这一步本身就断言了 SyncCapture 生效）
+      widget.SetCaptureFallbackForTest(true);
+      const bool exp3 = widget.expanded();
+      const bool hadCapture = (GetCapture() == h);
+      Check(L"兜底模式：确实持有鼠标捕获", hadCapture,
+            std::wstring(L"GetCapture()==hwnd? ") + (hadCapture ? L"是" : L"否"));
+
+      // 模拟"点到窗外"：把捕获交给别的窗口 ⇒ 我们收到 WM_CAPTURECHANGED
+      static HWND s_other = CreateWindowExW(0, L"STATIC", L"mf-capture-steal", WS_POPUP,
+                                            0, 0, 10, 10, nullptr, nullptr,
+                                            GetModuleHandleW(nullptr), nullptr);
+      if (s_other) SetCapture(s_other);
+      {
+        const DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 80) {
+          MSG m{};
+          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+          Sleep(4);
+        }
+      }
+      // 无论是否收起，先把测试用的捕获/窗口清干净（不污染后续用例）
+      ReleaseCapture();
+      if (s_other) { DestroyWindow(s_other); s_other = nullptr; }
+      Check(L"面板外点击收起：捕获转移 → 收起（SetCapture 路径，不依赖激活）",
+            exp3 && !widget.expanded(),
+            std::wstring(L"展开=") + (exp3 ? L"1" : L"0") + L" 原持有捕获=" +
+                (hadCapture ? L"1" : L"0") + L" expanded=" + (widget.expanded() ? L"1" : L"0"));
+
+      // ④ 负向：**收起态**失活不得触发任何动作
       widget.SetExpanded(false);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       PostMessageW(h, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0);
-      pump(40);
+      {
+        const DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 40) {
+          MSG m{};
+          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+          Sleep(4);
+        }
+      }
       Check(L"面板外点击收起：收起态失活为无操作（幂等）", !widget.expanded(), L"expanded=0");
 
-      // ④ 负向：**激活**（WA_ACTIVE / 获得焦点）绝不允许收起 —— 否则窗口一被点到就自己关掉
+      // ⑤ 负向：**激活**（WA_ACTIVE / 获得焦点）绝不允许收起
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       PostMessageW(h, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
       PostMessageW(h, WM_SETFOCUS, 0, 0);
-      pump(40);
+      {
+        const DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < 40) {
+          MSG m{};
+          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+          Sleep(4);
+        }
+      }
       Check(L"面板外点击收起：激活/获得焦点不收起（负向）",
             widget.expanded(),
             std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
