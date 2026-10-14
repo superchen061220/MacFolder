@@ -38,11 +38,19 @@ LaunchResult LaunchService::Launch(const std::wstring& target, const std::wstrin
 
   SHELLEXECUTEINFOW see{};
   see.cbSize = sizeof(see);
-  // SEE_MASK_FLAG_NO_UI：失败不弹系统错误对话框（用户实测截图：坏目标会弹
-  // "Windows 找不到文件"打断操作）——失败改由 GetLastError + failureHint 走本服务
-  // 的提示分支（设计-v4 §7.4），B5 起在挂件内展示。
-  see.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_DDEWAIT | SEE_MASK_FLAG_NO_UI |
-              SEE_MASK_UNICODE;
+  // 设计-v4 §7.4 要求 `SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_INVOKEIDLIST`。
+  // ⚠ KI-071 修正（2026-10-14）：
+  //   · 原写 `SEE_MASK_FLAG_DDEWAIT` —— 该宏在 shellapi.h 里就是
+  //     `#define SEE_MASK_FLAG_DDEWAIT SEE_MASK_NOASYNC`（**同一个值 0x100**，只是旧名）。
+  //     所以它**不是功能缺陷**，但 SDK 注释明确 "Use SEE_MASK_NOASYNC instead"；
+  //     现值并不变化，只是改用契约点名的名字（可读性 + 与设计文档对齐）。
+  //   · 真正缺的是 `SEE_MASK_INVOKEIDLIST`（契约明文要求）—— 本次补上：
+  //     它启用基于 IContextMenu 的动词解析，使 `runas` 等动词对**所有**外壳项
+  //     （含 `.lnk`/虚拟项）都能正确解析，而不仅是最简单的 open 路径。
+  //   · `SEE_MASK_FLAG_NO_UI`：失败不弹系统错误对话框（用户实测截图：坏目标会弹
+  //     "Windows 找不到文件"打断操作）→ 失败改走 GetLastError + failureHint 分支。
+  see.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_INVOKEIDLIST |
+              SEE_MASK_FLAG_NO_UI | SEE_MASK_UNICODE;
   see.lpVerb = admin ? L"runas" : L"open";
   see.lpFile = target.c_str();
   see.lpParameters = args.empty() ? nullptr : args.c_str();

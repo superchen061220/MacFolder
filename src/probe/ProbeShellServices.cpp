@@ -1,6 +1,7 @@
 // MacFolder · probe/ProbeShellServices.cpp
 // B2′ 三探针：
-//  · RunProbeIcons(outDir)：20 异构条目逐个 GetPng，输出解析表（含耗时/缓存/失败原因）
+//  · RunProbeIcons(outDir)：异构条目逐个 GetPng，输出解析表（含耗时/缓存/失败原因）
+//    ⚠ 条目口径见 BuildEntrySet 处注释（KI-068）：**21 行 = 8 类，但只有 13 个不同路径**。
 //  · RunProbeShortcuts(outDir)：.lnk 解析表 + TargetExists 判定
 //  · RunTestLaunch(n)：程序内 API 启动 n 次（不注入键鼠）+ 进程快照核对
 //
@@ -129,8 +130,12 @@ std::vector<EntrySpec> BuildEntrySet(const std::wstring& scratchDir, std::wstrin
     v.push_back({kind, p, note});
   };
 
-  // 8 类异构条目（A7/A8），共 20 条：真实系统 exe ×5 + UWP ×3 + 文档 ×3 + 网络路径 ×2 +
+  // 8 类异构条目（A7/A8），共 21 行：真实系统 exe ×5 + UWP ×3 + 文档 ×3 + 网络路径 ×2 +
   // 坏链接 ×3 + 中文 ×1 + emoji ×1 + 超长名 ×2
+  // ⚠ KI-068 口径澄清（2026-10-14）：**21 行 ≠ 21 个不同路径** —— 其中
+  //   UWP ×3 / 文档 ×3 / 坏链接 ×3 / 超长名 ×2 是**同一路径的重复行**（循环 push），
+  //   唯一不同路径实际是 **13 个**。重复行的作用只是额外覆盖"二遍缓存命中"，
+  //   故报告与自检**不得**把"21 条"读成"21 个不同条目"。**8 类覆盖仍然成立。**
   push(L"exe",   L"C:\\Windows\\System32\\notepad.exe",        L"系统自带");
   push(L"exe",   L"C:\\Windows\\System32\\dxdiag.exe",         L"系统自带（mspaint 在 Win11 24H2 已移除，2026-10-12 实测）");
   push(L"exe",   L"C:\\Windows\\System32\\cmd.exe",            L"系统自带");
@@ -138,17 +143,17 @@ std::vector<EntrySpec> BuildEntrySet(const std::wstring& scratchDir, std::wstrin
   push(L"exe",   L"C:\\Windows\\System32\\charmap.exe",        L"系统自带");
   if (!uwpAumid.empty()) {
     // GetImage 的解析名必须带 shell:AppsFolder\ 前缀（裸 AUMID 实测 0x80070002）
-    for (int i = 0; i < 3; ++i) push(L"uwp", L"shell:AppsFolder\\" + uwpAumid, L"shell:AppsFolder AUMID");
+    for (int i = 0; i < 3; ++i) push(L"uwp", L"shell:AppsFolder\\" + uwpAumid, L"shell:AppsFolder AUMID（重复行·测二遍缓存）");
   } else {
     Log::Warn(L"probe-icons: 未找到 UWP AUMID（3 条 UWP 记为 SKIP，不虚构）");
   }
-  for (int i = 0; i < 3; ++i) push(L"doc", doc, L"文本文档");
+  for (int i = 0; i < 3; ++i) push(L"doc", doc, L"文本文档（重复行·测二遍缓存）");
   push(L"net",   L"\\\\localhost\\c$\\Windows\\System32\\notepad.exe", L"UNC 路径（本机管理共享）");
   push(L"net",   L"\\\\localhost\\c$\\Windows\\regedit.exe",           L"UNC 路径");
-  for (int i = 0; i < 3; ++i) push(L"bad", scratchDir + L"\\no_such_target.exe", L"坏路径（A7）");
+  for (int i = 0; i < 3; ++i) push(L"bad", scratchDir + L"\\no_such_target.exe", L"坏路径（A7）（重复行）");
   push(L"lnk-cn",   cn,      L"中文名条目（A8）");
   push(L"lnk-emoji",emoji,   L"emoji 名条目（A8）");
-  for (int i = 0; i < 2; ++i) push(L"lnk-long", longName, L"超长名条目（A8）");
+  for (int i = 0; i < 2; ++i) push(L"lnk-long", longName, L"超长名条目（A8）（重复行·测二遍缓存）");
   push(L"lnk-bad",  badLnk,  L"坏链接 lnk（A7：目标不存在）");
   return v;
 }
@@ -181,6 +186,24 @@ int RunProbeIcons(const std::wstring& outDir) {
   std::wstring worstPath;
   std::wstring table =
       L"# B2 probe-icons 解析表\n# kind | dim | ok | fromCache | ms | hr | note | path\n";
+
+  // KI-068 口径自证：报告里**直接打印**"行数 / 不同路径数"，让读者不必去数。
+  //   为什么要有这一行：此前"20 异构条目"的写法容易被读成"20 个不同条目"，
+  //   而实际存在重复行（循环 push 的 uwp/doc/bad/lnk-long）。数字自己说话，不靠注释约定。
+  {
+    std::vector<std::wstring> uniq;
+    for (const auto& e : entries) {
+      bool seen = false;
+      for (const auto& u : uniq) { if (u == e.path) { seen = true; break; } }
+      if (!seen) uniq.push_back(e.path);
+    }
+    wchar_t head[256];
+    swprintf_s(head, L"# 条目口径（KI-068）：%zu 行 / %zu 个不同路径（重复行用于覆盖二遍缓存）\n",
+               entries.size(), uniq.size());
+    table += head;
+    Log::Info(std::wstring(L"probe-icons: 条目口径 ") + std::to_wstring(entries.size()) + L" 行 / " +
+              std::to_wstring(uniq.size()) + L" 个不同路径");
+  }
 
   for (auto& e : entries) {
     int dim = 96;
