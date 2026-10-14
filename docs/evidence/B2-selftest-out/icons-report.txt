@@ -1,29 +1,29 @@
 # B2 probe-icons 解析表
 # kind | dim | ok | fromCache | ms | hr | note | path
 # 条目口径（KI-068）：21 行 / 14 个不同路径（重复行用于覆盖二遍缓存）
-exe	96	1	0	44.92	0x00000000	系统自带	C:\Windows\System32\notepad.exe
-exe	96	1	0	23.60	0x00000000	系统自带（mspaint 在 Win11 24H2 已移除，2026-10-12 实测）	C:\Windows\System32\dxdiag.exe
-exe	96	1	0	14.43	0x00000000	系统自带	C:\Windows\System32\cmd.exe
-exe	96	1	0	14.67	0x00000000	需要提升	C:\Windows\regedit.exe
-exe	96	1	0	19.54	0x00000000	系统自带	C:\Windows\System32\charmap.exe
-uwp	96	1	0	64.55	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
-uwp	96	1	1	0.27	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
-uwp	96	1	1	0.16	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
-doc	96	1	0	49.06	0x00000000	文本文档（重复行·测二遍缓存）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\readme.txt
-doc	96	1	1	0.28	0x00000000	文本文档（重复行·测二遍缓存）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\readme.txt
-doc	96	1	1	0.21	0x00000000	文本文档（重复行·测二遍缓存）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\readme.txt
-net	96	1	0	74.79	0x00000000	UNC 路径（本机管理共享）	\\localhost\c$\Windows\System32\notepad.exe
-net	96	1	0	27.13	0x00000000	UNC 路径	\\localhost\c$\Windows\regedit.exe
-bad	96	0	0	3.29	0x80070002	坏路径（A7）（重复行）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\no_such_target.exe
-bad	96	0	0	2.62	0x80070002	坏路径（A7）（重复行）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\no_such_target.exe
-bad	96	0	0	2.67	0x80070002	坏路径（A7）（重复行）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\no_such_target.exe
-lnk-cn	96	1	0	14.95	0x00000000	中文名条目（A8）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\中文条目.lnk
-lnk-emoji	96	1	0	11.79	0x00000000	emoji 名条目（A8）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\📌标注条目.lnk
-lnk-long	96	1	0	12.27	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
-lnk-long	96	1	1	1.23	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
-lnk-bad	96	1	0	27.42	0x00000000	坏链接 lnk（A7：目标不存在）	C:\Users\19155\Desktop\MacFolder\docs\evidence\B2-selftest-out\entries\broken.lnk
+exe	96	1	0	27.47	0x00000000	系统自带	C:\Windows\System32\notepad.exe
+exe	96	1	0	10.10	0x00000000	系统自带（mspaint 在 Win11 24H2 已移除，2026-10-12 实测）	C:\Windows\System32\dxdiag.exe
+exe	96	1	0	7.93	0x00000000	系统自带	C:\Windows\System32\cmd.exe
+exe	96	1	0	6.60	0x00000000	需要提升	C:\Windows\regedit.exe
+exe	96	1	0	8.40	0x00000000	系统自带	C:\Windows\System32\charmap.exe
+uwp	96	1	0	19.77	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
+uwp	96	1	1	0.18	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
+uwp	96	1	1	0.12	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
+doc	96	1	0	28.70	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
+doc	96	1	1	0.34	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
+doc	96	1	1	0.18	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
+net	96	1	0	25.39	0x00000000	UNC 路径（本机管理共享）	\\localhost\c$\Windows\System32\notepad.exe
+net	96	1	0	12.69	0x00000000	UNC 路径	\\localhost\c$\Windows\regedit.exe
+bad	96	0	0	1.69	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
+bad	96	0	0	1.36	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
+bad	96	0	0	1.24	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
+lnk-cn	96	1	0	11.07	0x00000000	中文名条目（A8）	<scratch>\中文条目.lnk
+lnk-emoji	96	1	0	8.53	0x00000000	emoji 名条目（A8）	<scratch>\📌标注条目.lnk
+lnk-long	96	1	0	8.50	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
+lnk-long	96	1	1	0.78	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
+lnk-bad	96	1	0	10.66	0x00000000	坏链接 lnk（A7：目标不存在）	<scratch>\broken.lnk
 
 # 汇总
 total=21 ok=18 bad=3 skip=0
 cacheSecondPass=18/21
-totalMs=409 worstMs=74 worstPath=\\localhost\c$\Windows\System32\notepad.exe
+totalMs=191 worstMs=28 worstPath=<scratch>\readme.txt

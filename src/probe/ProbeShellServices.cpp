@@ -39,6 +39,113 @@ struct EntrySpec {
 
 // 20 个异构条目。构造/清理由 SetupEntrySet 负责（emoji/超长名/坏链接是临时生成的，真实存在的
 // 系统 exe 直接引用）。UWP AUMID 首次运行时动态查询（见 ResolveUwpAumid）。
+//
+// ⚠ KI-091（2026-10-14，用户选定方案①）：`scratchDir` **必须是 %TEMP% 下的临时目录**，
+//   不能再是 `outDir\entries`。原因（实测）：`.lnk` 由 `IPersistFile::Save` 每次运行重新生成，
+//   二进制内部嵌有卷序列号/驱动器字符/时间戳 ⇒ **同一份"证据"每次跑都逐字节不同**
+//   （23 字节差异全落在那些结构字段里），`git status` 每次 b2-selftest 后必然脏，
+//   与批次计划 §D.1「证据必须可复现」直接冲突。
+//   ⇒ 夹具（可随时重新生成）进 %TEMP%；evidence 只留**报告表**（b2-selftest 的断言读的是
+//     报告表，不读 .lnk 二进制）—— 两者解耦后 evidence 才真正可复现。
+//
+// ⚠⚠ 第二个坑（当场踩到，同族第六次）：夹具挪走只是**一半**。报告表里打印的是**绝对路径**，
+//   若目录名含 PID（第一版就是这么写的）⇒ 报告每次也不同 —— "把不可复现从 .lnk 搬进报告里"。
+//   实测：`mf-probe-23176\中文条目.lnk` 每次运行 PID 都变。
+//   ⇒ 目录名用**固定** `mf-probe-entries`（不含 PID），并且**写报告前把真实路径替换成
+//     占位符 `<scratch>`**（见 ScrubPaths）—— 报告里不再出现任何进程相关字节。
+//   并发安全：同一用户同时跑多个探针的概率极低；真撞车也只是后一个覆盖前一个的夹具
+//   （夹具可随时重新生成、无状态），**不影响 evidence 的可复现性** —— 这是刻意的取舍。
+constexpr const wchar_t* kScratchLeaf = L"mf-probe-entries";
+
+// 前置声明：ScratchDirFor 要用 RemoveTree（定义在下方，见"第三个坑"注释）
+void RemoveTree(const std::wstring& dir);
+
+std::wstring ScratchDirFor() {
+  wchar_t tmp[MAX_PATH]{};
+  if (!GetTempPathW(MAX_PATH, tmp)) return L"";
+  std::wstring dir = std::wstring(tmp) + kScratchLeaf;
+  // 第三个坑的修法①：整目录删掉重建，保证不残留上一轮的旧缓存键产物
+  RemoveTree(dir);
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir;
+}
+
+// 报告脱敏：把真实 scratch 路径换成占位符，使报告**逐字节可复现**（KI-091 同族第六次）。
+std::wstring ScrubPaths(const std::wstring& text, const std::wstring& scratch) {
+  if (scratch.empty()) return text;
+  std::wstring out;
+  out.reserve(text.size());
+  size_t pos = 0;
+  while (pos < text.size()) {
+    const size_t hit = text.find(scratch, pos);
+    if (hit == std::wstring::npos) { out.append(text, pos, std::wstring::npos); break; }
+    out.append(text, pos, hit - pos);
+    out += L"<scratch>";
+    pos = hit + scratch.size();
+  }
+  return out;
+}
+
+// ⚠⚠⚠ 第三个坑（实测抓到，同族第七次）——**方案① 的真正代价在这里**：
+//   夹具 (.lnk) 每次运行由 `IPersistFile::Save` **重建** ⇒ **mtime 每次都变** ⇒
+//   `IconService::CacheKey(path | dim | srcMtime | srcSize | lnkTargetMtime)` **键每次都变**
+//   ⇒ 图标缓存里上一轮的 PNG **永不命中、也永不回收**，目录持续膨胀。
+//   实测（同一输出目录连跑 `--probe-icons`）：第 1 遍 13 个 PNG → 第 3 遍 **18 个**，
+//   且 `cacheSecondPass=18/21` 表面上"全命中"（那是**同一次运行内**第二遍读同一批 mtime 稳定的
+//   真实系统条目；夹具类条目的旧键产物只是躺着不走）。
+//   ⇒ 修法：**每次运行前把 scratch 目录整个删掉重建**，并在建完后把夹具的 mtime/size 固定下来。
+//     仅删不固定 mtime 仍会变（重建时刻不同）；故两者都要做：
+//       ① `RemoveDirectory` 递归删 → 保证不残留上一轮的旧键产物；
+//       ② 建完后 `SetFileTime` 把每个夹具的写入时间钉到一个**常量**（kFixtureTime）
+//          ⇒ 缓存键跨运行恒定 ⇒ 同一 outDir 反复跑不再增文件。
+//   ⚠ 钉死 mtime 只用于**探针夹具**，绝不碰任何真实用户文件（夹具全在 %TEMP%\mf-probe-entries）。
+
+// 递归删除目录（不引入 shlwapi 之外的依赖；顺序：先清空子项再删自身）
+void RemoveTree(const std::wstring& dir) {
+  if (dir.empty()) return;
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      const std::wstring name = fd.cFileName;
+      if (name == L"." || name == L"..") continue;
+      const std::wstring child = dir + L"\\" + name;
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveTree(child);
+      else {
+        SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(child.c_str());
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  RemoveDirectoryW(dir.c_str());
+}
+
+// 把"夹具文件的时间戳"钉成常量，使图标缓存键跨运行恒定（见上方第三个坑）
+void PinFixtureTimestamps(const std::wstring& dir) {
+  // 2000-01-01 00:00:00 UTC（常量，只要稳定即可；不用"当前时间"，否则键每次不同）
+  SYSTEMTIME st{};
+  st.wYear = 2000; st.wMonth = 1; st.wDay = 1;
+  FILETIME ft{};
+  if (!SystemTimeToFileTime(&st, &ft)) return;
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    const std::wstring name = fd.cFileName;
+    if (name == L"." || name == L"..") continue;
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    const std::wstring child = dir + L"\\" + name;
+    HANDLE f = CreateFileW(child.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+      SetFileTime(f, &ft, &ft, &ft);
+      CloseHandle(f);
+    }
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+}
+
 std::vector<EntrySpec> BuildEntrySet(const std::wstring& scratchDir, std::wstring& uwpAumid) {
   // 1) 动态取一个 UWP AUMID（Store 应用在所有 Win11 上至少有 Store / Photos / Notepad）
   uwpAumid.clear();
@@ -159,7 +266,27 @@ std::vector<EntrySpec> BuildEntrySet(const std::wstring& scratchDir, std::wstrin
 }
 
 // 写表：icons 结果 → outDir\icons-report.txt；shortcuts → shortcuts-report.txt
+//
+// ⚠ 2026-10-14 修复（B4i 复检连带发现，与 KI-091 同轮）：此前 `RunProbeShortcuts` **只创建
+//   `outDir\entries`、从不创建 `outDir` 本身** ⇒ 传一个尚不存在的目录时，报告写在
+//   "不存在的目录"里必然失败，而探针仍返回 0（口径：跑完即 0，结论看表）——
+//   于是"报告没写出来"伪装成"跑完了"。实测：`--probe-shortcuts=build\bin\shortcuts-out`
+//   （该目录此前不存在）→ `[ERR] 写报告失败` + `parsedOk=0`，而 `b2-selftest` 传的是
+//   已存在的 evidence 目录，所以这条路径从未被门禁碰到。修法：写报告前确保目录存在。
+void EnsureDir(const std::wstring& dir) {
+  if (dir.empty()) return;
+  // 逐级创建（与 IconService 同法：不引入 SHCreateDirectoryEx 的额外依赖顺序问题）
+  std::wstring acc;
+  for (size_t i = 0; i < dir.size(); ++i) {
+    acc.push_back(dir[i]);
+    if (dir[i] == L'\\' && i > 2) CreateDirectoryW(acc.c_str(), nullptr);
+  }
+  CreateDirectoryW(dir.c_str(), nullptr);
+}
+
 void WriteReport(const std::wstring& path, const std::wstring& content) {
+  const size_t slash = path.find_last_of(L"\\/");
+  if (slash != std::wstring::npos) EnsureDir(path.substr(0, slash));
   HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) { Log::Error(L"写报告失败: " + path); return; }
@@ -177,9 +304,10 @@ int RunProbeIcons(const std::wstring& outDir) {
   std::wstring cacheDir = outDir + L"\\icon-cache";
   IconService svc(cacheDir);
 
-  std::wstring scratch = outDir + L"\\entries";
+  std::wstring scratch = ScratchDirFor();   // KI-091：夹具进 %TEMP%，不进 evidence
   std::wstring uwp;
   auto entries = BuildEntrySet(scratch, uwp);
+  PinFixtureTimestamps(scratch);   // 第三个坑的修法②：钉死夹具 mtime ⇒ 缓存键跨运行恒定
 
   int okCount = 0, badCount = 0, skipCount = 0;
   double totalMs = 0.0, worst = 0.0;
@@ -236,7 +364,7 @@ int RunProbeIcons(const std::wstring& outDir) {
   table += L"totalMs=" + std::to_wstring((int)totalMs) +
            L" worstMs=" + std::to_wstring((int)worst) + L" worstPath=" + worstPath + L"\n";
 
-  WriteReport(outDir + L"\\icons-report.txt", table);
+  WriteReport(outDir + L"\\icons-report.txt", ScrubPaths(table, scratch));
   Log::Info(L"probe-icons 完成 ok=" + std::to_wstring(okCount) + L" bad=" + std::to_wstring(badCount) +
             L" cache2nd=" + std::to_wstring(hitCount));
   return 0;   // 探针口径：跑完即 0，结论看表
@@ -246,9 +374,10 @@ int RunProbeIcons(const std::wstring& outDir) {
 int RunProbeShortcuts(const std::wstring& outDir) {
   Log::Info(L"probe-shortcuts 开始");
   ShortcutService svc;
-  std::wstring scratch = outDir + L"\\entries";
+  std::wstring scratch = ScratchDirFor();   // KI-091：夹具进 %TEMP%，不进 evidence
   std::wstring uwp;
   auto entries = BuildEntrySet(scratch, uwp);
+  PinFixtureTimestamps(scratch);   // 第三个坑的修法②：钉死夹具 mtime ⇒ 缓存键跨运行恒定
   // KI-067 回归夹具：**无目标**链接（文件由 BuildEntrySet 一并生成）。
   // 只加进本探针（不加进 icons 条目集，避免改动 A7/A8 那 21 行的既有口径）。
   entries.push_back({L"lnk-notarget", scratch + L"\\notarget.lnk",
@@ -278,7 +407,7 @@ int RunProbeShortcuts(const std::wstring& outDir) {
   table += L"\nlnkTotal=" + std::to_wstring(lnkCount) + L" parsedOk=" + std::to_wstring(parsedOk) +
            L" missing=" + std::to_wstring(missingCount) +
            L" noPathUnknown=" + std::to_wstring(noPathCount) + L"\n";
-  WriteReport(outDir + L"\\shortcuts-report.txt", table);
+  WriteReport(outDir + L"\\shortcuts-report.txt", ScrubPaths(table, scratch));
   Log::Info(L"probe-shortcuts 完成 lnk=" + std::to_wstring(lnkCount) +
             L" parsedOk=" + std::to_wstring(parsedOk) + L" missing=" + std::to_wstring(missingCount) +
             L" noPathUnknown=" + std::to_wstring(noPathCount));
