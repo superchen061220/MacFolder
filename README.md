@@ -24,7 +24,7 @@
 | 构建 | CMake + Ninja（VS 18 自带，**零新装**） |
 | 交付形态 | 免安装单文件 `MacFolder.exe`（可选安装器） |
 | 许可证 | **MIT**（根 [LICENSE](LICENSE) 已提交，全文完整；权利主体沿用 `MacFolder <macfolder@local>`，见 [KI-022](docs/known-issues.md)；第三方库 MIT 见 `third_party/liquid-glass/LICENSE`） |
-| 下一步 | **B2′ · 外壳服务（IconService / ShortcutService / LaunchService）** |
+| 下一步 | **B4 收尾（试用停等点）→ B5 拖放与排序（M3b）** |
 
 ## 设计文档
 
@@ -172,8 +172,8 @@ pwsh -NoProfile -File tools\prove-env-check-can-fail.ps1   # 门禁 0（env-chec
 | # | 内容 | 状态 |
 |---|---|---|
 | M1 | 四支探针（desktop-layer / duplication / dwm-backdrop / glass-chain）+ 钉底窗口 + 托盘 + 单实例 | **已完成（B1）**：L1 PASS / 复制 PASS / 效果链有余量 / backdrop 未判定 |
-| M2 | 图标提取与缓存、快捷方式解析、单击启动 | 未开始（B2′） |
-| M3 | 展开/收起、网格布局、拖放、排序、持久化 | 未开始 |
+| M2 | 图标提取与缓存、快捷方式解析、单击启动 | **已完成（B2′，含 2026-10-13 复检）**：图标/快捷方式/启动三服务 + 三支探针；修 KI-060…KI-074 |
+| M3 | 展开/收起、网格布局、拖放、排序、持久化 | **B4 已完成（2026-10-13，含 2026-10-14 独立复检修 KI-076…KI-080）**；**B5（拖放与排序）未开始** |
 | M4 | Mac 观感：液态玻璃（折射位移 + 镜面边缘光）、阴影、弹簧动画、分页圆点、深浅色 | 未开始（**需先读[液态玻璃原生落地路径备忘-v1.md](docs/液态玻璃原生落地路径备忘-v1.md)**：v1 规格里的「产品可选 DWM backdrop」在桌面层挂件上不成立，须走桌面抓帧 + Direct2D 效果链） |
 | M5 | 多文件夹管理、自启开关、崩溃恢复、打包与验收 | 未开始 |
 
@@ -220,5 +220,15 @@ pwsh -NoProfile -File tools\prove-env-check-can-fail.ps1   # 门禁 0（env-chec
 5. **`SetParent` 到桌面层会搬走窗口（复检新增）** —— 且 explorer 的异步重定位晚于返回，**函数内部复原是假阳性**；必须在返回后重新定位并外部复核（`RelocateAfterMount`）。
 6. **DWM backdrop 的机器判据不成立** —— `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)` 返回 OK 且读回一致，但无可见材质；**复检进一步发现该探针判定不可复现**（KI-054），故设计-v4 §4 的归因仍属【推断】，需 B7a-2 用真材质链验证。
 
-**下一步 = B2′ · 外壳服务**（5–7h）：IconService · ShortcutService（含 `RemoveReference`）· LaunchService · `--probe-icons` / `--probe-shortcuts` / `--test-launch` → A1、A7、A8。
+**下一步 = B4 收尾 → B5 · 拖放与排序（M3b）**：`IDropTarget` · `IDataObject`/`DoDragDrop` 拖出 · 内部排序 ·
+落盘顺序 · F2 条目菜单 / F3 失效清理 / F6 撤销（**C.1 开工前先定撤销栈边界语义，设计-v4 §7.9.1**）→ A2、A11、A14、A15。
+
+**B4 已完成并独立复检**（2026-10-13 实现 / 2026-10-14 复检）：LayoutEngine · Renderer · Animator ·
+InputRouter · `tools/bench.ps1` · 挂件本体拖动 · 展开方向自动翻转。复检修掉 **5 项缺陷**
+（含 **1 项 P0 契约未实现**：设计-v4 §7.6「面板外点击收起」）并补 **2 项门禁盲区**，
+断言总数 `--test-layout` 28 / `--test-render` 90 / `--test-widget` 86 / suite 96。
+详见 [B4-计划 §独立复检轮](docs/B4-计划-20261013.md) 与 [known-issues §KI-076…KI-080](docs/known-issues.md)。
+
+> ⚠ **B4 仍待你试用拍板（参与点 3）**：单击展开/收起 · **拖动挂件** · 翻页 · **点到别处是否收起**（本轮新实现）。
+> A6 真机缩放目视 · A12 多屏回收 · A18 任务栏矩阵三项**仍未测**（见 B4 计划末节）。
 

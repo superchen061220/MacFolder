@@ -108,13 +108,22 @@ if (Test-Path -LiteralPath $rrep) {
   # 关键像素事实必须逐条出现（不是"看起来画了"）
   foreach ($needle in @('面板左上角透明（圆角生效）', '首格图标有真实内容', '名称带画上了文字',
                         '失效徽标 #ffb020 出现', '微预览区有真实内容', '`9+` 角标出现',
-                        '空态虚线比面板内部更亮', '圆角内侧不透明')) {
+                        '空态虚线比面板内部更亮', '圆角内侧不透明',
+                        # ↓ 2026-10-14 复检新增：A6 的 DPI 落屏判据（此前只有 96/192 两档）
+                        'DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96',
+                        'DPI 缩放：面板物理高 = PanelHeightDip × dpi/96',
+                        'DPI 缩放：格子物理边长 = 92 DIP × dpi/96')) {
     Check ("渲染断言出现: " + $needle) ($rt -match [regex]::Escape($needle)) ''
+  }
+  # A6 三档 DPI 必须**各自**出现在报告里（缺一档就是"矩阵被裁"）
+  foreach ($d in @('3x3@120dpi(125%)', '3x3@144dpi(150%)', '3x3@192dpi(200%)')) {
+    Check ("A6 DPI 档位出现: " + $d) ($rt -match [regex]::Escape($d)) ''
   }
   $rFail = @($rt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })
   Check '渲染无 FAIL 行（自证行除外）' ($rFail.Count -eq 0) "非自证 FAIL=$($rFail.Count)"
   # 六种状态各自的 PNG 必须真的落盘（否则"自证"只是文本）
-  foreach ($png in @('收起态(12项).png', '3x3(9项).png', '4x4(16项).png', '5x4(20项).png', '空态.png', '3x3@192dpi.png')) {
+  foreach ($png in @('收起态(12项).png', '3x3(9项).png', '4x4(16项).png', '5x4(20项).png', '空态.png',
+                     '3x3@120dpi(125%).png', '3x3@144dpi(150%).png', '3x3@192dpi(200%).png')) {
     $f = Join-Path $rDir $png
     Check ("渲染 PNG 落盘: " + $png) ((Test-Path -LiteralPath $f) -and ((Get-Item -LiteralPath $f).Length -gt 1000)) ''
   }
@@ -160,7 +169,22 @@ if (Test-Path -LiteralPath $wrep) {
                         '定序截图 3 张全部落盘', '展开完成 PNG 明显大于收起态',
                         '动画中 PNG 介于收起与展开之间',
                         '贴底时翻转为向上（flip=DownToUp）', '翻转后锚点仍在用户放置处',
-                        '顶部时不翻转（flip=None）', '贴右时面板仍完整可见（clamp 生效）')) {
+                        '顶部时不翻转（flip=None）', '贴右时面板仍完整可见（clamp 生效）',
+                        # ↓ 2026-10-14 复检新增（4 个真实缺陷的回归断言）——
+                        #   列进来是为了让"表被截断/断言被删"也能被发现，而不只是数总数。
+                        'SetItems({}) 立即重排：layout 进入空态',
+                        'SetItems({}) 立即重排：窗口尺寸 == 空态包围盒',
+                        'SetItems(21) 立即重排：非空态且 pageCount=2',
+                        'SetGrid(3x3) 立即重排：面板宽 = 324 DIP',
+                        'SetGrid(4x4) 立即重排：窗口变宽',
+                        'SetExpandDir(Right) 生效（不再是硬编码 Down）',
+                        'right 方向：面板在图标右侧（不遮挡、不压在图标上）',
+                        'right 方向：面板完整可见',
+                        '切回 down 方向：面板回到图标下方',
+                        '面板外点击收起：WM_KILLFOCUS → 收起（真实消息路径）',
+                        '面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起（真实消息路径）',
+                        '面板外点击收起：收起态失活为无操作（幂等）',
+                        '面板外点击收起：激活/获得焦点不收起（负向）')) {
     Check ("集成断言出现: " + $needle) ($wt -match [regex]::Escape($needle)) ''
   }
   $wFail = @($wt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })

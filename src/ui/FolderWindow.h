@@ -50,6 +50,10 @@ class FolderWindow {
   void SetIconResolver(IconResolver r) { iconResolver_ = std::move(r); }
   void SetGrid(GridSpec g);
   void SetItems(std::vector<Item> items);
+  // 展开方向（设计-v4 §3 默认 down，D1）。此前 FolderWindow 把它硬编码成 Down，
+  //   于是 `right` 这条契约在**产品路径上根本不可达**（只有 LayoutEngine 单测覆盖到）。
+  void SetExpandDir(ExpandDir d);
+  ExpandDir expandDir() const { return expandDir_; }
   bool SetExpanded(bool on);   // 返回"状态是否改变"（false = 已是该状态）
   void ToggleExpand() { SetExpanded(!expanded_); }
   bool expanded() const { return expanded_; }
@@ -140,6 +144,7 @@ class FolderWindow {
   } drag_;
 
   GridSpec grid_{3, 3};
+  ExpandDir expandDir_ = ExpandDir::Down;   // 设计-v4 §3 默认向下（D1）
   std::vector<Item> items_;
   std::vector<RenderItem> renderItems_;   // 图标已解析（SetItems 时一次做完，帧内不解析）
   IconResolver iconResolver_;

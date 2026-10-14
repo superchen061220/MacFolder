@@ -23,17 +23,6 @@ constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
 
 bool g_classRegistered = false;
 
-// 从窗口当前矩形反推"锚点"（图标块所在的 96 DIP 方块）。
-// 为什么不能直接用 rect().left/top：**展开态的窗口矩形就是包围盒**，而锚点是图标块 ——
-//   收起态二者恰好重合（96×96），展开态锚点在包围盒左上角（向下展开时）。
-//   若直接把窗口左上角当锚点，展开态会把面板画到图标上方（翻转/间距全错）。
-RECT MakeAnchor(const RECT& win, UINT dpi) {
-  int px = mf::DipToPx(FolderWindow::kDipSize, dpi);
-  RECT a{win.left, win.top, win.left + px, win.top + px};
-  return a;
-}
-POINT AnchorPoint(const RECT& win) { return POINT{win.left, win.top}; }
-
 // 把"图标锚点"夹进工作区 —— **拖动时唯一缺的那条屏幕边界约束**。
 // 为什么必须有（用户试用实测）：拖动只改了 lastPos_，而 LayoutEngine 只避让**面板**，
 //   从不约束**图标本身** ⇒ 图标可以被拖到屏幕外（日志实证：图标 bottom=1257 而工作区底=1200），
@@ -173,6 +162,14 @@ void FolderWindow::SetGrid(GridSpec g) {
     grid_ = GridSpec{3, 3};
   }
   currentPage_ = 0;
+  // 网格变了 ⇒ 面板尺寸/分页/格子全变，必须重排（与 SetItems 同理）
+  RelayoutAndRedraw();
+}
+
+void FolderWindow::SetExpandDir(ExpandDir d) {
+  if (expandDir_ == d) return;
+  expandDir_ = d;
+  RelayoutAndRedraw();
 }
 
 void FolderWindow::SetItems(std::vector<Item> items) {
@@ -192,6 +189,10 @@ void FolderWindow::SetItems(std::vector<Item> items) {
     }
     renderItems_.push_back(std::move(r));
   }
+  // 条目集变了 ⇒ 空态/页数/格子数都会变，必须重排重绘。
+  //   此前不重排：`SetGrid` 改了网格也不刷新，且 0 项 → 9 项这种调用会让窗口
+  //   停在按空态算出的尺寸上（探针 Create() 时正是 items_ 为空，实测窗口建成 280×300）。
+  RelayoutAndRedraw();
 }
 
 bool FolderWindow::SetExpanded(bool on) {
@@ -306,7 +307,7 @@ void FolderWindow::RelayoutAndRedraw() {
   dpi_ = mf::DpiForWindow(hwnd_);
 
   // ---- 布局（B4 切片 1 的 LayoutEngine：纯计算，含边缘避让）----
-  RECT w = rect();   // 仅用于"窗口左上角"这一信息；锚点本身以 lastPos_ 为准（见下）
+  RECT w = rect();   // 仅用于诊断日志里的"窗口当前矩形"
   LayoutInput in;
   in.grid = grid_;
   in.itemCount = (int)items_.size();
@@ -314,15 +315,14 @@ void FolderWindow::RelayoutAndRedraw() {
   // 锚点取**窗口左上角的持续记录**（lastPos_），不要用 rect() 反推：
   //   向下展开时二者恰好重合，但面板一旦被 clamp/翻到上方（设计 §3 规则③），
   //   窗口左上就不再是图标块位置 —— 那时用 rect() 会把图标块也算错，命中表全歪。
-  POINT anchorPos = hasLastPos_ ? lastPos_ : POINT{w.left, w.top};
-  in.anchor = MakeAnchor(w, dpi_);
-  in.anchor.left = anchorPos.x;
-  in.anchor.top = anchorPos.y;
-  in.anchor.right = anchorPos.x + mf::DipToPx(kDipSize, dpi_);
-  in.anchor.bottom = anchorPos.y + mf::DipToPx(kDipSize, dpi_);
+  //   （曾有一个 MakeAnchor() 辅助函数走这条路，算完立即被下面三行覆盖 —— 那是死代码，
+  //     已删除：留着会让读者以为锚点是从 rect() 推出来的。）
+  const POINT anchorPos = hasLastPos_ ? lastPos_ : POINT{w.left, w.top};
+  const int iconPx = mf::DipToPx(kDipSize, dpi_);
+  in.anchor = RECT{anchorPos.x, anchorPos.y, anchorPos.x + iconPx, anchorPos.y + iconPx};
   in.workArea = mf::WorkAreaForPoint(anchorPos);
   in.dpi = dpi_;
-  in.dir = ExpandDir::Down;
+  in.dir = expandDir_;
 
   LayoutResult lay = LayoutEngine::Compute(in);
   if (!lay.ok) {
@@ -524,8 +524,14 @@ void FolderWindow::ApplyDpiForWindow() {
   dpi_ = mf::DpiForWindow(hwnd_);
   int px = mf::DipToPx(kDipSize, dpi_);
   RECT r = rect();
+  selfMoving_ = true;   // DPI 变化引起的移动不是"用户放置"，不能写进锚点
   SetWindowPos(hwnd_, nullptr, r.left, r.top, px, px, SWP_NOZORDER | SWP_NOACTIVATE);
-  BuildHitTable();
+  selfMoving_ = false;
+  // ⚠ 这里**不能**只调 BuildHitTable()：DPI 一变，锚点尺寸/工作区/面板尺寸全变，
+  //   而 BuildHitTable() 只按**旧 layout_** 重填矩形 ⇒ 命中表与新 DPI 不一致
+  //   （实测隐患：200% DPI 下命中表仍是 100% 的矩形，点哪都不中）。
+  //   正确做法是整条重排链路 RelayoutAndRedraw()，它内部会重新 Compute 再 BuildHitTable。
+  RelayoutAndRedraw();
 }
 
 void FolderWindow::SavePosition(ConfigStore* store) const {
@@ -648,6 +654,38 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       OnKeyDown(wp);
       return 0;
 
+    // ---- 面板外点击收起（设计-v4 §7.6 的第 2 条路：WM_ACTIVATE / WM_KILLFOCUS）----
+    // 为什么走这条路而不是 SetCapture：
+    //   · 契约给的两条路是「SetCapture」或「临时注册 WM_ACTIVATE/WM_KILLFOCUS」，**不用全局钩子**；
+    //   · SetCapture 已被"拖动挂件本体"占用（见 WM_LBUTTONDOWN）：点击外面时若我们持有捕获，
+    //     那条路会把捕获交给我们自己，反而收不到"点到别处"的信号；
+    //   · 展开态已经按 §7.6 临时去掉 WS_EX_NOACTIVATE 拿到键盘焦点（见 SetExpanded），
+    //     于是"点到别的窗口"天然会送来 WM_ACTIVATE(WA_INACTIVE) / WM_KILLFOCUS。
+    // ⚠ 只在**展开态**收起：收起态挂件本就常驻桌面、且带 WS_EX_NOACTIVATE 不抢焦点，
+    //   若在那里也收起会把"点一下别的窗口就消失"这种荒谬行为装进去。
+    case WM_ACTIVATE:
+      if (LOWORD(wp) == WA_INACTIVE && expanded_) {
+        Log::Info(L"FolderWindow: 面板外点击（失去激活）→ 收起");
+        SetExpanded(false);
+      }
+      return 0;
+
+    case WM_KILLFOCUS:
+      if (expanded_) {
+        Log::Info(L"FolderWindow: 失去键盘焦点 → 收起");
+        SetExpanded(false);
+      }
+      return 0;
+
+    case WM_CANCELMODE:
+      // 系统菜单 / 模态循环打断（Alt-Tab、任务栏预览等）：与 WM_CAPTURECHANGED 同族兜底
+      if (drag_.active) {
+        drag_.active = false;
+        drag_.moved = false;
+        Log::Info(L"FolderWindow: WM_CANCELMODE → 取消拖动");
+      }
+      return 0;
+
     case WM_ERASEBKGND:
       return 1;
 
@@ -677,6 +715,10 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         focusedCell_ = cell;
         lastActivated_ = cell;
         Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5）");
+      } else if (part == HitPart::Panel) {
+        // 面板空白处单击 —— 设计-v4 §3 未定义动作，保持"不收起"（避免误触收起）。
+        // "面板外点击收起"由 WM_ACTIVATE/WM_KILLFOCUS 负责（见下），不由本分支负责。
+        Log::Info(L"FolderWindow: 单击面板空白（无动作）");
       }
       return 0;
     }

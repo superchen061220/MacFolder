@@ -624,6 +624,177 @@ int RunTestWidget(const std::wstring& outDir) {
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
   }
 
+  // ================= ⑥-d 复检新增：状态变更必须重排（3 个真实缺陷的回归） =================
+  Row(L"\n## 复检：状态变更重排 + 面板外点击收起");
+  {
+    // 复位到收起态 + 中部
+    RECT wa0 = mf::WorkAreaForPoint(POINT{0, 0});
+    widget.SetExpandDir(mf::ExpandDir::Down);
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+    // ---- 缺陷 A：`SetItems` 不重排 ⇒ 空态↔有内容 尺寸不刷新 ----
+    //   历史实证：Create() 时 items_ 为空 → 走空态分支 → 窗口建成 280×300 而非 96×96。
+    //   本断言把"SetItems 之后窗口必须按新条目数重算"钉死。
+    {
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      // 先清空 → 空态包围盒（面板 224×136）
+      widget.SetItems({});
+      const RECT rEmpty = widget.rect();
+      const auto& lEmpty = widget.layout();
+      Check(L"SetItems({}) 立即重排：layout 进入空态", lEmpty.empty,
+            std::wstring(L"empty=") + (lEmpty.empty ? L"1" : L"0"));
+      Check(L"SetItems({}) 立即重排：窗口尺寸 == 空态包围盒",
+            (rEmpty.right - rEmpty.left) == (lEmpty.widget.right - lEmpty.widget.left) &&
+                (rEmpty.bottom - rEmpty.top) == (lEmpty.widget.bottom - lEmpty.widget.top),
+            L"win=" + RectStr(rEmpty) + L" widget=" + RectStr(lEmpty.widget));
+      // 再喂回 21 项 @5×4（2 页）→ 必须重排到 5×4 包围盒
+      {
+        std::vector<mf::FolderWindow::Item> many;
+        for (int i = 0; i < 21; ++i) {
+          mf::FolderWindow::Item it;
+          it.name = L"条目 " + std::to_wstring(i);
+          it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+          many.push_back(it);
+        }
+        widget.SetGrid(mf::GridSpec{5, 4});
+        widget.SetItems(std::move(many));
+      }
+      const RECT r21 = widget.rect();
+      const auto& l21 = widget.layout();
+      Check(L"SetItems(21) 立即重排：非空态且 pageCount=2", !l21.empty && l21.pageCount == 2,
+            L"empty=" + std::to_wstring(l21.empty ? 1 : 0) + L" pageCount=" +
+                std::to_wstring(l21.pageCount));
+      Check(L"SetItems(21) 立即重排：窗口尺寸 == 新包围盒（且比空态大）",
+            (r21.right - r21.left) == (l21.widget.right - l21.widget.left) &&
+                (r21.right - r21.left) > (rEmpty.right - rEmpty.left),
+            L"空态宽=" + std::to_wstring(rEmpty.right - rEmpty.left) + L" 21项宽=" +
+                std::to_wstring(r21.right - r21.left));
+    }
+
+    // ---- 缺陷 B：`SetGrid` 不重排 ⇒ 网格切换后窗口尺寸/命中表还是旧的 ----
+    {
+      widget.SetGrid(mf::GridSpec{3, 3});
+      const RECT r33 = widget.rect();
+      const auto& l33 = widget.layout();
+      Check(L"SetGrid(3x3) 立即重排：窗口尺寸 == 3×3 包围盒",
+            (r33.right - r33.left) == (l33.widget.right - l33.widget.left) &&
+                (r33.bottom - r33.top) == (l33.widget.bottom - l33.widget.top),
+            L"win=" + RectStr(r33) + L" widget=" + RectStr(l33.widget));
+      Check(L"SetGrid(3x3) 立即重排：面板宽 = 324 DIP",
+            (l33.panel.right - l33.panel.left) == mf::DipToPx(324, dpi),
+            L"panel=" + RectStr(l33.panel));
+      // 切到 4×4 必须真的变大（证明不是"没变所以没重排"这种假绿）
+      widget.SetGrid(mf::GridSpec{4, 4});
+      const RECT r44 = widget.rect();
+      Check(L"SetGrid(4x4) 立即重排：窗口变宽",
+            (r44.right - r44.left) > (r33.right - r33.left),
+            L"3x3宽=" + std::to_wstring(r33.right - r33.left) + L" 4x4宽=" +
+                std::to_wstring(r44.right - r44.left));
+      widget.SetGrid(mf::GridSpec{3, 3});
+    }
+
+    // ---- 缺陷 C：展开方向硬编码 Down ⇒ `right` 契约在产品路径不可达 ----
+    {
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const int tx = wa0.left + 200;
+      const int ty = wa0.top + 200;
+      widget.DragBy(POINT{tx - widget.rect().left, ty - widget.rect().top});
+      widget.SetExpandDir(mf::ExpandDir::Right);   // ← 必须真的设置，否则断言恒假
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+      Check(L"SetExpandDir(Right) 生效（不再是硬编码 Down）",
+            widget.expandDir() == mf::ExpandDir::Right,
+            std::wstring(L"dir=") + (widget.expandDir() == mf::ExpandDir::Right ? L"Right" : L"Down"));
+      const auto& layR = widget.layout();
+      Check(L"right 方向：面板在图标右侧（不遮挡、不压在图标上）",
+            layR.panel.left >= layR.icon.right,
+            L"panel.left=" + std::to_wstring(layR.panel.left) + L" icon.right=" +
+                std::to_wstring(layR.icon.right));
+      Check(L"right 方向：面板完整可见",
+            layR.panel.left >= wa0.left && layR.panel.right <= wa0.right &&
+                layR.panel.top >= wa0.top && layR.panel.bottom <= wa0.bottom,
+            L"panel=" + RectStr(layR.panel));
+      // 换回 Down，验证方向真的被用起来（不是"只存了个字段"）
+      widget.SetExpandDir(mf::ExpandDir::Down);
+      const auto& layD = widget.layout();
+      Check(L"切回 down 方向：面板回到图标下方",
+            layD.panel.top >= layD.icon.bottom,
+            L"panel.top=" + std::to_wstring(layD.panel.top) + L" icon.bottom=" +
+                std::to_wstring(layD.icon.bottom));
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+
+    // ---- 缺陷 D：面板外点击收起（设计-v4 §7.6）此前**完全没实现** ----
+    //   契约给两条路：SetCapture 或 WM_ACTIVATE/WM_KILLFOCUS（不用全局钩子）。
+    //   SetCapture 已被拖动占用，故实现走第 2 条；这里用**真实消息路径**驱动它。
+    {
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const bool wasExpanded = widget.expanded();
+
+      auto pump = [&](int ms) {
+        const DWORD t0 = GetTickCount();
+        while (GetTickCount() - t0 < (DWORD)ms) {
+          MSG m{};
+          while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+          }
+          Sleep(4);
+        }
+      };
+      const HWND h = widget.hwnd();
+
+      // ① 失去键盘焦点（点到别的窗口）→ 必须收起
+      PostMessageW(h, WM_KILLFOCUS, 0, 0);
+      pump(60);
+      Check(L"面板外点击收起：WM_KILLFOCUS → 收起（真实消息路径）",
+            wasExpanded && !widget.expanded(),
+            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
+
+      // ② 失活（WA_INACTIVE）→ 必须收起
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const bool exp2 = widget.expanded();
+      PostMessageW(h, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0);
+      pump(60);
+      Check(L"面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起（真实消息路径）",
+            exp2 && !widget.expanded(),
+            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
+
+      // ③ 负向：**收起态**失活不得触发任何动作（状态本来就没变，且不得报错）
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      PostMessageW(h, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, 0), 0);
+      pump(40);
+      Check(L"面板外点击收起：收起态失活为无操作（幂等）", !widget.expanded(), L"expanded=0");
+
+      // ④ 负向：**激活**（WA_ACTIVE / 获得焦点）绝不允许收起 —— 否则窗口一被点到就自己关掉
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      PostMessageW(h, WM_ACTIVATE, MAKEWPARAM(WA_ACTIVE, 0), 0);
+      PostMessageW(h, WM_SETFOCUS, 0, 0);
+      pump(40);
+      Check(L"面板外点击收起：激活/获得焦点不收起（负向）",
+            widget.expanded(),
+            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+
+    // 复位到中部（后续定序截图依赖坐标）
+    widget.DragBy(POINT{wa0.left + 200 - widget.rect().left, wa0.top + 200 - widget.rect().top});
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+  }
+
   // ================= ⑦ 定序截图（B4 切片 4：收起 / 动画中 / 展开完成） =================
   Row(L"\n## 定序截图");
   {

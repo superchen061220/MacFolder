@@ -1,0 +1,99 @@
+--- B4 自检（切片 1：几何/分页/DPI/边缘避让） ---
+OK   正常模式 exit=0                                          exit=0
+OK   报告文件已生成                                              C:\Users\19155\Desktop\MacFolder\docs\evidence\B4-layout-out\layout-report.txt
+OK   汇总行存在且 fail=0                                        checks=28 fail=0
+OK   断言数 ≥ 25（防"表被截断"）                                    checks=28
+OK   结论为 pass                                             
+OK   契约值出现: 324x336                                       
+OK   契约值出现: 424x436                                       
+OK   契约值出现: 524x436                                       
+OK   契约值出现: 224x136                                       
+OK   契约值出现: 324x440                                       
+OK   契约值出现: 428x336                                       
+OK   契约值出现: 405x420                                       
+OK   契约值出现: 486x504                                       
+OK   契约值出现: 648x672                                       
+OK   翻转边界两侧都测到（352 不翻 / 351 翻）                            
+OK   避让矩阵 30 用例、越界 0                                      
+OK   避让矩阵 30 用例、遮挡 0                                      
+OK   内建负向自证已报红                                            
+OK   无 FAIL 行（自证行除外）                                      非自证 FAIL=0
+OK   单屏时明写"多屏边界未测"                                        
+OK   任务栏自动隐藏时如实记录（rcWork==rcMonitor）                      
+OK   破坏模式 exit≠0（门禁真的会红）                                  exit=2
+OK   破坏模式报告含 FAIL 行                                       
+OK   破坏模式结论为 fail                                         
+OK   渲染自证 exit=0                                          exit=0
+OK   渲染汇总 fail=0                                          checks=90 fail=0
+OK   渲染断言数 ≥ 40                                           checks=90 fail=0
+OK   渲染结论 pass                                            
+OK   渲染断言出现: 面板左上角透明（圆角生效）                                
+OK   渲染断言出现: 首格图标有真实内容                                    
+OK   渲染断言出现: 名称带画上了文字                                     
+OK   渲染断言出现: 失效徽标 #ffb020 出现                              
+OK   渲染断言出现: 微预览区有真实内容                                    
+OK   渲染断言出现: `9+` 角标出现                                    
+OK   渲染断言出现: 空态虚线比面板内部更亮                                  
+OK   渲染断言出现: 圆角内侧不透明                                      
+OK   渲染断言出现: DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96        
+OK   渲染断言出现: DPI 缩放：面板物理高 = PanelHeightDip × dpi/96       
+OK   渲染断言出现: DPI 缩放：格子物理边长 = 92 DIP × dpi/96              
+OK   A6 DPI 档位出现: 3x3@120dpi(125%)                        
+OK   A6 DPI 档位出现: 3x3@144dpi(150%)                        
+OK   A6 DPI 档位出现: 3x3@192dpi(200%)                        
+OK   渲染无 FAIL 行（自证行除外）                                    非自证 FAIL=0
+OK   渲染 PNG 落盘: 收起态(12项).png                              
+OK   渲染 PNG 落盘: 3x3(9项).png                               
+OK   渲染 PNG 落盘: 4x4(16项).png                              
+OK   渲染 PNG 落盘: 5x4(20项).png                              
+OK   渲染 PNG 落盘: 空态.png                                    
+OK   渲染 PNG 落盘: 3x3@120dpi(125%).png                      
+OK   渲染 PNG 落盘: 3x3@144dpi(150%).png                      
+OK   渲染 PNG 落盘: 3x3@192dpi(200%).png                      
+OK   渲染破坏模式 exit≠0（门禁真的会红）                                exit=2
+OK   渲染破坏模式报告含 FAIL                                       
+OK   渲染破坏模式结论 fail                                        
+OK   真窗口集成自证 exit=0                                       exit=0
+OK   集成汇总 fail=0                                          checks=86 fail=0
+OK   集成断言数 ≥ 35                                           checks=86 fail=0
+OK   集成结论 pass                                            
+OK   集成断言出现: 收起态窗口 = 96 DIP                               
+OK   集成断言出现: 展开态窗口 = 包围盒 324x440                          
+OK   集成断言出现: 展开态锚点未动                                      
+OK   集成断言出现: 命中：条目格                                       
+OK   集成断言出现: 命中：面板空白                                      
+OK   集成断言出现: 未命中：窗口外                                      
+OK   集成断言出现: 窗口未被搬到 (0,0)（KI-055 回归）                      
+OK   集成断言出现: 动画结束后不再出帧                                    
+OK   集成断言出现: 动画期间持续出帧                                     
+OK   集成断言出现: 翻到越界页被收窄                                     
+OK   集成断言出现: 动画在合理时间内结束                                   
+OK   集成断言出现: 动画期间持续出帧                                     
+OK   集成断言出现: 动画结束后不再出帧                                    
+OK   集成断言出现: 键盘 3 → 启动当前页第 3 项                            
+OK   集成断言出现: Enter → 启动聚焦项                                
+OK   集成断言出现: 非 1-9/Enter 键不触发启动                           
+OK   集成断言出现: Esc → 收起                                     
+OK   集成断言出现: 定序截图 3 张全部落盘                                 
+OK   集成断言出现: 展开完成 PNG 明显大于收起态                             
+OK   集成断言出现: 动画中 PNG 介于收起与展开之间                            
+OK   集成断言出现: 贴底时翻转为向上（flip=DownToUp）                      
+OK   集成断言出现: 翻转后锚点仍在用户放置处                                 
+OK   集成断言出现: 顶部时不翻转（flip=None）                            
+OK   集成断言出现: 贴右时面板仍完整可见（clamp 生效）                         
+OK   集成断言出现: SetItems({}) 立即重排：layout 进入空态                
+OK   集成断言出现: SetItems({}) 立即重排：窗口尺寸 == 空态包围盒              
+OK   集成断言出现: SetItems(21) 立即重排：非空态且 pageCount=2           
+OK   集成断言出现: SetGrid(3x3) 立即重排：面板宽 = 324 DIP              
+OK   集成断言出现: SetGrid(4x4) 立即重排：窗口变宽                       
+OK   集成断言出现: SetExpandDir(Right) 生效（不再是硬编码 Down）          
+OK   集成断言出现: right 方向：面板在图标右侧（不遮挡、不压在图标上）                 
+OK   集成断言出现: right 方向：面板完整可见                              
+OK   集成断言出现: 切回 down 方向：面板回到图标下方                          
+OK   集成断言出现: 面板外点击收起：WM_KILLFOCUS → 收起（真实消息路径）            
+OK   集成断言出现: 面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起（真实消息路径） 
+OK   集成断言出现: 面板外点击收起：收起态失活为无操作（幂等）                        
+OK   集成断言出现: 面板外点击收起：激活/获得焦点不收起（负向）                       
+OK   集成无 FAIL 行（自证行除外）                                    非自证 FAIL=0
+
+B4 自检（切片 1/2/3）全部通过。
