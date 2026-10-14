@@ -1,0 +1,18 @@
+# 证据: ENV-check
+命令: pwsh -NoProfile -File tools/env-check.ps1
+环境: Windows zh-CN / PowerShell 7.6.6
+时间: 2026-10-14 13:50
+--- 原始输出开始 ---
+OK   PowerShell 7             v7.6.6 Core
+OK   系统代码页                    ACP=936（936：原生进程 stdout 不可走管道，见设计经验）
+OK   Edge 无头渲染                v156.0.4314.15 @ C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe
+OK   MSVC cl.exe              MSVC 14.51.36231
+OK   vcvars64.bat             就位
+OK   CMake                    cmake version 4.3.1-msvc1
+OK   Ninja                    就位
+OK   Windows SDK 头文件          4/4 就位
+OK   git                      git version 2.55.0.windows.5 / autocrlf=true / quotepath=false
+OK   仓库状态                     HEAD=3b1e1f0 tags=[v0.1-design-baseline,v0.1.1-r0-plan-v2,v0.2-design-baseline,v0.3-design-fixed,v0.4-design-reviewed,v0.5-b1-probes] 未提交文件=13
+OK   第三方文件哈希                  3/3 相符
+--- 原始输出结束 ---
+结论: pass（共 11 项，失败 0 项）
