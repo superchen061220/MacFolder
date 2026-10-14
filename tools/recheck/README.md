@@ -21,6 +21,28 @@ pwsh -NoProfile -File tools/recheck/inspect-icon-png.ps1          # 图标内容
 pwsh -NoProfile -File tools/recheck/verify-build-gate.ps1         # 构建门禁双向证明
 ```
 
+## 展开动画量测（2026-10-14 · 「展开过渡动画优化」轮产出，常驻可重跑）
+
+> 三支**只读** Python 量测脚本，起因：用户要求优化展开过渡动画，需先把"它现在到底怎么动"
+> 从**像素事实**里量出来（而不是读代码猜）。依赖 bundled Python + Pillow，**必须带 `-X utf8`**
+> 否则中文输出乱码（本机 ACP=936）。
+
+| 脚本 | 作用 | 它抓到了什么（实测） |
+|---|---|---|
+| `measure-easing.py` | 自研 cubic-bezier 求解（牛顿+二分）逐点复算，对比旧实现 | `cubic-bezier(.16,1,.3,1)` **无过冲**（y_max=1.000000）；与旧 `1-(1-t)^3` 最大差 **0.2658** @x≈0.18（≈80ms/300ms） |
+| `measure-expand-frames.py` | 量三张定序截图的画布尺寸/包围盒/缩放倍率/缩放中心 | 动画中画布**已等于终态**（405×550）⇒ 窗口瞬跳、只缩放内容；缩放中心位移仅 (+0.0,+0.5)px ⇒ **绕面板中心**而非"由锚点生长" |
+| `measure-expanded-icon-band.py` | 分带统计 alpha，查展开态图标带是否绘制 | 展开态图标带（0–120px）**alpha 全 0** ⇒ 与 UI-v4 §2.5「微预览保留显示」不符 |
+
+```powershell
+$py = 'C:\Users\19155\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe'
+& $py -X utf8 tools/recheck/measure-easing.py
+& $py -X utf8 tools/recheck/measure-expand-frames.py
+& $py -X utf8 tools/recheck/measure-expanded-icon-band.py
+```
+
+> 相关缺陷登记：`docs/known-issues.md` §16（KI-085 缓动实现错误 / KI-089 锚点生长与微预览落差）。
+> 证据：`docs/evidence/ANIM-expand-easing-*.log`。
+
 > **构建门禁的两个历史坑（读脚本前先看，别再踩）**：
 > ① `if errorlevel 1` 的语义是「**≥ 1**」——失败进程可能留下**负的** errorlevel（实测 `-1`），
 > 于是判定永不触发（KI-074：构建失败仍报 `[OK]`）。必须"立刻取值 + 字符串比较"。

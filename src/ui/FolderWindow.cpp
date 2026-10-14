@@ -340,8 +340,25 @@ bool FolderWindow::TickAnimation() {
   // 本帧按动画进度重绘
   UpdateLayeredContent(anim_.progress());
 
+  // ---- 帧对齐（设计 §7.8 / UI-v4 §7「动画期间 DwmFlush() 对齐垂直同步」）----
+  // ⚠ 2026-10-14 如实记录一条**存疑项**（调研所得，非本机实测结论）：
+  //   微软文档对 DwmFlush 的定义是"阻塞调用者直到**下一次 Present**……等待**调用方排队的
+  //   DirectX 变更**被画到屏幕"（`DwmApi.h` / MSDN `DwmFlush`）。**没有任何文档说它能给
+  //   GDI + UpdateLayeredWindow 的内容配帧。** 契约既然明确要求，这里就照调（不悄悄省掉），
+  //   同时把"它到底有没有影响帧节奏"变成**可测量**的事实（见下方帧间隔统计与
+  //   `--test-widget` 的开/关对照），而不是靠推断。
+  if (!dwmFlushDisabled_) DwmFlush();
+
   const double t1 = anim_.Now();
   lastFrameMs_ = t1 - t0;
+  // 帧间隔（相邻两帧起点之差）——DwmFlush 若真的在"等垂直同步"，这一项会稳定在刷新周期附近；
+  //   若它毫无作用，这一项与 CPU 耗时同量级。两者之差就是"它到底做了什么"的判据。
+  if (hasPrevFrameStart_) {
+    const double interval = t0 - prevFrameStartMs_;
+    if (interval > maxFrameIntervalMs_) maxFrameIntervalMs_ = interval;
+  }
+  prevFrameStartMs_ = t0;
+  hasPrevFrameStart_ = true;
   ++framesInWindow_;
   if (lastFrameMs_ > 16.7) ++overBudgetFrames_;
   if (lastFrameMs_ > maxFrameMs_) maxFrameMs_ = lastFrameMs_;

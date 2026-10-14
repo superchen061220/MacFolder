@@ -7,6 +7,11 @@
 //   ③ 命中表四态：图标块 / 条目格 / 面板空白 / 窗口外（设计-v4 §7.6）
 //   ④ 窗口不被搬到 (0,0)（B1 复检 KI-055：pptDst 传 NULL）
 //   ⑤ 帧计数在展开/收起后增长、**静止后不再增长**（A3「零重绘」的最小可判定版本）
+//   ⑤-b 键盘走**真实消息路径**（前置条件：展开后真有焦点）
+//   ⑤-c **缓动曲线正确性**（2026-10-14）：cubic-bezier 语义是"x 处的 y"而非 y(t)；
+//        四点独立复算值 + 单调性 + 无过冲 + 对抗性输入，缺一不可（旧实现偏差 0.2658 进度）
+//   ⑤-d **降级**：系统「显示动画」关闭 ⇒ 时长归零、直接落终态（UI-v4 §7）
+//   ⑤-e **DwmFlush 帧节奏对照**：有/无它两组实测（文档未保证它对 GDI/ULW 有效，故用数据说话）
 //   ⑥ 越界翻页被收窄（不越界访问格子）
 // 退出码：0 = 全过；2 = 有 FAIL。自带负向自证（故意错 → 必须报红）。
 
@@ -14,6 +19,7 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -253,6 +259,14 @@ int RunTestWidget(const std::wstring& outDir) {
   // ================= ⑤ 动画（B4 切片 4） =================
   Row(L"\n## 动画（展开 300ms / 收起 220ms）");
   {
+    // ★★ 2026-10-14 关键前置：本机 `SPI_GETCLIENTAREAANIMATION` **实测 = 0**
+    //   （设置→辅助功能→视觉效果→"动画效果"关闭；与注册表 MinAnimate=1 是**两个**设置，
+    //    前者才是 UI-v4 §7「降级」引用的那个）。而本段断言的是**动画本身的行为**。
+    //   ⇒ 若不把开关钉死，这一段就在**断言一个契约说本机应当禁用的行为**，
+    //     于是同一份代码"在动画关的机器上必红、在开的机器上必绿"——**结论依赖机器状态**，
+    //     正是本项目明令禁止的（时钟注入就是为了消除这类依赖）。
+    //   故：本段**强制开**；降级行为另设独立段落断言（下 ⑤-c），两件事分开验。
+    widget.animatorForTest().SetAnimationsEnabledForTest(true);
     // ⚠ 探针**没有消息循环**，动画帧由 WM_TIMER 驱动 —— 所以必须自己 TickAnimation()。
     //   这本身也是一条验收：Tick 的返回值就是"本帧该不该重绘"，动画结束必须转 false。
     widget.ResetFrameStats();
@@ -283,6 +297,7 @@ int RunTestWidget(const std::wstring& outDir) {
   }
   {
     // 收起动画（220ms）
+    widget.animatorForTest().SetAnimationsEnabledForTest(true);
     widget.ResetFrameStats();
     const bool started = widget.SetExpanded(false);
     Check(L"收起启动动画", started && widget.animating(), L"");
@@ -293,6 +308,211 @@ int RunTestWidget(const std::wstring& outDir) {
     }
     Check(L"收起动画结束且窗口回 96 DIP", !widget.animating() &&
           (widget.rect().right - widget.rect().left) == px96, L"ticks=" + std::to_wstring(ticks));
+  }
+
+  // ================= ⑤-c 缓动曲线正确性（2026-10-14 修正的回归门）=================
+  // 为什么必须单独立段：旧实现 `1-(1-t)^3` 把**参数式 y(t)** 当成了 CSS 的
+  //   "**x 处的 y**"，最大偏差 0.2658 进度（≈80ms/300ms，出现在 x≈0.18）。
+  //   期望值来自**独立复算**（tools/recheck/measure-easing.py；子代理又用第二套方法互证）：
+  //     0.2→0.752126  0.4→0.939756  0.6→0.987965  0.8→0.998891
+  Row(L"\n## 缓动曲线（cubic-bezier 语义：x 处的 y，而非 y(t)）");
+  {
+    struct Case { double x; double want; };
+    // 展开 cubic-bezier(.16,1,.3,1)：四个独立复算点
+    const Case expand[] = {{0.2, 0.752126}, {0.4, 0.939756}, {0.6, 0.987965}, {0.8, 0.998891}};
+    for (const Case& c : expand) {
+      const double got = mf::Animator::EaseWith(c.x, 0.16, 1.0, 0.3, 1.0);
+      const std::wstring nm = L"展开曲线 cubic-bezier(.16,1,.3,1) @ x=" + std::to_wstring(c.x);
+      Check(nm.c_str(),
+            std::fabs(got - c.want) < 1e-5,
+            L"实测=" + std::to_wstring(got) + L" 期望=" + std::to_wstring(c.want));
+    }
+    // 与"旧实现"必须**可区分**：若有人改回 1-(1-t)^3，下面这条必须报红
+    {
+      const double bez = mf::Animator::EaseWith(0.2, 0.16, 1.0, 0.3, 1.0);
+      const double oldImpl = 1.0 - std::pow(1.0 - 0.2, 3.0);
+      Check(L"展开曲线与旧实现 1-(1-t)^3 可区分（@x=0.2 差 >0.2）",
+            std::fabs(bez - oldImpl) > 0.2,
+            L"bezier=" + std::to_wstring(bez) + L" 旧=" + std::to_wstring(oldImpl));
+    }
+    // 收起 cubic-bezier(.4,0,.6,1)：关于 (0.5,0.5) 中心对称 ⇒ x=0.5 处恰为 0.5
+    {
+      const double half = mf::Animator::EaseWith(0.5, 0.4, 0.0, 0.6, 1.0);
+      Check(L"收起曲线 cubic-bezier(.4,0,.6,1) @ x=0.5 → 0.5（对称性）",
+            std::fabs(half - 0.5) < 1e-6, L"实测=" + std::to_wstring(half));
+    }
+    // 端点与单调性（对三条曲线统一验；单调性用密集采样）
+    for (int which = 0; which < 3; ++which) {
+      const wchar_t* nm = (which == 0) ? L"展开" : (which == 1) ? L"收起" : L"翻页";
+      double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+      if (which == 0) { x1 = 0.16; y1 = 1.0; x2 = 0.3; y2 = 1.0; }
+      else if (which == 1) { x1 = 0.4; y1 = 0.0; x2 = 0.6; y2 = 1.0; }
+      else { x1 = 0.0; y1 = 0.0; x2 = 0.58; y2 = 1.0; }
+      const double e0 = mf::Animator::EaseWith(0.0, x1, y1, x2, y2);
+      const double e1 = mf::Animator::EaseWith(1.0, x1, y1, x2, y2);
+      bool mono = true;
+      double prev = -1.0;
+      for (int i = 0; i <= 1000; ++i) {
+        const double ev = mf::Animator::EaseWith(i / 1000.0, x1, y1, x2, y2);
+        if (ev < prev - 1e-9) { mono = false; break; }
+        prev = ev;
+      }
+      const std::wstring nmStr = std::wstring(nm) + L"曲线：端点 0→1 且单调不减";
+      Check(nmStr.c_str(),
+            std::fabs(e0) < 1e-12 && std::fabs(e1 - 1.0) < 1e-12 && mono,
+            std::wstring(L"Ease(0)=") + std::to_wstring(e0) + L" Ease(1)=" + std::to_wstring(e1) +
+                L" 单调=" + (mono ? L"1" : L"0"));
+    }
+    // 无过冲（本曲线**不是**弹簧；"近似弹簧"是措辞不严谨）——用值域断言钉住这个事实
+    {
+      double ymax = -1e9;
+      for (int i = 0; i <= 10000; ++i) {
+        const double yv = mf::Animator::EaseWith(i / 10000.0, 0.16, 1.0, 0.3, 1.0);
+        if (yv > ymax) ymax = yv;
+      }
+      Check(L"展开曲线无过冲（y 最大值恰为 1.0，非弹簧）", ymax <= 1.0 + 1e-9 && ymax > 0.999,
+            L"实测 ymax=" + std::to_wstring(ymax));
+    }
+    // 非法横坐标控制点（x1/x2 越界 ⇒ 曲线不单调、反解无意义）必须退回线性、**绝不出 NaN**
+    {
+      const double bad = mf::Animator::EaseWith(0.5, 1.5, 0.0, 0.5, 1.0);
+      Check(L"对抗性输入：x 控制点越界 → 退化为线性且非 NaN",
+            !std::isnan(bad) && std::fabs(bad - 0.5) < 1e-12, L"实测=" + std::to_wstring(bad));
+      const double nanIn = mf::Animator::EaseWith(std::nan(""), 0.16, 1.0, 0.3, 1.0);
+      Check(L"对抗性输入：传入 NaN → 不产生未定义值",
+            !std::isnan(nanIn), L"实测=" + std::to_wstring(nanIn));
+    }
+
+    // ★★ 关键：以上都只测了**静态求解器** `EaseWith`。而产品走的是**实例** `Ease()` 分派
+    //   （按 AnimKind 选曲线）+ `AdvanceTo()` 推进。**只测求解器 = 分派器无人看管** ——
+    //   这正是一次门禁 0 双向证明当场抓到的盲区：把 Expand 分支改回 `1-(1-t)^3`，
+    //   上面 12 条断言**全绿**（因为它们是直接调 EaseWith 的），缺陷从门禁底下走过去了。
+    //   ⇒ 必须用**真实路径**（Start + AdvanceTo，注入虚拟时钟）断言 progress 的数值。
+    //   这正是 KI-082「断言没触达被测机制」的同族第四次，故这里显式留注。
+    {
+      struct PathCase { mf::AnimKind kind; const wchar_t* nm; double x; double want; };
+      const PathCase cases[] = {
+          {mf::AnimKind::Expand, L"展开", 0.2, 0.752126},
+          {mf::AnimKind::Expand, L"展开", 0.4, 0.939756},
+          {mf::AnimKind::Expand, L"展开", 0.6, 0.987965},
+          {mf::AnimKind::Expand, L"展开", 0.8, 0.998891},
+          // 收起 cubic-bezier(.4,0,.6,1)：中心对称 ⇒ x=0.5 处 0.5（与展开曲线可区分）
+          {mf::AnimKind::Collapse, L"收起", 0.5, 0.500000},
+          // 翻页 ease-out = cubic-bezier(0,0,.58,1)：独立复算值（tools/recheck/measure-easing.py）
+          {mf::AnimKind::Page, L"翻页", 0.2, 0.308366},
+          {mf::AnimKind::Page, L"翻页", 0.5, 0.684643},
+      };
+      for (const PathCase& c : cases) {
+        double fakeNow = 0.0;
+        mf::Animator a([&fakeNow]() { return fakeNow; });
+        a.SetAnimationsEnabledForTest(true);
+        a.Start(c.kind);
+        const double dur = (double)a.durationMs();
+        fakeNow = c.x * dur;      // 令 t = x
+        a.AdvanceTo(fakeNow);
+        const double got = a.progress();
+        const std::wstring nm = std::wstring(L"真实路径 ") + c.nm + L" @ x=" +
+                                std::to_wstring(c.x) + L"（Start+AdvanceTo 而非直接调求解器）";
+        Check(nm.c_str(), std::fabs(got - c.want) < 1e-5,
+              L"实测=" + std::to_wstring(got) + L" 期望=" + std::to_wstring(c.want));
+      }
+      // 时长分派也是产品行为（300/220/220 三条），一并从**实例**读，避免只读常量
+      {
+        struct DurCase { mf::AnimKind kind; const wchar_t* nm; int want; };
+        const DurCase durs[] = {{mf::AnimKind::Expand, L"展开", 300},
+                                {mf::AnimKind::Collapse, L"收起", 220},
+                                {mf::AnimKind::Page, L"翻页", 220}};
+        for (const DurCase& d : durs) {
+          mf::Animator a;
+          a.SetAnimationsEnabledForTest(true);
+          a.Start(d.kind);
+          const std::wstring nm = std::wstring(L"时长分派（实例）") + d.nm + L" = " +
+                                  std::to_wstring(d.want) + L"ms";
+          Check(nm.c_str(), a.durationMs() == d.want,
+                L"实测=" + std::to_wstring(a.durationMs()));
+        }
+      }
+    }
+  }
+
+  // ================= ⑤-d 降级：系统「显示动画」关闭 ⇒ 时长归零、直接落终态 =================
+  // 契约（UI-v4 §7「降级」）：SPI_GETCLIENTAREAANIMATION=0 时，所有时长归零、直接切换状态。
+  //   此前**产品代码零引用**该 API（落差已登记）；此处把它变成可判定断言。
+  Row(L"\n## 降级（系统「显示动画」关闭）");
+  {
+    const bool sysAnim = mf::Animator::SystemAnimationsEnabled();
+    Row(std::wstring(L"     本机 SPI_GETCLIENTAREAANIMATION → 动画") +
+        (sysAnim ? L"开" : L"关"));
+
+    // 关：时长必须归零，且 Start 之后**不处于动画态**（否则会先渲染一帧 progress=0 的空面板）
+    widget.animatorForTest().SetAnimationsEnabledForTest(false);
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    const bool startedOff = widget.SetExpanded(true);
+    Check(L"动画关闭：展开时长归零", widget.animatorForTest().durationMs() == 0,
+          L"durationMs=" + std::to_wstring(widget.animatorForTest().durationMs()));
+    Check(L"动画关闭：不进入动画态（不闪一帧空面板）", startedOff && !widget.animating(), L"");
+    widget.TickAnimation();
+    Check(L"动画关闭：展开进度直接为终态 1.0",
+          std::fabs(widget.animatorForTest().progress() - 1.0) < 1e-12,
+          L"progress=" + std::to_wstring(widget.animatorForTest().progress()));
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+    // 开：时长必须恢复（证明上面"归零"确实是开关的效果，而不是恒为 0 的死值）
+    widget.animatorForTest().SetAnimationsEnabledForTest(true);
+    widget.SetExpanded(true);
+    Check(L"动画开启：展开时长恢复 300ms（对照，证归零不是恒 0）",
+          widget.animatorForTest().durationMs() == 300,
+          L"durationMs=" + std::to_wstring(widget.animatorForTest().durationMs()));
+    // 触发一次 Start 后即撤销，避免影响后续段落
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    // 回到"跟系统"的默认口径，不把探针的强制状态泄漏给后续段落
+    widget.animatorForTest().SetAnimationsEnabledForTest(sysAnim);
+  }
+
+  // ================= ⑤-e DwmFlush 帧节奏对照（实测，不靠推断）=================
+  // 契约（设计 §7.8 / UI-v4 §7）要求"动画期间 DwmFlush() 对齐垂直同步"。
+  //   但微软文档对 DwmFlush 的定义是"阻塞到下一次 Present / 调用方排队的 **DirectX** 变更落屏"，
+  //   **没有任何文档说它能给 GDI + UpdateLayeredWindow 配帧**。
+  //   ⇒ 本段用"有它 / 没它"两组实测把这件事变成**数据**，而不是文档推断。
+  Row(L"\n## DwmFlush 帧节奏对照（实测）");
+  {
+    auto runWith = [&](bool flushEnabled, double* outMaxInterval, double* outMaxFrame,
+                       int* outTicks) {
+      widget.SetDwmFlushDisabledForTest(!flushEnabled);
+      widget.animatorForTest().SetAnimationsEnabledForTest(true);
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.ResetFrameStats();
+      widget.ResetFrameIntervalStats();
+      widget.SetExpanded(true);
+      int ticks = 0;
+      while (widget.animating() && ticks < 400) {
+        if (widget.TickAnimation()) ++ticks;
+        Sleep(2);
+      }
+      *outMaxInterval = widget.maxFrameIntervalMs();
+      *outMaxFrame = widget.maxFrameMs();
+      *outTicks = ticks;
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    };
+    double ivOn = 0, frOn = 0, ivOff = 0, frOff = 0;
+    int tkOn = 0, tkOff = 0;
+    runWith(true, &ivOn, &frOn, &tkOn);
+    runWith(false, &ivOff, &frOff, &tkOff);
+    widget.SetDwmFlushDisabledForTest(false);   // 复原产品默认（照契约调用）
+    Row(L"     开 DwmFlush：最大帧间隔=" + std::to_wstring((int)ivOn) + L"ms  最大帧耗时=" +
+        std::to_wstring((int)frOn) + L"ms  帧数=" + std::to_wstring(tkOn));
+    Row(L"     关 DwmFlush：最大帧间隔=" + std::to_wstring((int)ivOff) + L"ms  最大帧耗时=" +
+        std::to_wstring((int)frOff) + L"ms  帧数=" + std::to_wstring(tkOff));
+    // 只断言"两组都真的跑完了动画"（不预设谁更快 —— 那正是本段要测的东西）。
+    //   结论写进证据与 known-issues，而不是在这里造一个可能永远为真的断言。
+    Check(L"DwmFlush 对照：两组都完成了动画（数据有效）",
+          tkOn >= 10 && tkOff >= 10,
+          L"ticksOn=" + std::to_wstring(tkOn) + L" ticksOff=" + std::to_wstring(tkOff));
   }
 
   // ================= ⑤-b 键盘（设计 §3；原 A21） =================

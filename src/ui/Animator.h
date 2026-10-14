@@ -2,12 +2,27 @@
 // MacFolder · ui/Animator.h
 // B4 切片 4：展开/收起/翻页的时间驱动动画。
 //
-// 规格（设计-v4 §4 与 UI-v3 §5/§6）：
-//   · 展开 300ms、收起 220ms、翻页 220ms；
-//   · 缓动用 `1 - (1-t)^3`（easeOutCubic，近似 UI 的 cubic-bezier(0.16,1,0.3,1)）；
-//   · 展开动画属性：透明度 0→1、缩放 0.92→1；
+// 规格（设计-v4 §4 与 UI-v4 §7）：
+//   · 展开 300ms `cubic-bezier(.16,1,.3,1)`、收起 220ms `cubic-bezier(.4,0,.6,1)`、
+//     翻页 220ms `ease-out`；
+//   · 展开动画属性：透明度 0→1、缩放 0.92→1、位置由锚点生长；
 //   · 帧对齐 `DwmFlush()`（本类不调，由调用方在取帧后调）；
-//   · **动画结束后停止计时器**（设计 §7.8：SetTimer 只在动画期间存在）。
+//   · **动画结束后停止计时器**（设计 §7.8：SetTimer 只在动画期间存在）；
+//   · 降级：系统「显示动画」关闭（`SPI_GETCLIENTAREAANIMATION`=0）→ 时长归零、直接落终态。
+//
+// ⚠ 2026-10-14 修正（**此前实现是错的，不只是"近似"**）：
+//   规格给的是 CSS 的 `cubic-bezier(x1,y1,x2,y2)`，它的语义是
+//   **「给定时间进度 x，求曲线上 x 处的 y」**；而旧实现写的 `1-(1-t)^3` 是**该曲线的 y(t) 参数式**
+//   （因为 y1=y2=1 时 y(t)=1-(1-t)^3 恰好等价）。两者**不是同一个函数** ——
+//   旧实现把参数 t 当成了时间 x，于是整段动画快了最多 **0.2658** 进度（≈80ms/300ms，出现在 x≈0.18）。
+//   ⇒ 必须对 x 做反解（牛顿迭代 + 二分兜底），不能用多项式凑。
+//   实测对照（t=0.2/0.4/0.6/0.8）：0.752126/0.939756/0.987965/0.998891
+//   vs 旧实现 0.488/0.784/0.936/0.992。数值由 tools/recheck/measure-easing.py 复算。
+//
+// 另外两条实测结论（来自调研，用于防止再次误改）：
+//   · `cubic-bezier(.16,1,.3,1)` **单调、无过冲**（y 最大值恰为 1.000000）——
+//     它不是"有回弹的弹簧"，"近似弹簧"是措辞不严谨；其"弹簧感"来自初速 dy/dx=1/0.16=6.25。
+//   · 因此**不需要**引入弹簧积分器或修正 300ms 总时长（那属于契约变更）。
 //
 // 两个刻意的设计（为了"可判定"）：
 //   ① **时钟注入**：默认 QueryPerformanceCounter；探针可注入虚拟时钟按固定步长推进 ——
@@ -51,8 +66,18 @@ class Animator {
   // 供探针：用显式时间戳推进（虚拟时钟）
   bool AdvanceTo(double nowMs);
 
-  // 缓动：easeOutCubic = 1-(1-t)^3（UI 的 cubic-bezier(0.16,1,0.3,1) 近似）
-  static double Ease(double t);
+  // ---- 缓动（2026-10-14 修正：真正的 CSS cubic-bezier 求值）----
+  // Ease：按**当前动画类型**取曲线（展开/收起/翻页各自一条，见 UI-v4 §7 表）。
+  //   注意它**不是纯函数**（依赖 kind_），探针要验"某条曲线本身"请用 EaseWith。
+  double Ease(double t) const;
+  // 对指定控制点求值：x = 时间进度 → 返回 y。这是 CSS `cubic-bezier(x1,y1,x2,y2)` 的语义。
+  static double EaseWith(double x, double x1, double y1, double x2, double y2);
+  // 系统「显示动画」总开关（`SPI_GETCLIENTAREAANIMATION`）。
+  //   false ⇒ 所有时长归零、直接落终态（UI-v4 §7「降级」）。
+  //   仅在显式指定时用给定值；默认读系统。探针可注入以做可判定断言。
+  static bool SystemAnimationsEnabled();
+  void SetAnimationsEnabledForTest(bool on);
+  bool animationsEnabled() const;
 
  private:
   void Finish();
@@ -62,6 +87,10 @@ class Animator {
   bool running_ = false;
   double startMs_ = 0.0;
   double progress_ = 1.0;
+  // Start 时缓存的有效时长（避免 AdvanceTo 每帧查一次 SPI_GETCLIENTAREAANIMATION）
+  int durMs_ = 0;
+  // 动画总开关：-1 = 未指定（跟系统）、0 = 强制关、1 = 强制开（探针用）
+  int animEnabledOverride_ = -1;
 };
 
 }  // namespace mf

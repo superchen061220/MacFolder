@@ -89,6 +89,18 @@ class FolderWindow {
   long long framesInWindow() const { return framesInWindow_; }
   long long overBudgetFrames() const { return overBudgetFrames_; }
   double maxFrameMs() const { return maxFrameMs_; }
+  // 帧间隔统计（相邻两帧**起点**之差）—— 用于实测 DwmFlush 是否真的在等垂直同步：
+  //   若有效，最大间隔应稳定在刷新周期附近；若无效，它与 maxFrameMs 同量级。见 TickAnimation 注释。
+  void ResetFrameIntervalStats() {
+    maxFrameIntervalMs_ = 0.0;
+    prevFrameStartMs_ = 0.0;
+    hasPrevFrameStart_ = false;
+  }
+  double maxFrameIntervalMs() const { return maxFrameIntervalMs_; }
+  // 供探针：关掉 DwmFlush（做"有它 / 没它"的对照实测，而不是靠推断下结论）
+  void SetDwmFlushDisabledForTest(bool off) { dwmFlushDisabled_ = off; }
+  // 供探针：强制动画总开关（验证"显示动画关闭 ⇒ 时长归零、直接落终态"）
+  Animator& animatorForTest() { return anim_; }
 
   // 按指定动画进度渲染到内存缓冲（**不碰窗口、不抓屏**）—— 供 --test-expand 出定序截图。
   //   progress=1 → 终态；0..1 → 动画中间态。
@@ -138,6 +150,12 @@ class FolderWindow {
   long long framesInWindow_ = 0;
   long long overBudgetFrames_ = 0;
   double maxFrameMs_ = 0.0;
+  // 帧间隔统计（判"帧对齐到底有没有生效"；见 TickAnimation）
+  double maxFrameIntervalMs_ = 0.0;
+  double prevFrameStartMs_ = 0.0;
+  bool hasPrevFrameStart_ = false;
+  // 探针用：关掉 DwmFlush 做对照（产品默认 false = 照契约调用）
+  bool dwmFlushDisabled_ = false;
   int focusedCell_ = -1;
   int lastActivated_ = -1;
   // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）
