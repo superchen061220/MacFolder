@@ -1,0 +1,25 @@
+# 证据: DOCAUDIT-linkcheck
+命令: pwsh -NoProfile -File tools\doc-linkcheck.ps1   （本轮新增，见 tools/）
+时间: 2026-10-14 13:52
+目标: 复核『全库相对链接零失效』（R5 起的既定验收项），并按门禁 0 证明本夹具**可被反证**
+范围: 只判 docs/*.md 与 README.md 的相对路径存在性；跳过 http(s)、纯锚点、../ 前缀与绝对路径；**不判跨文件锚点**（刻意不做，避免假红）
+
+--- 原始输出开始 ---
+
+### 1/2 正向（正常仓库，期望 exit 0）
+PS> pwsh -NoProfile -File tools\doc-linkcheck.ps1
+checked=435 broken=0 (docs/*.md + README.md)
+RESULT: PASS (exit 0)
+exit=0
+
+### 2/2 负向（注入一个指向不存在文件的链接，期望 exit 2）
+PS> pwsh -NoProfile -File tools\doc-linkcheck.ps1 -InjectBroken 'docs/__不存在的文件__.md'
+FAIL broken link: README.md -> docs/__不存在的文件__.md
+checked=436 broken=1 (docs/*.md + README.md)
+RESULT: FAIL (exit 2)
+exit=2
+
+--- 原始输出结束 ---
+
+已知限制: 不判跨文件锚点；../ 前缀不判（由各自目录文档负责）
+结论: PROOF PASS（正常报绿 exit 0；注入坏链接报红 exit 2 —— 两端均可反证）
