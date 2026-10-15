@@ -216,6 +216,8 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     if (pForLabel > 0.02) {
       s.layout.labelRect = RECT{};
       s.label.clear();
+      // 同上：抑制收起态容器 ⇒ 形变期只有**一个**连续容器（面板那趟提供的）
+      s.morphSuppressContainer = true;
     }
     return s;
   };
@@ -550,27 +552,37 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float tileWpx = (float)(iconRect.right - iconRect.left);
     const float collapsedRadius = tileWpx / 4.0f;
     const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, collapsedRadius);
-    {
-      D2D1_GRADIENT_STOP stops[2]{};
-      stops[0].position = 0.0f;
-      stops[0].color = Rgba(16, 17, 22, 0.24f);
-      stops[1].position = 1.0f;
-      stops[1].color = Rgba(16, 17, 22, 0.10f);
-      ComPtr<ID2D1GradientStopCollection> coll;
-      if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
-        ComPtr<ID2D1LinearGradientBrush> lg;
-        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp{};
-        lp.startPoint = D2D1::Point2F(tile.rect.left, tile.rect.top);
-        lp.endPoint = D2D1::Point2F(tile.rect.right, tile.rect.bottom);
-        if (SUCCEEDED(rt->CreateLinearGradientBrush(lp, coll.Get(), lg.GetAddressOf()))) {
-          rt->FillRoundedRectangle(tile, lg.Get());
+    // ---- 2026-10-15：形变期**不画收起态容器**（只画它的内容）----
+    // 为什么（开源做法对照 + 实测）：形变期块与面板都按窗口缩放，但两者的**容器矩形不同**
+    //   （块 = 块∪标签，面板 = 面板矩形）⇒ 两个圆角矩形轮廓**同时可见**，放大帧里能看到
+    //   "双层圆角描边"（`tools/recheck/zoom-morph-icon.py` 的 6× 放大图可复核）。
+    //   framer-motion 的投影模型里**每个元素是一个投影节点**、容器是**单一且连续**的：
+    //   容器不该靠交叉淡变两条不同的轮廓来"交接"，只有**内容**该溶解。
+    //   ⇒ 形变期块只贡献**内容**（3×3 微预览），容器交给面板那一趟（它铺满窗口）。
+    //   ⚠ p≈0 时仍画完整容器：起点帧必须与收起态**逐字节相同**（探针有硬断言）。
+    if (!in.morphSuppressContainer) {
+      {
+        D2D1_GRADIENT_STOP stops[2]{};
+        stops[0].position = 0.0f;
+        stops[0].color = Rgba(16, 17, 22, 0.24f);
+        stops[1].position = 1.0f;
+        stops[1].color = Rgba(16, 17, 22, 0.10f);
+        ComPtr<ID2D1GradientStopCollection> coll;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
+          ComPtr<ID2D1LinearGradientBrush> lg;
+          D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp{};
+          lp.startPoint = D2D1::Point2F(tile.rect.left, tile.rect.top);
+          lp.endPoint = D2D1::Point2F(tile.rect.right, tile.rect.bottom);
+          if (SUCCEEDED(rt->CreateLinearGradientBrush(lp, coll.Get(), lg.GetAddressOf()))) {
+            rt->FillRoundedRectangle(tile, lg.Get());
+          }
         }
       }
+      brush->SetColor(Rgba(255, 255, 255, 0.07f));
+      rt->FillRoundedRectangle(tile, brush.Get());
+      brush->SetColor(Rgba(255, 255, 255, 0.34f));
+      rt->DrawRoundedRectangle(tile, brush.Get(), 1.0f);
     }
-    brush->SetColor(Rgba(255, 255, 255, 0.07f));
-    rt->FillRoundedRectangle(tile, brush.Get());
-    brush->SetColor(Rgba(255, 255, 255, 0.34f));
-    rt->DrawRoundedRectangle(tile, brush.Get(), 1.0f);
 
     const float tileH = (float)(iconRect.bottom - iconRect.top);
     const float micro = tileWpx / 4.0f;
