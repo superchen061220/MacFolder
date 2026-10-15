@@ -249,8 +249,14 @@ void FolderWindow::PrepareForInteraction() {
   //   捕获在收起时由 ReleaseInteraction() 释放（拖动也共用同一收敛点 SyncCapture）。
   captureFallback_ = true;
   SyncCapture();
+  // ⚠ 2026-10-15：必须记录**捕获是否真的拿到**（`SetCapture` 的返回值/`GetCapture()` 才作数）。
+  //   背景窗口的 SetCapture 可能不被系统受理；若我们只乐观地置 `captureHeld_=true`，
+  //   就会出现"既收不到窗外一击、也收不到 WM_CAPTURECHANGED"⇒ 面板永远收不起来。
+  //   这条日志是把该假设变成**实测**的唯一手段（排障时先看它）。
+  const bool reallyHeld = (GetCapture() == hwnd_);
   Log::Info(std::wstring(L"FolderWindow: 展开获取交互 → 激活=") + (active ? L"成功" : L"被拒") +
-            L"（**无条件持有捕获**以可靠判定「面板外点击」）");
+            L"（**无条件持有捕获**以可靠判定「面板外点击」）捕获=" +
+            (reallyHeld ? L"已拿到" : L"未拿到(系统未受理)"));
 }
 
 void FolderWindow::ReleaseInteraction() {
@@ -1027,8 +1033,25 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5）");
       } else if (part == HitPart::Panel) {
         // 面板空白处单击 —— 设计-v4 §3 未定义动作，保持"不收起"（避免误触收起）。
-        // "面板外点击收起"由 WM_ACTIVATE/WM_KILLFOCUS 负责（见下），不由本分支负责。
         Log::Info(L"FolderWindow: 单击面板空白（无动作）");
+      } else {
+        // ---- 2026-10-15 回归修复（用户上报「又出现了以前点击其他地方无法收起的 bug」）----
+        // part == HitPart::None ⇒ 这一击落在**挂件几何之外**。
+        //
+        // 为什么必须有这条分支：展开态我们**无条件持有鼠标捕获**（KI-106 的修法），
+        //   于是"点窗外"的那一击会**先送到我们这里**（WM_LBUTTONDOWN，坐标为窗外），
+        //   而不是交给别的窗口再回送 WM_CAPTURECHANGED。旧代码只认 WM_CAPTURECHANGED，
+        //   又没有 None 分支 ⇒ 这一击被**静默吞掉**，面板收不起来。
+        //   （这正是"以前那个 bug"复现的机制：不是旧逻辑退化了，而是捕获路径改变了
+        //     一击的投递对象，而"窗外一击"这一侧从来没写。）
+        //
+        // 语义：展开态点到窗外 ⇒ 收起（与 WM_CAPTURECHANGED 那条路**同一语义**，
+        //   两条路互补：收到一击时走这里；捕获被夺走时走那里）。
+        if (expanded_) {
+          Log::Info(std::wstring(L"FolderWindow: 面板外点击（捕获期内收到窗外一击）→ 收起 [pt=(") +
+                    std::to_wstring(pt.x) + L"," + std::to_wstring(pt.y) + L")]");
+          SetExpanded(false);
+        }
       }
       return 0;
     }

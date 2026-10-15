@@ -1561,6 +1561,41 @@ int RunTestWidget(const std::wstring& outDir) {
             std::wstring(L"展开=") + (exp3 ? L"1" : L"0") + L" 原持有捕获=" +
                 (hadCapture ? L"1" : L"0") + L" expanded=" + (widget.expanded() ? L"1" : L"0"));
 
+      // ③-b ★ 2026-10-15 回归守卫（用户上报「又出现点击其他地方无法收起」）：
+      //   展开态持有捕获时，"点窗外"的一击会**直接送到我们这里**（WM_LBUTTONDOWN，
+      //   坐标为窗外），而不是走 WM_CAPTURECHANGED。旧代码**没有 None 分支** ⇒ 一击被吞掉。
+      //   本用例把"窗外一击"真的投进来，断言必须收起。
+      //   ⚠ 破坏方式（门禁 0）：删掉 WM_LBUTTONDOWN 里的 `else { if (expanded_) SetExpanded(false); }`
+      //     ⇒ 本条必须报红。
+      {
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        widget.SetExpanded(true);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        const bool expB = widget.expanded();
+        // 构造"窗外"坐标：窗口矩形右下角再外推 200px，再换成客户区坐标投递
+        const RECT wr0 = widget.rect();
+        POINT outside{wr0.right + 200, wr0.bottom + 200};
+        POINT client = outside;
+        ScreenToClient(h, &client);
+        PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON,
+                     MAKELPARAM((short)client.x, (short)client.y));
+        {
+          const DWORD t0 = GetTickCount();
+          while (GetTickCount() - t0 < 60) {
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            Sleep(4);
+          }
+        }
+        Check(L"面板外点击收起：捕获期内收到**窗外一击** → 收起（回归守卫）",
+              expB && !widget.expanded(),
+              std::wstring(L"窗外坐标=(") + std::to_wstring(outside.x) + L"," +
+                  std::to_wstring(outside.y) + L") 客户端=(" + std::to_wstring(client.x) + L"," +
+                  std::to_wstring(client.y) + L") expanded=" +
+                  (widget.expanded() ? L"1" : L"0") + L"（应 0）");
+      }
+
       // ④ 负向：**收起态**失活不得触发任何动作
       widget.SetExpanded(false);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
