@@ -1,0 +1,31 @@
+=== P0 复现：展开后自动收起 · 2026-10-15 15:40:42 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+日志起点字节 = 5763428
+已启动 MacFolder pid=29656
+启动后前台 = hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+
+请在接下来的 20 秒内：用鼠标单击桌面上那个文件夹小方块一次（展开），然后什么都不要点。
+脚本会每秒采样前台窗口，并读取产品日志判断是否发生了"自动收起"。
+
+t= 1s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 2s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 3s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 4s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 5s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 6s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 7s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 8s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t= 9s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=10s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=11s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=12s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=13s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=14s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=15s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=16s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=17s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=18s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=19s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+t=20s  前台: hwnd=2229910 cls=Chrome_WidgetWin_1 pid=22504 proc=DeepSeek Harness
+
+=== 本次新增的产品日志（相关行）===

@@ -244,10 +244,19 @@ void FolderWindow::PrepareForInteraction() {
   SetForegroundWindow(hwnd_);
   SetFocus(hwnd_);
   const bool active = (GetForegroundWindow() == hwnd_) || (GetActiveWindow() == hwnd_);
-  captureFallback_ = !active;
+  // ---- 2026-10-15 P0 修复：展开态**始终**持有鼠标捕获 ----
+  // 为什么不再"仅在激活失败时才兜底"：
+  //   修复前逻辑是 `captureFallback_ = !active` —— 激活**看似成功**时就不设捕获；
+  //   但如 WM_ACTIVATE 分支所述，这个"成功"会被系统回滚（我们并非由真实用户输入取得前台）。
+  //   于是既没有可靠的激活、又没持有捕获 ⇒ "点窗外收起"失去唯一可靠信号，
+  //   只能退回去依赖 WA_INACTIVE —— 那正是误收起的原因。
+  //   ⇒ 展开态**无条件**持有捕获：WM_CAPTURECHANGED 由真实的下一击产生，
+  //     与激活状态无关，是"面板外点击"唯一可靠的判据。
+  //   捕获在收起时由 ReleaseInteraction() 释放（拖动也共用同一收敛点 SyncCapture）。
+  captureFallback_ = true;
   SyncCapture();
   Log::Info(std::wstring(L"FolderWindow: 展开获取交互 → 激活=") + (active ? L"成功" : L"被拒") +
-            (captureFallback_ ? L"（改用 SetCapture 兜底）" : L""));
+            L"（**无条件持有捕获**以可靠判定「面板外点击」）");
 }
 
 void FolderWindow::ReleaseInteraction() {
@@ -864,16 +873,41 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     // ⚠ 只在**展开态**收起：收起态挂件常驻桌面且带 WS_EX_NOACTIVATE 不抢焦点，
     //   在那里收开会把"点一下别的窗口就消失"这种荒谬行为装进去。
     case WM_ACTIVATE:
+      // ---- 2026-10-15 P0 修复（用户上报"展开后小窗口立刻消失"）----
+      // 症状（%APPDATA%\MacFolder\MacFolder-20261015.log 实证）：
+      //   15:02:35.640 单击图标块 → 切换展开态 / 展开获取交互 → 激活=成功
+      //   15:02:36.367 面板外点击（失去激活）→ 收起        ← 727ms 后，用户**没点任何地方**
+      // 同型在 15:02:31 也发生（展开 → 0.4s 后收起）。表现就是"面板闪一下就没了"。
+      //
+      // 根因：**「失去激活」不是「用户点了别处」的可靠信号。**
+      //   本窗口是 WS_EX_NOACTIVATE 的桌面常驻挂件，展开时才临时摘掉该样式并
+      //   SetForegroundWindow 申请前台。用户的那次点击落在**桌面**上，我们并非
+      //   由真实用户输入合法取得前台 ⇒ 系统会在随后的消息回合里**回滚**这次前台变更，
+      //   送来一个 WA_INACTIVE。它表达的是"我们没被真正激活"，而**不是**"用户点了窗外"。
+      //   本机另有动态壁纸/桌面工具（NeXuS/NxDock）也会周期性抢前台，同型误判同样成立。
+      //
+      // 修法：展开态的"点击窗外收起"**只**认 SetCapture 那条路（WM_CAPTURECHANGED，
+      //   见下方分支）—— 它由真实的下一击产生，不依赖激活状态，因此不会误触发。
+      //   WA_INACTIVE 仅记录、**不再收起**（保留日志便于日后排障与回归观察）。
       if (LOWORD(wp) == WA_INACTIVE && expanded_) {
-        Log::Info(L"FolderWindow: 面板外点击（失去激活）→ 收起");
-        SetExpanded(false);
+        HWND fg = GetForegroundWindow();
+        wchar_t cls[128]{};
+        if (fg) GetClassNameW(fg, cls, 127);
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        Log::Info(std::wstring(L"FolderWindow: 收到 WA_INACTIVE（**不收起**，仅记录）[新前台 cls=") +
+                  (cls[0] ? cls : L"(无)") + L" pid=" + std::to_wstring(pid) + L" 我们pid=" +
+                  std::to_wstring((long long)GetCurrentProcessId()) + L" 持有捕获=" +
+                  (captureHeld_ ? L"1" : L"0") + L"]");
       }
       return 0;
 
     case WM_KILLFOCUS:
+      // 同上：焦点丢失同样不是"用户点了窗外"的证据（它还会被系统自身的前台回滚触发）。
+      //   键盘输入的正确前提是**持有焦点**，但这属于"键盘是否可用"的问题，
+      //   不应该用"收起面板"来应答 —— 否则一次无关的焦点抖动就会关掉用户正在看的面板。
       if (expanded_) {
-        Log::Info(L"FolderWindow: 失去键盘焦点 → 收起");
-        SetExpanded(false);
+        Log::Info(L"FolderWindow: 收到 WM_KILLFOCUS（**不收起**，仅记录）");
       }
       return 0;
 

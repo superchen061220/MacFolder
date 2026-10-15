@@ -1,0 +1,25 @@
+=== P0 修复双向证明 ===
+时间: 2026-10-15 15:44:52
+
+[控制组] 现状（已修）—— 期望：门禁全绿
+  build rc=0
+  --test-widget exit=0 非自证FAIL=0
+  [OK] 控制组全绿
+
+[实验组] 注入破坏：WA_INACTIVE 改回"收起"（旧行为）
+  破坏前 sha256 = 35236CEDE54ACED21D87D042DA87402CB74203165F023FFD7CF1D5940F000902
+  锚点出现次数 = 1
+  已注入破坏
+  build rc=0（破坏后仍须能构建）
+  --test-widget exit=2 非自证FAIL=1
+    FAIL 面板外点击收起：WM_ACTIVATE(WA_INACTIVE) **不**收起（修 P0：展开后被系统回滚误判）  expanded=0（应保持 1）
+  [OK] 破坏被断言抓到（门禁报红）
+
+[还原] 按 sha256 逐字节还原
+  还原后 sha256 = 35236CEDE54ACED21D87D042DA87402CB74203165F023FFD7CF1D5940F000902
+  与破坏前一致: 是
+  build rc=0
+  --test-widget exit=0 非自证FAIL=0
+  [ OK ] 还原后回绿
+
+=== PROOF: PASS（破坏能红、还原能绿） ===

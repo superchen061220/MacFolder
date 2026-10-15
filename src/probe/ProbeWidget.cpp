@@ -1485,7 +1485,12 @@ int RunTestWidget(const std::wstring& outDir) {
           std::to_wstring((uintptr_t)GetForegroundWindow()) + L" capture=" +
           std::to_wstring((uintptr_t)GetCapture()));
 
-      // ① 失去键盘焦点（点到别的窗口）→ 必须收起
+      // ① 失去键盘焦点 → **不得**收起（2026-10-15 P0 修复后的新契约）
+      //   旧断言期望"失去焦点 ⇒ 收起"，而正是这条逻辑让用户的面板闪一下就消失：
+      //   本窗口是桌面常驻挂件，展开时的前台申请会被系统回滚，随之送来的
+      //   WM_KILLFOCUS / WA_INACTIVE 表达的是"我们没被真正激活"，
+      //   **不是**"用户点了窗外" ⇒ 拿它当收起信号必然误触发（用户上报的现象）。
+      //   新契约：收起只认 SetCapture 那条路（见 ③），本条改为**反向断言**。
       const bool wasExpanded = widget.expanded();
       PostMessageW(h, WM_KILLFOCUS, 0, 0);
       {
@@ -1496,11 +1501,11 @@ int RunTestWidget(const std::wstring& outDir) {
           Sleep(4);
         }
       }
-      Check(L"面板外点击收起：WM_KILLFOCUS → 收起",
-            wasExpanded && !widget.expanded(),
-            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
+      Check(L"面板外点击收起：WM_KILLFOCUS **不**收起（失去焦点不是「点了窗外」的证据）",
+            wasExpanded && widget.expanded(),
+            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0") + L"（应保持 1）");
 
-      // ② 失活（WA_INACTIVE）→ 必须收起
+      // ② 失活（WA_INACTIVE）→ **不得**收起（同上；这是用户上报 P0 的直接触发路径）
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       const bool exp2 = widget.expanded();
@@ -1513,9 +1518,9 @@ int RunTestWidget(const std::wstring& outDir) {
           Sleep(4);
         }
       }
-      Check(L"面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起",
-            exp2 && !widget.expanded(),
-            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
+      Check(L"面板外点击收起：WM_ACTIVATE(WA_INACTIVE) **不**收起（修 P0：展开后被系统回滚误判）",
+            exp2 && widget.expanded(),
+            std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0") + L"（应保持 1）");
 
       // ③ ★ 捕获转移（契约第 1 条路 SetCapture）—— **不依赖激活状态**，
       //    这正是"展开后直接点别处"在**激活被拒**时唯一可靠的通路。
