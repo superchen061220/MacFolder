@@ -228,6 +228,11 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   //     块那么大、面板矩形远在视口之外 ⇒ 定序帧 p=0 是一张**空白图**（PNG 仅 144 字节）。
   if (!hasVp || !hasBlk || p >= 0.999) return RenderPass(in, surface);
 
+  // ⚠ 2026-10-15（修"收回 bug"）：收起动画里 progress 0→1 是"大 → 小"，
+  //   而两条权重曲线与"内容端点插值"都是按"小 → 大"定义的（块在前、面板在后）
+  //   ⇒ 必须**反过来查**，否则内容交接方向会与窗口生长方向相反（观感很乱）。
+  const double pc = in.morphReversed ? (1.0 - p) : p;
+
   // ---- KI-128 B：形变期"单一内容趟" ----
   // 为什么（用户实测「抽动还有压缩」的根治）：原实现是**两趟内容交叉淡变**（块趟的 3×3 微预览
   //   ↔ 面板趟的带标签条目）。两趟是**不同布局**，即使等比对齐尺寸也会"重影"。
@@ -240,14 +245,12 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     s.collapsed = false;
     s.expandProgress = 1.0;              // 不在 RenderPass 里再施加旧的缩放/淡变
     s.morphFillFrom = in.layout.panel;   // 容器用"面板 → 窗口"的铺满变换（KI-124）
-    s.morphT = p;                        // 插值进度（morphBlockRect 仍在，用作起点）
+    // ⚠ 插值进度必须**与内容交接同向** ⇒ 用 pc（收起时 = 1-p）。
+    //   漏掉这一条 = 收起时图标反而在"长大" ⇒ 用户实测「收缩过程中内部会出现混乱」的根因，已修。
+    s.morphT = pc;
     return RenderPass(s, surface);
   }
 
-  // ⚠ 2026-10-15（修"收回 bug"）：收起动画里 progress 0→1 是"大 → 小"，
-  //   而下面两条曲线是按"小 → 大"定义的（块在前、面板在后）⇒ 必须**反过来查**，
-  //   否则内容交接方向会与窗口生长方向相反（观感：面板先淡出、块后出现，很乱）。
-  const double pc = in.morphReversed ? (1.0 - p) : p;
   const float ba = BlockAlphaFor(pc);
   const float pa = PanelAlphaFor(pc);
 

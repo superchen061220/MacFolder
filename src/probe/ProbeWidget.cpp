@@ -2136,6 +2136,45 @@ int RunTestWidget(const std::wstring& outDir) {
           L"win=" + RectStr(widget.rect()) + L" 收起=" + RectStr(wc));
     widget.SetExpanded(false);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+    // ---- KI-129 诊断：收起全程的**窗口轨迹**（判"是窗口在跳，还是内容在跳"）----
+    // 用户实测上报：「在角落收起时，首先会以中心收缩，然后再向角落方向**一瞬间移动**（抽动）」。
+    // 把窗口矩形（尺寸@中心）逐帧记下来：展开态在角落会被工作区 clamp 推开 ⇒ 两端中心相距很远；
+    //   线性插值不该出现"停住再跳"，有跳就在这里看得见。
+    {
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const RECT weTr = widget.rect();
+      widget.SetExpanded(false);
+      std::wstring tr;
+      int fr = 0;
+      RECT prev{};
+      long long jump = 0;
+      while (widget.animating() && fr < 300) {
+        if (widget.TickAnimation()) {
+          const RECT r = widget.rect();
+          const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+          if (fr > 0) {
+            const long long d = llabs((long long)cx - ((long long)prev.left + prev.right) / 2) +
+                                llabs((long long)cy - ((long long)prev.top + prev.bottom) / 2);
+            if (d > jump) jump = d;
+          }
+          if (fr < 10 || fr % 4 == 0) {
+            tr += L"#" + std::to_wstring(fr) + L"(" + std::to_wstring(r.right - r.left) + L"x" +
+                  std::to_wstring(r.bottom - r.top) + L"@" + std::to_wstring(cx) + L"," +
+                  std::to_wstring(cy) + L") ";
+          }
+          prev = r;
+          ++fr;
+        }
+        Sleep(2);
+      }
+      Row(L"     收起轨迹：展开=" + RectStr(weTr) + L" → 末帧=" + RectStr(prev));
+      Row(L"     " + tr);
+      Row(L"     相邻帧窗口中心位移最大值=" + std::to_wstring(jump) +
+          L"px（远大于每帧应有位移 ⇒ 有跳）");
+      Check(L"收起：轨迹帧数 ≥3（诊断有效）", fr >= 3, L"frames=" + std::to_wstring(fr));
+    }
   }
 
   // ================= 负向自证 =================
