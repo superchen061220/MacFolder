@@ -535,7 +535,7 @@ int RunTestWidget(const std::wstring& outDir) {
   }
 
   // ================= ⑤ 动画（B4 切片 4） =================
-  Row(L"\n## 动画（展开 300ms / 收起 220ms）");
+  Row(L"\n## 动画（展开 500ms / 收起 360ms —— D30 契约变更后）");
   {
     // ★★ 2026-10-14 关键前置：本机 `SPI_GETCLIENTAREAANIMATION` **实测 = 0**
     //   （设置→辅助功能→视觉效果→"动画效果"关闭；与注册表 MinAnimate=1 是**两个**设置，
@@ -574,7 +574,7 @@ int RunTestWidget(const std::wstring& outDir) {
               std::to_wstring(widget.framesInWindow()));
   }
   {
-    // 收起动画（220ms）
+    // 收起动画（360ms —— D30 契约变更后）
     widget.animatorForTest().SetAnimationsEnabledForTest(true);
     widget.ResetFrameStats();
     const bool started = widget.SetExpanded(false);
@@ -591,23 +591,24 @@ int RunTestWidget(const std::wstring& outDir) {
   // ================= ⑤-c 缓动曲线正确性（2026-10-14 修正的回归门）=================
   // 为什么必须单独立段：旧实现 `1-(1-t)^3` 把**参数式 y(t)** 当成了 CSS 的
   //   "**x 处的 y**"，最大偏差 0.2658 进度（≈80ms/300ms，出现在 x≈0.18）。
-  //   期望值来自**独立复算**（tools/recheck/measure-easing.py；子代理又用第二套方法互证）：
-  //     0.2→0.752126  0.4→0.939756  0.6→0.987965  0.8→0.998891
+  //   ⚠ 2026-10-15 契约变更（D30）：展开曲线改为 `cubic-bezier(.4,0,.2,1)`、时长 500ms。
+  //     本段的期望值**同步更新**为独立复算值（tools/recheck/mock-transition-timing.py 的求解器）：
+  //     0.2→0.133947  0.4→0.613595  0.6→0.875968  0.8→0.975268
   Row(L"\n## 缓动曲线（cubic-bezier 语义：x 处的 y，而非 y(t)）");
   {
     struct Case { double x; double want; };
-    // 展开 cubic-bezier(.16,1,.3,1)：四个独立复算点
-    const Case expand[] = {{0.2, 0.752126}, {0.4, 0.939756}, {0.6, 0.987965}, {0.8, 0.998891}};
+    // 展开 cubic-bezier(.4,0,.2,1)：四个独立复算点（500ms，Material standard）
+    const Case expand[] = {{0.2, 0.133947}, {0.4, 0.613595}, {0.6, 0.875968}, {0.8, 0.975268}};
     for (const Case& c : expand) {
-      const double got = mf::Animator::EaseWith(c.x, 0.16, 1.0, 0.3, 1.0);
-      const std::wstring nm = L"展开曲线 cubic-bezier(.16,1,.3,1) @ x=" + std::to_wstring(c.x);
+      const double got = mf::Animator::EaseWith(c.x, 0.4, 0.0, 0.2, 1.0);
+      const std::wstring nm = L"展开曲线 cubic-bezier(.4,0,.2,1) @ x=" + std::to_wstring(c.x);
       Check(nm.c_str(),
             std::fabs(got - c.want) < 1e-5,
             L"实测=" + std::to_wstring(got) + L" 期望=" + std::to_wstring(c.want));
     }
     // 与"旧实现"必须**可区分**：若有人改回 1-(1-t)^3，下面这条必须报红
     {
-      const double bez = mf::Animator::EaseWith(0.2, 0.16, 1.0, 0.3, 1.0);
+      const double bez = mf::Animator::EaseWith(0.2, 0.4, 0.0, 0.2, 1.0);
       const double oldImpl = 1.0 - std::pow(1.0 - 0.2, 3.0);
       Check(L"展开曲线与旧实现 1-(1-t)^3 可区分（@x=0.2 差 >0.2）",
             std::fabs(bez - oldImpl) > 0.2,
@@ -623,7 +624,7 @@ int RunTestWidget(const std::wstring& outDir) {
     for (int which = 0; which < 3; ++which) {
       const wchar_t* nm = (which == 0) ? L"展开" : (which == 1) ? L"收起" : L"翻页";
       double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-      if (which == 0) { x1 = 0.16; y1 = 1.0; x2 = 0.3; y2 = 1.0; }
+      if (which == 0) { x1 = 0.4; y1 = 0.0; x2 = 0.2; y2 = 1.0; }
       else if (which == 1) { x1 = 0.4; y1 = 0.0; x2 = 0.6; y2 = 1.0; }
       else { x1 = 0.0; y1 = 0.0; x2 = 0.58; y2 = 1.0; }
       const double e0 = mf::Animator::EaseWith(0.0, x1, y1, x2, y2);
@@ -645,7 +646,7 @@ int RunTestWidget(const std::wstring& outDir) {
     {
       double ymax = -1e9;
       for (int i = 0; i <= 10000; ++i) {
-        const double yv = mf::Animator::EaseWith(i / 10000.0, 0.16, 1.0, 0.3, 1.0);
+        const double yv = mf::Animator::EaseWith(i / 10000.0, 0.4, 0.0, 0.2, 1.0);
         if (yv > ymax) ymax = yv;
       }
       Check(L"展开曲线无过冲（y 最大值恰为 1.0，非弹簧）", ymax <= 1.0 + 1e-9 && ymax > 0.999,
@@ -656,7 +657,7 @@ int RunTestWidget(const std::wstring& outDir) {
       const double bad = mf::Animator::EaseWith(0.5, 1.5, 0.0, 0.5, 1.0);
       Check(L"对抗性输入：x 控制点越界 → 退化为线性且非 NaN",
             !std::isnan(bad) && std::fabs(bad - 0.5) < 1e-12, L"实测=" + std::to_wstring(bad));
-      const double nanIn = mf::Animator::EaseWith(std::nan(""), 0.16, 1.0, 0.3, 1.0);
+      const double nanIn = mf::Animator::EaseWith(std::nan(""), 0.4, 0.0, 0.2, 1.0);
       Check(L"对抗性输入：传入 NaN → 不产生未定义值",
             !std::isnan(nanIn), L"实测=" + std::to_wstring(nanIn));
     }
@@ -670,10 +671,11 @@ int RunTestWidget(const std::wstring& outDir) {
     {
       struct PathCase { mf::AnimKind kind; const wchar_t* nm; double x; double want; };
       const PathCase cases[] = {
-          {mf::AnimKind::Expand, L"展开", 0.2, 0.752126},
-          {mf::AnimKind::Expand, L"展开", 0.4, 0.939756},
-          {mf::AnimKind::Expand, L"展开", 0.6, 0.987965},
-          {mf::AnimKind::Expand, L"展开", 0.8, 0.998891},
+          // 展开 500ms cubic-bezier(.4,0,.2,1)：独立复算点（D30 契约变更后的期望值）
+          {mf::AnimKind::Expand, L"展开", 0.2, 0.133947},
+          {mf::AnimKind::Expand, L"展开", 0.4, 0.613595},
+          {mf::AnimKind::Expand, L"展开", 0.6, 0.875968},
+          {mf::AnimKind::Expand, L"展开", 0.8, 0.975268},
           // 收起 cubic-bezier(.4,0,.6,1)：中心对称 ⇒ x=0.5 处 0.5（与展开曲线可区分）
           {mf::AnimKind::Collapse, L"收起", 0.5, 0.500000},
           // 翻页 ease-out = cubic-bezier(0,0,.58,1)：独立复算值（tools/recheck/measure-easing.py）
@@ -694,11 +696,12 @@ int RunTestWidget(const std::wstring& outDir) {
         Check(nm.c_str(), std::fabs(got - c.want) < 1e-5,
               L"实测=" + std::to_wstring(got) + L" 期望=" + std::to_wstring(c.want));
       }
-      // 时长分派也是产品行为（300/220/220 三条），一并从**实例**读，避免只读常量
+      // 时长分派也是产品行为（500/360/220 三条 —— 2026-10-15 D30 后的值），
+      //   一并从**实例**读，避免只读常量
       {
         struct DurCase { mf::AnimKind kind; const wchar_t* nm; int want; };
-        const DurCase durs[] = {{mf::AnimKind::Expand, L"展开", 300},
-                                {mf::AnimKind::Collapse, L"收起", 220},
+        const DurCase durs[] = {{mf::AnimKind::Expand, L"展开", 500},
+                                {mf::AnimKind::Collapse, L"收起", 360},
                                 {mf::AnimKind::Page, L"翻页", 220}};
         for (const DurCase& d : durs) {
           mf::Animator a;
@@ -733,10 +736,10 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"默认口径：动画为开（不跟随系统「动画效果」）", fresh.animationsEnabled(),
             std::wstring(L"本机系统动画=") + (sysAnim ? L"开" : L"关") +
                 L" 但默认仍应为开；实测=" + (fresh.animationsEnabled() ? L"开" : L"关（回归！）"));
-      // 时长必须真的是 300ms（而不是被系统设置归零）——必须有 Start 才有意义
+      // 时长必须真的是 500ms（而不是被系统设置归零）——必须有 Start 才有意义
       fresh.Start(mf::AnimKind::Expand);
-      Check(L"默认口径：展开时长 = 300ms（未被系统设置归零）", fresh.durationMs() == 300,
-            L"durationMs=" + std::to_wstring(fresh.durationMs()) + L"（期望 300）");
+      Check(L"默认口径：展开时长 = 500ms（未被系统设置归零）", fresh.durationMs() == 500,
+            L"durationMs=" + std::to_wstring(fresh.durationMs()) + L"（期望 500）");
       fresh.Stop();
     }
 
@@ -759,8 +762,8 @@ int RunTestWidget(const std::wstring& outDir) {
     // ③ 显式打开：时长必须恢复（证明上面"归零"确实是开关的效果，而不是恒为 0 的死值）
     widget.animatorForTest().SetAnimationsEnabledForTest(true);
     widget.SetExpanded(true);
-    Check(L"显式打开：展开时长恢复 300ms（对照，证归零不是恒 0）",
-          widget.animatorForTest().durationMs() == 300,
+    Check(L"显式打开：展开时长恢复 500ms（对照，证归零不是恒 0）",
+          widget.animatorForTest().durationMs() == 500,
           L"durationMs=" + std::to_wstring(widget.animatorForTest().durationMs()));
     widget.SetExpanded(false);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
@@ -2035,7 +2038,7 @@ int RunTestWidget(const std::wstring& outDir) {
     const RECT wc = widget.layout().collapsedWidgetRect;
     const int ew = we.right - we.left, eh = we.bottom - we.top;
     const int cw = wc.right - wc.left, ch = wc.bottom - wc.top;
-    widget.SetExpanded(false);                 // 开始收起（220ms）
+    widget.SetExpanded(false);                 // 开始收起（360ms，D30 后）
     // ---- 判别性断言（弱断言教训）：只断言"中途尺寸介于两端"**无法**区分方向错误 ----
     //   实测：把反向插值去掉（t=progress）后，"介于两端"依然成立 ⇒ 那条断言是弱的。
     //   真正的判别点在**动画开头**：收起刚启动时窗口必须**仍在展开态附近**

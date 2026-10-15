@@ -62,28 +62,32 @@ for ($i = 1; $i -le $Runs; $i++) {
   if (-not $p.HasExited) { try { $p.Kill($true) } catch {} }
   Start-Sleep -Milliseconds 400
   $txt = Read-New $start
-  # 展开动画：kind=1（含帧诊断字段；旧版日志没有那几项，故用可选组匹配）
-  $m = [regex]::Matches($txt, 'FolderWindow: 动画结束 kind=1 frames=(\d+)(?: 平均帧耗时=([\d.]+)ms 最大=([\d.]+)ms 平均间隔=([\d.]+)ms 最大=([\d.]+)ms)?')
+  # 展开动画：kind=1（含**时长**与帧诊断字段；旧版日志没有那几项，故用可选组匹配）
+  $m = [regex]::Matches($txt, 'FolderWindow: 动画结束 kind=1 时长=(\d+)ms frames=(\d+)(?: 平均帧耗时=([\d.]+)ms 最大=([\d.]+)ms 平均间隔=([\d.]+)ms 最大=([\d.]+)ms)?')
   if ($m.Count -gt 0) {
     $g = $m[$m.Count - 1]
-    $n = [int]$g.Groups[1].Value
+    $dur = [int]$g.Groups[1].Value
+    $n = [int]$g.Groups[2].Value
     $frames += $n
     $rows += [pscustomobject]@{
-      Run = $i; Frames = $n
-      AvgWork = $g.Groups[2].Value; MaxWork = $g.Groups[3].Value
-      AvgIv = $g.Groups[4].Value; MaxIv = $g.Groups[5].Value
+      Run = $i; Frames = $n; Dur = $dur
+      AvgWork = $g.Groups[3].Value; MaxWork = $g.Groups[4].Value
+      AvgIv = $g.Groups[5].Value; MaxIv = $g.Groups[6].Value
     }
-    Emit ("  轮 {0}: frames={1} 平均帧耗时={2}ms 最大={3}ms 平均间隔={4}ms 最大={5}ms" -f `
-          $i, $n, $g.Groups[2].Value, $g.Groups[3].Value, $g.Groups[4].Value, $g.Groups[5].Value)
+    Emit ("  轮 {0}: 时长={1}ms frames={2} 平均帧耗时={3}ms 最大={4}ms 平均间隔={5}ms 最大={6}ms" -f `
+          $i, $dur, $n, $g.Groups[3].Value, $g.Groups[4].Value, $g.Groups[5].Value, $g.Groups[6].Value)
   } else {
     Emit ("  轮 {0}: 未采到展开动画（跳过）" -f $i)
   }
 }
 if ($frames.Count -gt 0) {
   $avg = ($frames | Measure-Object -Average).Average
-  Emit ("展开动画帧数: {0} 轮 = [{1}]  平均={2:N1}" -f $frames.Count, ($frames -join ','), $avg)
-  Emit ("  实测显示 {0}Hz ⇒ 300ms 上限 ≈ {1} 帧；达成率={2:P0}（换算帧率 ≈ {3:N0} fps）" -f `
-        $hz, $idealFrames, ($avg / $idealFrames), ($avg / 0.3))
+  # 上限必须按**该段动画的实际时长**算（时长随契约变：D30 后展开 = 500ms）
+  $dur = if ($rows.Count -gt 0) { $rows[-1].Dur } else { 500 }
+  $idealFrames = [math]::Round($dur / (1000.0 / $hz), 1)
+  Emit ("展开动画帧数: {0} 轮 = [{1}]  平均={2:N1}（动画时长 {3}ms）" -f $frames.Count, ($frames -join ','), $avg, $dur)
+  Emit ("  实测显示 {0}Hz ⇒ {1}ms 的物理上限 ≈ {2} 帧；达成率={3:P0}（换算帧率 ≈ {4:N0} fps）" -f `
+        $hz, $dur, $idealFrames, ($avg / $idealFrames), ($avg / ($dur / 1000.0)))
   Emit ''
   Emit '判据说明（B7c）：**平均帧耗时 vs 平均间隔** 的差额就是"在等下一次唤醒"的时间。'
   Emit '  差额大 ⇒ 瓶颈在唤醒节拍（定时器粒度/vsync 对齐），不在计算量。'

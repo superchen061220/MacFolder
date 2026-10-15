@@ -180,7 +180,7 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
     if (trialMode) {
       widget.SetExpanded(true);
       mf::Log::Info(L"—— B4 试用模式 ——");
-      mf::Log::Info(L"· 单击图标块：展开 / 收起（300ms 动画）");
+      mf::Log::Info(L"· 单击图标块：展开 / 收起（展开 500ms 动画，D30 后）");
       mf::Log::Info(L"· Esc：收起");
       mf::Log::Info(L"· 1-9：启动当前页第 N 项（日志可见，真启动归 B5）");
       mf::Log::Info(L"· PageUp / PageDown 或 ← / →：翻页");

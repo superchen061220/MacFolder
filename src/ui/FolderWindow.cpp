@@ -305,7 +305,7 @@ void FolderWindow::SetItems(std::vector<Item> items) {
 bool FolderWindow::SetExpanded(bool on) {
   if (expanded_ == on) return false;
   expanded_ = on;
-  // 切片 4：状态切换交给动画推进（设计 §4：展开 300ms / 收起 220ms）。
+  // 切片 4：状态切换交给动画推进（设计 §4；**2026-10-15 D30 起：展开 500ms / 收起 360ms**）。
   //   注意**不要在这里 RelayoutAndRedraw()** —— 那会让窗口瞬间跳到终态，动画就看不见了。
   //   首帧由 TickAnimation() 触发；若调用方不走消息循环（探针），它必须自己 Tick。
   anim_.Start(on ? AnimKind::Expand : AnimKind::Collapse);
@@ -522,11 +522,13 @@ bool FolderWindow::TickAnimation() {
     // ⚠ 2026-10-15（B7c）：把**平均帧耗时/平均帧间隔**一并落进日志 —— 判"帧数被什么限制"
     //   要看的是这两个数：帧耗时小、间隔大 ⇒ 瓶颈在**唤醒节拍**（定时器粒度/vsync 对齐），
     //   不在计算量（v8 §B.5 原假设"瓶颈在每帧固定开销"就是被这组数否证的）。
-    wchar_t buf[320]{};
+    wchar_t buf[360]{};
     const double n = (framesInWindow_ > 0) ? (double)framesInWindow_ : 1.0;
-    swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
+    // 把**本段动画的时长**也打进去：帧数的"上限"取决于时长 × 刷新率，
+    //   工具（measure-fps.ps1）据此算达成率 —— 否则时长一改（D30: 300→500ms）达成率就成了假数。
+    swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d 时长=%dms frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
                      L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld",
-               (int)anim_.kind(), framesInWindow_, avgFrameMs(), maxFrameMs_,
+               (int)anim_.kind(), anim_.durationMs(), framesInWindow_, avgFrameMs(), maxFrameMs_,
                avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
                overBudgetFrames_);
     Log::Info(buf);

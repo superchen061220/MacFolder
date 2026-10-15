@@ -84,9 +84,17 @@ int Animator::durationMs() const {
   //   AdvanceTo 的 `dur <= 0` 分支天然把它变成"一帧落终态"。
   if (!animationsEnabled()) return 0;
   switch (kind_) {
-    case AnimKind::Expand: return 300;
-    case AnimKind::Collapse: return 220;
-    case AnimKind::Page: return 220;
+    // ---- 2026-10-15 用户诉求「做一个缓慢缩放的过渡效果」⇒ 契约变更（D30；UI-v6 §7）----
+    // 为什么必须**同时**改时长与曲线（实测证据，tools/recheck/mock-transition-timing.py）：
+    //   旧值 300ms + `cubic-bezier(.16,1,.3,1)` 在 **t=100ms 就走完 90%**、t=200ms 99%
+    //   ⇒ 观感不是"缓慢"，而是"前 100ms 一下弹开、后面 200ms 爬最后 10%"（前段极快是那条
+    //     曲线的性质：初速 dy/dx=6.25）。**只拉长时长不改曲线，仍然是"弹开"**（候选 B 实测：
+    //     450ms 时 t=100ms 仍走 79%）⇒ 故改为 500ms + `cubic-bezier(.4,0,.2,1)`：
+    //     t=100ms 13%、200ms 61%、300ms 88%、500ms 100%（真正的缓入-缓出，全程都在动）。
+    case AnimKind::Expand: return 500;
+    // 收起按 0.72 比例同步拉长（旧 220/300=0.73）：收得比展略快，但不再"啪一下收回"。
+    case AnimKind::Collapse: return 360;
+    case AnimKind::Page: return 220;   // 翻页不属于本次诉求，保持原值
     default: return 0;
   }
 }
@@ -195,9 +203,11 @@ double Animator::Ease(double t) const {
   if (t <= 0.0) return 0.0;
   if (t >= 1.0) return 1.0;
   switch (kind_) {
-    // 展开 300ms：cubic-bezier(.16,1,.3,1)（"近似弹簧"；实测单调无过冲，初速 dy/dx=6.25）
-    case AnimKind::Expand: return EaseWith(t, 0.16, 1.0, 0.3, 1.0);
-    // 收起 220ms：cubic-bezier(.4,0,.6,1)（标准 ease-in-out）
+    // 展开 500ms：cubic-bezier(.4,0,.2,1)（Material "standard" easing；先缓后匀、全程都在动）。
+    //   2026-10-15 契约变更（D30 / UI-v6 §7）：旧值 300ms + (.16,1,.3,1) 前段极快
+    //   （t=100ms 已 90%）—— 用户要的"缓慢缩放"必须换曲线，理由与实测见 durationMs() 处注释。
+    case AnimKind::Expand: return EaseWith(t, 0.4, 0.0, 0.2, 1.0);
+    // 收起 360ms：cubic-bezier(.4,0,.6,1)（标准 ease-in-out；曲线不变，只同步拉长时长）
     case AnimKind::Collapse: return EaseWith(t, 0.4, 0.0, 0.6, 1.0);
     // 翻页 220ms：ease-out = cubic-bezier(0,0,.58,1)（CSS 关键字 ease-out 的定义值）
     case AnimKind::Page: return EaseWith(t, 0.0, 0.0, 0.58, 1.0);
