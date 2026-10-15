@@ -22,6 +22,9 @@ constexpr wchar_t kClassName[] = L"MacFolder.FolderWidget";
 
 // 动画帧定时器（设计 §7.8：只在动画期间存在）
 constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
+// 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
+//   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由定时器粒度给出。
+constexpr UINT kAnimTimerMs = 1;
 
 bool g_classRegistered = false;
 
@@ -315,13 +318,18 @@ bool FolderWindow::SetExpanded(bool on) {
   //   必须显式激活；激活被系统拒绝时走 SetCapture 兜底（两条路都覆盖"面板外点击"）。
   if (on) PrepareForInteraction();
   else ReleaseInteraction();
-  // 动画帧定时器：只在动画期间存在（设计 §7.8）；16ms 一帧 ≈ 60fps
-  // ⚠ 2026-10-15（B7c）：**动画开始时清零帧统计** —— 否则它跨动画累加，
-  //   日志里的 frames 会变成"本进程所有动画之和"（实测：第二次动画打出 frames=19，
-  //   其实是 12+7），帧诊断数字随之失真。
+  // 动画帧定时器：只在动画期间存在（设计 §7.8）。
+  // ⚠ 2026-10-15（B7c 帧节拍实验）：请求 **1ms** 而不是 16ms。原因（实测）：
+  //   `SetTimer` 的**实际**节拍受系统定时器粒度限制（本机默认 ≈15.6ms），而请求值会被
+  //   **量化到粒度的整数倍** —— 请求 16ms ⇒ 实际落到 ~31.2ms（两个粒度周期），
+  //   再叠加 TickAnimation 内的 DwmFlush ⇒ 明文实测**平均间隔 26.7–31.5ms、只出 10–11 帧**。
+  //   请求 1ms 则每个粒度周期都会到期（≈15.6ms），且 WM_TIMER 是**合并**消息
+  //   （队列里已有就不再入队）⇒ 不会灌爆消息队列；单帧工作只有 ~9.4ms < 15.6ms，
+  //   于是节拍由"定时器粒度"给出、恰好接近一个刷新周期 ⇒ 帧数向 18（60fps）靠拢。
+  //   本改动**不动**系统定时器分辨率（不用 `timeBeginPeriod`），动画结束即 KillTimer。
   ResetFrameStats();
   ResetFrameIntervalStats();
-  SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
+  SetTimer(hwnd_, kAnimTimerId, kAnimTimerMs, nullptr);
   Log::Info(std::wstring(L"FolderWindow: 展开态 → ") + (on ? L"展开" : L"收起") +
             L" 包围盒=" + std::to_wstring(layout_.widget.right - layout_.widget.left) + L"x" +
             std::to_wstring(layout_.widget.bottom - layout_.widget.top));
@@ -339,7 +347,7 @@ bool FolderWindow::SetPage(int page) {
   RelayoutAndRedraw();
   ResetFrameStats();             // 同上：每次动画从零统计（B7c 帧诊断）
   ResetFrameIntervalStats();
-  SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
+  SetTimer(hwnd_, kAnimTimerId, kAnimTimerMs, nullptr);
   return true;
 }
 

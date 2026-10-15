@@ -1,0 +1,12 @@
+=== MacFolder gate run: tag=animrc-p2 at 2026-10-15 19:00:42 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 320323FDD56A7BCB094B63F752180859A9839DF387CE6076EA92D6FD6B0C83FA
+
+--- test-widget: exit=2 checks=172 fail=1 非自证FAIL行=1 [RED]
+    FAIL 居中放大（真窗口）：面板中心 ≈ 块中心（X，±1px）  块中心x=347 面板中心x=355
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=2 checks=51 fail=2 非自证FAIL行=2 [RED]
+    FAIL 居中放大：面板中心 == 块中心（X，±1px）  块中心x=848 面板中心x=856
+    FAIL 居中放大：左右留白相等（对称）  左=154 右=170
+
+=== RESULT: RED (有门禁报红) ===
