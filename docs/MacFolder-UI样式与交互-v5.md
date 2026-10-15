@@ -1,4 +1,4 @@
-# MacFolder UI 样式与交互逻辑设计 · v4（液态玻璃）
+# MacFolder UI 样式与交互逻辑设计 · v5（液态玻璃）
 
 > ## ⚠ v5 相对 v4 的变更（2026-10-15）
 > 本版**只改与"展开形态"相关的契约**，其余与 v4 逐字相同。变更来自决策
@@ -18,12 +18,12 @@
 
 | 项 | 值 |
 |---|---|
-| 版本 | v4（＝ v3 全文 + **设置面板 §5.1 的失效引用更正与生效时点标注、底部按钮落盘语义**；取代 v3） |
-| 日期 | 2026-10-14 |
-| 状态 | **设计已定稿**（[decisions-v2.md](decisions-v2.md) D1–D20 全部有结论）；样板已产出（HTML + **11 张 PNG**）；**产品代码已开工**（B1 / B2′ / B4 已完成）。本版补「设置面板」的失效批次引用与生效时点（**KI-084**），材质参数与尺寸公式**未改动** |
-| 取代 | `MacFolder-UI样式与交互-v3.md`（**保留可回溯**）；v2 已于 2026-10-11 按用户指示删除（回溯 `git show v0.3-design-fixed:docs/MacFolder-UI样式与交互-v2.md`） |
+| 版本 | **v5**（＝ v4 全文 + 文首「v5 相对 v4 的变更」块；**取代 v4**） |
+| 日期 | **v5：2026-10-15**（下表其余各行是 **v4 原文**，日期 2026-10-14） |
+| 状态 | **v5 只改展开形态**（D26–D29 / KI-115…118）——**产品代码已开工**（B1 / B2′ / B4 / B4i 已完成；展开动画轮已交付并复检）。v4 原文的"设计已定稿（decisions-v2 D1–D20）"随 decisions 升 **v3（D1–D21）** 一并更新 |
+| 取代 | `MacFolder-UI样式与交互-v4.md`（**v5 直接取代，保留可回溯**）· `-v3.md`（保留）；v2 已于 2026-10-11 按用户指示删除（回溯 `git show v0.3-design-fixed:docs/MacFolder-UI样式与交互-v2.md`） |
 | 样板文件 | [../design/MacFolder-UI样板-v2.html](../design/MacFolder-UI样板-v2.html)（可交互）· [../design/render-v2.ps1](../design/render-v2.ps1)（渲染脚本） |
-| 关联 | [Windows桌面程序文件夹-设计-v5.md](Windows桌面程序文件夹-设计-v5.md) · [MacFolder-工作流程与批次计划-v6.md](MacFolder-工作流程与批次计划-v6.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [decisions-v2.md](decisions-v2.md) · [../third_party/liquid-glass/PROVENANCE.md](../third_party/liquid-glass/PROVENANCE.md) |
+| 关联 | [Windows桌面程序文件夹-设计-v6.md](Windows桌面程序文件夹-设计-v6.md) · [MacFolder-工作流程与批次计划-v8.md](MacFolder-工作流程与批次计划-v8.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [decisions-v3.md](decisions-v3.md) · [../third_party/liquid-glass/PROVENANCE.md](../third_party/liquid-glass/PROVENANCE.md) |
 
 > **v4 相对 v3 的修订（2026-10-14；来源：只读审计发现设置面板掉档，登记 KI-084）**
 > ① **§5.1 B 尾句的失效引用更正**：v3 原写"在 **B7b 的设置面板批次**一并截图核验"，而 **B7b 卡片范围里没有设置面板**（阴影/弹簧动画/分页圆点/主题/截断/F7/F8）—— 该引用**指向一个不存在的批次**，现改正为 **B6b**；
@@ -614,5 +614,5 @@ pwsh -NoProfile -File design\render-v2.ps1
 
 ---
 
-*本文件为 UI 设计规格 **v3**；样板为 HTML + 11 张 PNG（样板本身版本号仍为 v2，未随文档升版）。截至本版本，项目**未编写任何产品源代码**。*
-*v2 文档保留不动，供逐条对照；v1 已于 2026-10-11 删除。*
+*本文件为 UI 设计规格 **v5**（v5 = v4 全文 + 展开形态变更块；v4 = v3 全文 + 设置面板失效引用更正）；样板为 HTML + 11 张 PNG（样板本身版本号仍为 v2，未随文档升版）。截至本版本，产品代码已开工：**B1 / B2′ / B4 / B4i 已完成，展开动画轮已交付并经独立复检**（[ANIM-recheck-report](evidence/ANIM-recheck-report-20261015.md)）。*
+*v4 文档保留不动，供逐条对照；v3/v2 亦保留（v2 回溯 `git show v0.3-design-fixed:docs/MacFolder-UI样式与交互-v2.md`）。*

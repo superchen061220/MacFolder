@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=animrc-p3 at 2026-10-15 18:29:40 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = D2B76B65205BE6EBAD42CDBA6A467F60736AD012CF18A42A06F1799A4F6B4EF9
+
+--- test-widget: exit=2 checks=169 fail=1 非自证FAIL行=1 [RED]
+    FAIL 面板外点击收起：捕获转移 → 收起（SetCapture 路径，不依赖激活）  展开=1 原持有捕获=1 expanded=1
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===
