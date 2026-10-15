@@ -62,9 +62,6 @@ struct RenderInput {
   //   这是 macOS Launchpad 的做法：**容器连续形变、内容溶解**，而不是"块被拉伸"。
   //   为空时（默认）行为与本切片之前完全一致。
   RECT morphBlockRect{};
-  // morphFillFrom：**内部字段**，由 Render() 在形变分派时设置，调用方不要直接赋值。
-  //   表示"把哪一个矩形映射到整个 viewport"——收起趟给块矩形，面板趟给面板矩形。
-  RECT morphFillFrom{};
 };
 
 struct RenderSurface {

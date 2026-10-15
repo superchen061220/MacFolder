@@ -194,12 +194,11 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   const float ba = BlockAlphaFor(p);
   const float pa = PanelAlphaFor(p);
 
-  // 收起趟：块铺满当前窗口（morphFillFrom = 块矩形）
+  // 收起趟：块按**真实位置**绘制（不缩放）——窗口作为"取景框"逐渐揭开它
   auto blockPass = [&]() {
     RenderInput s = in;
     s.collapsed = true;
     s.expandProgress = 1.0;          // 不要在 RenderPass 里再施加旧的内容缩放/整幅淡变
-    s.morphFillFrom = in.morphBlockRect;
     // ⚠ 必须把几何换成**收起态的块/标签**：展开态下 layout.icon 是锚点格（本机 120px）、
     //   labelRect 为空，直接拿去画会得到"120×120 方块、无标签"的起点（实测像素 8637 vs
     //   收起态 3957）。收起态几何由 LayoutEngine **无条件**产出（collapsedIconRect 等）。
@@ -207,12 +206,11 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     s.layout.labelRect = in.layout.collapsedLabelRect;
     return s;
   };
-  // 面板趟：面板铺满当前窗口（morphFillFrom = 面板矩形）
+  // 面板趟：面板同样按**真实位置**绘制
   auto panelPass = [&]() {
     RenderInput s = in;
     s.collapsed = false;
     s.expandProgress = 1.0;
-    s.morphFillFrom = in.layout.panel;
     return s;
   };
 
@@ -355,21 +353,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   const float prog = (float)((in.expandProgress <= 0) ? 0 : (in.expandProgress >= 1 ? 1 : in.expandProgress));
   const bool animating = prog < 0.999f;
 
-  // ---- 2026-10-15：形变趟的"填满窗口"变换 ----
-  // morphFillFrom 有效 ⇒ 把该矩形**映射到整个 viewport**（origin 的尺寸）。
-  //   收起趟传块矩形 ⇒ 块铺满当前窗口；面板趟传面板矩形 ⇒ 面板铺满当前窗口。
-  //   两端因此天然正确：p=0 时窗口==块矩形（映射为恒等），p=1 时窗口==终态包围盒。
-  const bool hasFill = (in.morphFillFrom.right > in.morphFillFrom.left &&
-                        in.morphFillFrom.bottom > in.morphFillFrom.top);
-  if (hasFill) {
-    const D2D1_RECT_F f = ToLocal(in.morphFillFrom, origin);
-    const float fw = f.right - f.left;
-    const float fh = f.bottom - f.top;
-    const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
-    const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
-    rt->SetTransform(D2D1::Matrix3x2F::Translation(-f.left, -f.top) *
-                     D2D1::Matrix3x2F::Scale(fx, fy));
-  } else if (animating && !in.collapsed && !hasViewport) {
+  // ---- 2026-10-15：形变期的几何 ----
+  // 形变**不做任何缩放**：窗口矩形由 FolderWindow 逐帧生长（中心铺开），
+  //   而内容（块 / 面板）一律按**真实屏幕位置**绘制，窗口只充当**取景框**。
+  //   ⇒ 观感是"窗口缓缓铺开，把面板一点点露出来"，而不是"内容被拉伸/两套内容错位重影"。
+  //
+  //   ⚠⚠ 首版让内容"铺满当帧窗口"（fill 变换），结果两趟各自按不同矩形缩放 ⇒
+  //     两套内容位置/比例都不同 ⇒ 重叠区出现**重影**（定序帧 p=0.25 可见双份图标）。
+  //     该做法已废弃；这里只保留"旧的内容缩放"作为**非形变**路径的向后兼容。
+  if (animating && !in.collapsed && !hasViewport) {
     // 旧路径（无窗口生长时的"内容缩放"）：保留向后兼容，探针 --test-expand 仍走它。
     // 缩放 0.92→1，绕**面板中心**（锚点不动，只有面板在长）
     const D2D1_RECT_F p = ToLocal(in.layout.panel, origin);

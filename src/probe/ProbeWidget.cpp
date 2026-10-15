@@ -1695,62 +1695,93 @@ int RunTestWidget(const std::wstring& outDir) {
     // from/to 故意互不相同，任何一条边插值错位都会被抓到。
     const RECT gFrom{100, 200, 220, 345};
     const RECT gTo{300, 420, 705, 970};
-    struct CornerCase {
-      mf::FolderWindow::AnchorCorner c; const wchar_t* name; LONG fx; LONG fy;
-    };
-    const CornerCase cases[] = {
-        {mf::FolderWindow::AnchorCorner::TopLeft,     L"左上", gFrom.left,  gFrom.top},
-        {mf::FolderWindow::AnchorCorner::TopRight,    L"右上", gFrom.right, gFrom.top},
-        {mf::FolderWindow::AnchorCorner::BottomLeft,  L"左下", gFrom.left,  gFrom.bottom},
-        {mf::FolderWindow::AnchorCorner::BottomRight, L"右下", gFrom.right, gFrom.bottom},
-    };
-    for (const auto& cc : cases) {
-      const RECT r25 = mf::FolderWindow::GrowRectForTest(0.25, gFrom, gTo, cc.c);
-      const RECT r75 = mf::FolderWindow::GrowRectForTest(0.75, gFrom, gTo, cc.c);
-      const bool fixLeft = (cc.c == mf::FolderWindow::AnchorCorner::TopLeft ||
-                            cc.c == mf::FolderWindow::AnchorCorner::BottomLeft);
-      const bool fixTop = (cc.c == mf::FolderWindow::AnchorCorner::TopLeft ||
-                           cc.c == mf::FolderWindow::AnchorCorner::TopRight);
-      const LONG x25 = fixLeft ? r25.left : r25.right;
-      const LONG x75 = fixLeft ? r75.left : r75.right;
-      const LONG y25 = fixTop ? r25.top : r25.bottom;
-      const LONG y75 = fixTop ? r75.top : r75.bottom;
-      Check(L"生长锚点 " + std::wstring(cc.name) + L"：p=0.25 固定角未移动",
-            x25 == cc.fx && y25 == cc.fy,
-            L"实测=(" + std::to_wstring(x25) + L"," + std::to_wstring(y25) + L") 期望=(" +
-                std::to_wstring(cc.fx) + L"," + std::to_wstring(cc.fy) + L")");
-      Check(L"生长锚点 " + std::wstring(cc.name) + L"：p=0.75 固定角未移动",
-            x75 == cc.fx && y75 == cc.fy,
-            L"实测=(" + std::to_wstring(x75) + L"," + std::to_wstring(y75) + L") 期望=(" +
-                std::to_wstring(cc.fx) + L"," + std::to_wstring(cc.fy) + L")");
-      const RECT g0 = mf::FolderWindow::GrowRectForTest(0.0, gFrom, gTo, cc.c);
-      const RECT g1 = mf::FolderWindow::GrowRectForTest(1.0, gFrom, gTo, cc.c);
-      const long long w25 = r25.right - r25.left, w75 = r75.right - r75.left;
-      Check(L"生长尺寸 " + std::wstring(cc.name) + L"：0→1 单调增大",
-            w25 > 0 && w75 > w25 && (g1.right - g1.left) > w75,
-            L"w(.25)=" + std::to_wstring(w25) + L" w(.75)=" + std::to_wstring(w75) +
-                L" w(1)=" + std::to_wstring(g1.right - g1.left));
-      Check(L"生长端点 " + std::wstring(cc.name) + L"：p=0 逐值等于起点矩形",
+    // ---- (a) GrowRect 纯函数：**中心铺开**（口径修正后）----
+    // 用户试用后明确否决了"固定一个角向对角打开"，改为"缓缓铺开"。
+    // 因此判据也随之改变 —— 不再是"某个角不动"，而是：
+    //   · 两端精确；
+    //   · 尺寸单调增大；
+    //   · **中心沿直线从起点中心平移到终点中心**（p=0.5 时恰为中点）；
+    //   · **四角都不固定**（任一角在 p=0.25 与 p=0.75 都不与起点角重合）——
+    //     这正是"不是向一边打开"的可判定形式。
+    {
+      const RECT r25 = mf::FolderWindow::GrowRectForTest(0.25, gFrom, gTo);
+      const RECT r50 = mf::FolderWindow::GrowRectForTest(0.50, gFrom, gTo);
+      const RECT r75 = mf::FolderWindow::GrowRectForTest(0.75, gFrom, gTo);
+      const RECT g0 = mf::FolderWindow::GrowRectForTest(0.0, gFrom, gTo);
+      const RECT g1 = mf::FolderWindow::GrowRectForTest(1.0, gFrom, gTo);
+      const long long w25 = r25.right - r25.left, w50 = r50.right - r50.left;
+      const long long w75 = r75.right - r75.left;
+      const long long h25 = r25.bottom - r25.top, h75 = r75.bottom - r75.top;
+      Check(L"生长尺寸：宽高 0→1 单调增大",
+            w25 < w50 && w50 < w75 && w75 < (g1.right - g1.left) && h25 < h75,
+            L"w(.25/.5/.75)=" + std::to_wstring(w25) + L"/" + std::to_wstring(w50) + L"/" +
+                std::to_wstring(w75) + L" h(.25/.75)=" + std::to_wstring(h25) + L"/" +
+                std::to_wstring(h75));
+      Check(L"生长端点：p=0 逐值等于起点矩形",
             g0.left == gFrom.left && g0.top == gFrom.top && g0.right == gFrom.right &&
-                g0.bottom == gFrom.bottom, L"p=0 应逐值等于块矩形");
-      Check(L"生长端点 " + std::wstring(cc.name) + L"：p=1 逐值等于终点矩形",
+                g0.bottom == gFrom.bottom, L"p=0 应逐值等于收起态包围盒");
+      Check(L"生长端点：p=1 逐值等于终点矩形",
             g1.left == gTo.left && g1.top == gTo.top && g1.right == gTo.right &&
                 g1.bottom == gTo.bottom, L"p=1 应逐值等于展开包围盒");
+      // 中心铺开的核心判据：p=0.5 的中心 == 两端中心的中点（容许 1px 取整）
+      {
+        const double wantCx = ((gFrom.left + gFrom.right) / 2.0 + (gTo.left + gTo.right) / 2.0) / 2.0;
+        const double wantCy = ((gFrom.top + gFrom.bottom) / 2.0 + (gTo.top + gTo.bottom) / 2.0) / 2.0;
+        const double gotCx = (r50.left + r50.right) / 2.0;
+        const double gotCy = (r50.top + r50.bottom) / 2.0;
+        Check(L"中心铺开：p=0.5 的中心 = 两端中心的中点（±1px）",
+              std::abs(gotCx - wantCx) <= 1.0 && std::abs(gotCy - wantCy) <= 1.0,
+              L"实测=(" + std::to_wstring((int)gotCx) + L"," + std::to_wstring((int)gotCy) +
+                  L") 期望=(" + std::to_wstring((int)wantCx) + L"," + std::to_wstring((int)wantCy) + L")");
+      }
+      // "不是向一边打开"的可判定形式：四角在中途都不等于起点的对应角
+      {
+        bool anyFixed = false;
+        const LONG sxs[2] = {gFrom.left, gFrom.right};
+        const LONG sys[2] = {gFrom.top, gFrom.bottom};
+        for (int i = 0; i < 2; ++i) {
+          for (int j = 0; j < 2; ++j) {
+            if ((r25.left == sxs[i] || r25.right == sxs[i]) &&
+                (r25.top == sys[j] || r25.bottom == sys[j])) {
+              // 该角与起点某角重合 —— 但需排除"恰好同边插值到同值"的巧合：
+              //   只有当**两条边都未动**时才算"固定角"。
+              const bool lxFixed = (r25.left == gFrom.left);
+              const bool rxFixed = (r25.right == gFrom.right);
+              const bool tyFixed = (r25.top == gFrom.top);
+              const bool byFixed = (r25.bottom == gFrom.bottom);
+              if ((lxFixed || rxFixed) && (tyFixed || byFixed)) anyFixed = true;
+            }
+          }
+        }
+        Check(L"中心铺开：p=0.25 不存在被钉死的角（不是向一边打开）", !anyFixed,
+              std::wstring(L"存在固定角=") + (anyFixed ? L"是（回归！）" : L"否") +
+                  L" 实测=[" + std::to_wstring(r25.left) + L"," + std::to_wstring(r25.top) + L"," +
+                  std::to_wstring(r25.right) + L"," + std::to_wstring(r25.bottom) + L"] 起点=[" +
+                  std::to_wstring(gFrom.left) + L"," + std::to_wstring(gFrom.top) + L"," +
+                  std::to_wstring(gFrom.right) + L"," + std::to_wstring(gFrom.bottom) + L"]");
+      }
     }
 
-    // ---- (b) 产品路径：锚点角按"块背离屏幕中心"选取 ----
+    // ---- (b) 产品路径：生长起点就是收起态包围盒（接线已接上）----
     {
-      const RECT wk = mf::WorkAreaForPoint(POINT{0, 0});
       const RECT blk = widget.layout().collapsedWidgetRect;
-      const mf::FolderWindow::AnchorCorner got = widget.AnchorCornerForTest();
-      const double bcx = (blk.left + blk.right) / 2.0;
-      const double wcx = (wk.left + wk.right) / 2.0;
-      const bool expectLeft = (bcx <= wcx);
-      const bool gotLeft = (got == mf::FolderWindow::AnchorCorner::TopLeft ||
-                            got == mf::FolderWindow::AnchorCorner::BottomLeft);
-      Check(L"锚点角 = 块背离屏幕中心的那一角（接线已接上）", gotLeft == expectLeft,
-            L"块中心x=" + std::to_wstring((int)bcx) + L" 工作区中心x=" + std::to_wstring((int)wcx) +
-                L" 期望固定=" + (expectLeft ? L"左缘" : L"右缘"));
+      const RECT at0 = widget.AnimatedRectForTest(0.0);
+      const RECT at1 = widget.AnimatedRectForTest(1.0);
+      Check(L"生长起点 == 收起态包围盒（接线已接上）",
+            at0.left == blk.left && at0.top == blk.top && at0.right == blk.right &&
+                at0.bottom == blk.bottom,
+            L"p=0=(" + std::to_wstring(at0.left) + L"," + std::to_wstring(at0.top) + L"," +
+                std::to_wstring(at0.right) + L"," + std::to_wstring(at0.bottom) + L") 收起态=(" +
+                std::to_wstring(blk.left) + L"," + std::to_wstring(blk.top) + L"," +
+                std::to_wstring(blk.right) + L"," + std::to_wstring(blk.bottom) + L")");
+      const RECT wid = widget.layout().widget;
+      Check(L"生长终点 == 展开包围盒（接线已接上）",
+            at1.left == wid.left && at1.top == wid.top && at1.right == wid.right &&
+                at1.bottom == wid.bottom,
+            L"p=1=(" + std::to_wstring(at1.left) + L"," + std::to_wstring(at1.top) + L"," +
+                std::to_wstring(at1.right) + L"," + std::to_wstring(at1.bottom) + L") 展开=(" +
+                std::to_wstring(wid.left) + L"," + std::to_wstring(wid.top) + L"," +
+                std::to_wstring(wid.right) + L"," + std::to_wstring(wid.bottom) + L")");
     }
 
     // ---- (c) 交叉淡变权重曲线：端点必须精确、重叠区不得为空 ----

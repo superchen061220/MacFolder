@@ -118,24 +118,22 @@ class FolderWindow {
 
   // ---- 展开/收起：逐帧窗口生长（2026-10-15 · 用户口径"窗口由小变大"）----
   // 与旧的"内容缩放"（Renderer 绕面板中心 SetTransform）不同：这里每帧真的改**窗口矩形**，
-  //   使其从「块矩形」连续插值到「展开包围盒」。
+  //   使其从「收起态包围盒」连续插值到「展开包围盒」。
   //
-  // 锚点（用户口径）：固定**块背离屏幕中心**的那一个角，面板朝屏幕内侧（对角）张开：
-  //   块在左上 → 固定块左上 → 向右下长；右上 → 固定右上 → 向左下长；
-  //   左下 → 固定左下 → 向右上长；右下 → 固定右下 → 向左上长。
+  // ⚠⚠ 口径修正（用户试用后明确）：**不是"固定一个角向对角打开"，而是"缓缓铺开"**。
+  //   前一版把块的某一个角钉死 ⇒ 观感是"朝一边掀开"，已被用户否决。
+  //   现为**中心铺开**：尺寸插值的同时**中心也从起点中心平移到终点中心**，
+  //   四条边都在动，容器围绕自身缓缓涨开。
+  //   （中心必须漂移：面板按契约在块右下方，中心若钉死在块中心，终态窗口无法与
+  //     "锚点∪面板"包围盒重合，会把面板露在外面。）
   //
   // ⚠ 与 LayoutEngine 的分工**不变**：面板/包围盒的最终矩形仍由引擎算（含避让/clamp/翻转），
   //   本函数只决定"从哪开始长、中途长成什么样" ⇒ 引擎契约与既有断言不受影响。
-  enum class AnchorCorner { TopLeft, TopRight, BottomLeft, BottomRight };
-  AnchorCorner AnchorCornerFor(RECT blockRect, RECT workArea) const;
-  static RECT GrowRect(double p, RECT from, RECT to, AnchorCorner corner);
+  static RECT GrowRect(double p, RECT from, RECT to);
   RECT AnimatedWidgetRect(double progress) const;
   // 供探针：与产品**同一条路径**（照 SnapForTest/BlockSizeForTest 既有纪律，
   //   避免"钩子读缓存、产品走函数"导致的分叉 —— KI-102 同族弱断言）。
-  AnchorCorner AnchorCornerForTest() const;
-  static RECT GrowRectForTest(double p, RECT from, RECT to, AnchorCorner c) {
-    return GrowRect(p, from, to, c);
-  }
+  static RECT GrowRectForTest(double p, RECT from, RECT to) { return GrowRect(p, from, to); }
   RECT AnimatedRectForTest(double p) const { return AnimatedWidgetRect(p); }
   // 定序截图时动画器并未运行，需显式让 RenderToSurface 走"生长"路径（见其实现注释）
   void SetGrowAnimForTest(bool on) { growAnimForTest_ = on; }

@@ -389,43 +389,33 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
 // 为什么放在 FolderWindow 而不是 LayoutEngine：
 //   引擎产出的是**契约量**（面板/包围盒，有等式断言与持久化语义）。动画是**表现层**，
 //   引入"中间态"会污染契约。这里只做"在两个已知矩形之间插值"，不动引擎一根毫毛。
-FolderWindow::AnchorCorner FolderWindow::AnchorCornerFor(RECT blockRect, RECT workArea) const {
-  // 判据：块**中心**落在工作区中心的哪一侧，两个轴向**独立**判断。
-  //   固定角 = 块背离屏幕中心的那个角 ⇒ 面板朝屏幕内侧（对角）张开。
-  //   独立判断而非"只分四象限"：块在正中偏左但纵向居中时，水平仍应固定左缘，
-  //   不会因为纵向恰好居中而随机选角（那种不稳定性在真机上会被用户一眼看出）。
-  const double bcx = (blockRect.left + blockRect.right) / 2.0;
-  const double bcy = (blockRect.top + blockRect.bottom) / 2.0;
-  const double wcx = (workArea.left + workArea.right) / 2.0;
-  const double wcy = (workArea.top + workArea.bottom) / 2.0;
-  const bool fixLeft = (bcx <= wcx);
-  const bool fixTop = (bcy <= wcy);
-  if (fixLeft && fixTop) return AnchorCorner::TopLeft;
-  if (!fixLeft && fixTop) return AnchorCorner::TopRight;
-  if (fixLeft && !fixTop) return AnchorCorner::BottomLeft;
-  return AnchorCorner::BottomRight;
-}
-
-RECT FolderWindow::GrowRect(double p, RECT from, RECT to, AnchorCorner corner) {
+//
+// ⚠⚠ 2026-10-15 口径修正（用户试用后明确）：**不是"固定一个角向对角打开"，而是"缓缓铺开"**。
+//   前一版把块的某一个角**钉死**，观感是"从那个角向外掀开/朝一边张开"，用户明确否决。
+//   现改为**中心铺开**：尺寸在两端之间插值的同时，**中心也从起点中心平移到终点中心**，
+//   于是四条边**都在动**、容器围绕自身缓缓涨开（而不是绕一个固定角旋转式打开）。
+//   几何上必须让中心漂移：面板按契约位于块的右下方，若中心钉死在块中心，
+//   终态窗口就无法与"锚点∪面板"的包围盒重合（会露不出面板）。
+RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   if (p <= 0.0) return from;
   if (p >= 1.0) return to;
-  // 尺寸线性插值；**位置**由固定角反推（先把 from 的那个角钉死，再按插值尺寸展开）。
-  //   ⚠ 不要"四条边各自插值"：那样只有恰好同边时才不动，固定角会漂移。
   const double w0 = (double)(from.right - from.left);
   const double h0 = (double)(from.bottom - from.top);
   const double w1 = (double)(to.right - to.left);
   const double h1 = (double)(to.bottom - to.top);
+  const double c0x = (from.left + from.right) / 2.0;
+  const double c0y = (from.top + from.bottom) / 2.0;
+  const double c1x = (to.left + to.right) / 2.0;
+  const double c1y = (to.top + to.bottom) / 2.0;
   const LONG w = (LONG)std::lround(w0 + (w1 - w0) * p);
   const LONG h = (LONG)std::lround(h0 + (h1 - h0) * p);
-  const bool fixLeft = (corner == AnchorCorner::TopLeft || corner == AnchorCorner::BottomLeft);
-  const bool fixTop = (corner == AnchorCorner::TopLeft || corner == AnchorCorner::TopRight);
-  const LONG fixX = fixLeft ? from.left : from.right;
-  const LONG fixY = fixTop ? from.top : from.bottom;
+  const double cx = c0x + (c1x - c0x) * p;
+  const double cy = c0y + (c1y - c0y) * p;
   RECT r{};
-  if (fixLeft) { r.left = fixX; r.right = fixX + w; }
-  else { r.right = fixX; r.left = fixX - w; }
-  if (fixTop) { r.top = fixY; r.bottom = fixY + h; }
-  else { r.bottom = fixY; r.top = fixY - h; }
+  r.left = (LONG)std::lround(cx - w / 2.0);
+  r.top = (LONG)std::lround(cy - h / 2.0);
+  r.right = r.left + w;
+  r.bottom = r.top + h;
   return r;
 }
 
@@ -434,14 +424,7 @@ RECT FolderWindow::AnimatedWidgetRect(double progress) const {
   const RECT from = layout_.collapsedWidgetRect;
   const RECT to = layout_.widget;
   if (from.right <= from.left || from.bottom <= from.top) return to;   // 异常兜底
-  const RECT wk = mf::WorkAreaForPoint(POINT{from.left, from.top});
-  return GrowRect(progress, from, to, AnchorCornerFor(from, wk));
-}
-
-FolderWindow::AnchorCorner FolderWindow::AnchorCornerForTest() const {
-  const RECT from = layout_.collapsedWidgetRect;
-  const RECT wk = mf::WorkAreaForPoint(POINT{from.left, from.top});
-  return AnchorCornerFor(from, wk);
+  return GrowRect(progress, from, to);
 }
 
 bool FolderWindow::TickAnimation() {
