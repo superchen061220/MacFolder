@@ -69,6 +69,21 @@ struct LayoutResult {
   RECT labelRect{};       // B4k：收起态标签矩形（块下方居中；label 为空时全 0）
   bool hasLabel = false;  // B4k：本次布局是否带标签
 
+  // ---- 2026-10-15：窗口生长动画需要**同时**知道两个端点 ----
+  // 此前只有 widget 一个字段，而它在收起态被覆写成"块∪标签"、展开态是"锚点格∪面板"
+  //   ⇒ 动画无法同时拿到起点与终点。这里固定记录**收起态包围盒**（任何状态下都有效），
+  //   于是 AnimatedWidgetRect() 可以无条件用 [collapsedWidgetRect → widget] 做插值。
+  // ⚠ 语义边界：`widget` 仍是"当前状态的包围盒"（既有断言与持久化依赖它，不改）；
+  //   `collapsedWidgetRect` 只是**额外**一条信息，不改变任何既有行为。
+  RECT collapsedWidgetRect{};
+  // 同上：收起态的**块**矩形与**标签**矩形，也**无条件**保留一份。
+  //   为什么需要：展开态下 `icon` 是锚点格（120px）、`labelRect` 为空，
+  //   而形变起点要画的是"块（60px）+ 标签" ⇒ 必须另存一份收起态几何。
+  //   实测证据：只按 icon 取起点时，形变起点帧出现 120×120 方块，
+  //   不透明像素 8637 vs 收起态 3957（探针强断言抓出）。
+  RECT collapsedIconRect{};
+  RECT collapsedLabelRect{};
+
   GridSpec gridUsed{};
   bool empty = false;
   ExpandDir dirRequested = ExpandDir::Down;

@@ -25,6 +25,22 @@ $logPath = Join-Path $root ("docs\evidence\ANIM-scale-gate-{0}-{1}.log" -f $tag,
 $lines = [System.Collections.Generic.List[string]]::new()
 function Emit([string]$s) { $lines.Add($s); Write-Output $s }
 
+function Read-TextShared([string]$p) {
+  # ⚠ 实测教训：进程已 HasExited 但重定向文件句柄可能尚未完全释放，
+  #   直接 ReadAllText 会偶发 "being used by another process"（首次跑就遇到）。
+  #   这里短重试 + Share 打开，避免把"文件还占着"误报成"门禁结果读不到"。
+  for ($i = 0; $i -lt 20; $i++) {
+    try {
+      if (-not (Test-Path -LiteralPath $p)) { return '' }
+      $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite')
+      $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+      $t = $sr.ReadToEnd(); $sr.Close(); $fs.Close()
+      return $t
+    } catch { Start-Sleep -Milliseconds 100 }
+  }
+  return ''
+}
+
 function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
   $o = Join-Path $env:TEMP ($t + '.out.txt')
   $e = Join-Path $env:TEMP ($t + '.err.txt')
@@ -32,9 +48,7 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
         -RedirectStandardOutput $o -RedirectStandardError $e
   $dl = (Get-Date).AddSeconds(900)
   while (-not $p.HasExited -and (Get-Date) -lt $dl) { Start-Sleep -Milliseconds 300 }
-  $out = if (Test-Path -LiteralPath $o) { [IO.File]::ReadAllText($o, [Text.Encoding]::UTF8) } else { '' }
-  $err = if (Test-Path -LiteralPath $e) { [IO.File]::ReadAllText($e, [Text.Encoding]::UTF8) } else { '' }
-  return [pscustomobject]@{ Code = $p.ExitCode; Out = $out; Err = $err }
+  return [pscustomobject]@{ Code = $p.ExitCode; Out = (Read-TextShared $o); Err = (Read-TextShared $e) }
 }
 
 # 每个门禁 = 名称 + 参数生成器（输出目录每次新建，保证无陈旧产物）

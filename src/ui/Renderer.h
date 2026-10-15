@@ -49,6 +49,22 @@ struct RenderInput {
   // expandProgress：1 = 完全展开；0..1 = 展开动画中（透明度 0→1、缩放 0.92→1）。
   // 传 1 时行为与本切片之前完全一致（向后兼容）。
   double expandProgress = 1.0;
+
+  // ---- 2026-10-15：窗口生长 + Launchpad 式内容交叉淡变 ----
+  // viewportOverride：**本帧窗口矩形**（屏幕坐标，物理像素）。
+  //   背景：Renderer 原本恒以 `layout.widget`（**终态**展开包围盒）为原点出图，
+  //   而窗口生长期间窗口矩形每帧在变 ⇒ 位图与窗口尺寸不匹配，ULW 会拉伸/裁切。
+  //   非空时以它作为 origin 与出图尺寸；为空时维持旧行为（origin = layout.widget）。
+  RECT viewportOverride{};
+  // morphBlockRect：形变**起点** = 收起态包围盒（块∪标签）。
+  //   与 viewportOverride 同时有效且 expandProgress ∈ (0,1) 时，Renderer 走"形变"路径：
+  //   容器（圆角玻璃）按进度铺满窗口（连续几何），内容（微预览 ↔ 面板条目）交叉淡变。
+  //   这是 macOS Launchpad 的做法：**容器连续形变、内容溶解**，而不是"块被拉伸"。
+  //   为空时（默认）行为与本切片之前完全一致。
+  RECT morphBlockRect{};
+  // morphFillFrom：**内部字段**，由 Render() 在形变分派时设置，调用方不要直接赋值。
+  //   表示"把哪一个矩形映射到整个 viewport"——收起趟给块矩形，面板趟给面板矩形。
+  RECT morphFillFrom{};
 };
 
 struct RenderSurface {
@@ -74,9 +90,14 @@ class Renderer {
   void Shutdown();
   bool ready() const { return d2d_ != nullptr && dwrite_ != nullptr; }
 
-  // 渲染成 CPU 缓冲。surface 的尺寸 = layout.widget 的宽高。
+  // 渲染成 CPU 缓冲。surface 的尺寸 = viewportOverride（有）否则 layout.widget 的宽高。
   // 失败返回 false 并写 log（不抛、不静默返回空图）。
   bool Render(const RenderInput& in, RenderSurface* surface);
+
+  // 交叉淡变的权重曲线（2026-10-15，供探针逐点断言；纯静态函数）。
+  //   块（微预览）在前段淡出、面板内容在后段淡入，中间重叠区形成溶解。
+  static float BlockAlphaFor(double progress);   // 1 → 0
+  static float PanelAlphaFor(double progress);   // 0 → 1
 
   // 把预乘 BGRA 编码为 PNG（WIC）。用于探针自证与人工查看。
   static bool SavePng(const std::wstring& path, const RenderSurface& s);
@@ -96,6 +117,13 @@ class Renderer {
   static constexpr int kLabelFontDip = 12;
 
  private:
+  // 单趟渲染（原有实现整体迁入）。Render() 负责分派：静止/终态 → 单趟；
+  //   形变中 → 按内容交叉淡变决定"单趟"还是"两趟复合"（见 Render 实现注释）。
+  bool RenderPass(const RenderInput& in, RenderSurface* surface);
+  // 两块同尺寸预乘缓冲按权重线性合成（wa + wb 归一到 1，保持整体不透明度连续）。
+  static void BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
+                            float wa, float wb, RenderSurface* out);
+
   struct Impl;
   Impl* impl_ = nullptr;
   void* d2d_ = nullptr;       // ID2D1Factory1*

@@ -125,7 +125,115 @@ void Renderer::Shutdown() {
   dwrite_ = nullptr;
 }
 
+// ============================================================================
+// 2026-10-15 · 窗口生长 + macOS Launchpad 式内容交叉淡变
+// ============================================================================
+// 为什么需要它（背景，勿删）：
+//   用户诉求是"窗口由小变大"，且**固定块的一个角向对角方向扩大**。
+//   但块是 ~95×95 正方形、面板是 ~405×550 长方形，宽高比不同 ⇒
+//   ① 若把块"拉伸"到面板矩形，块内 3×3 微预览必被拉扁（用户可见的变形）；
+//   ② 若把块"等比放大"，它追不上飞快变大的窗口 ⇒ 周围出现大片空白。
+//   我此前在这两条路上反复了 7 轮，都是同一个数学矛盾。
+//
+//   真实系统（macOS Launchpad / Android Launcher3 / iOS Springboard）**不做块形变**：
+//   它们的做法是「**容器连续形变 + 内容交叉溶解**」——
+//     · 容器（圆角玻璃）按进度连续铺满窗口，始终不透明、无空白；
+//     · 块的微预览在前段淡出，面板条目在后段淡入，靠**时间同步**而非几何连续
+//       形成"文件夹张开了"的观感。
+//   本实现即照此：两趟分别用"块矩形 → 窗口"与"面板矩形 → 窗口"的变换作图，
+//   再按归一的权重线性合成 ⇒ 容器不透明度全程连续，内容平滑溶解。
+//
+// 权重曲线为什么这样取（纯静态函数，供探针逐点断言）：
+//   重叠区 [0.15,0.55] ≈ 300ms 里的 **120ms** 溶解窗口 —— 短于此会显得"跳"，
+//   长于此会让两套内容长时间半透明叠在一起（发灰、发糊）。
+//   重叠之外一侧权重已为 0，于是可以**只跑一趟**（省掉一半渲染成本）。
+float Renderer::BlockAlphaFor(double p) {
+  const double a = (p <= 0.10) ? 1.0 : ((p >= 0.55) ? 0.0 : (0.55 - p) / 0.45);
+  return (float)a;
+}
+
+float Renderer::PanelAlphaFor(double p) {
+  const double a = (p <= 0.15) ? 0.0 : ((p >= 0.75) ? 1.0 : (p - 0.15) / 0.60);
+  return (float)a;
+}
+
+void Renderer::BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
+                             float wa, float wb, RenderSurface* out) {
+  if (!out) return;
+  if (a.w <= 0 || a.h <= 0) { *out = b; return; }
+  if (b.w != a.w || b.h != a.h || b.bgra.size() != a.bgra.size()) { *out = a; return; }
+  out->w = a.w;
+  out->h = a.h;
+  out->bgra.resize(a.bgra.size());
+  // 预乘 BGRA 的线性合成：RGB 与 A **同步**加权，保持预乘关系成立
+  //   （只改 A 不改 RGB 会产生"RGB > A"的非法预乘值，ULW 合成时表现为发亮光晕）。
+  // 用两个权重之和做归一（而不是假定恰为 256）：调用方传非归一权重时也不会溢出。
+  const int iwa = (int)std::lround(wa * 256.0f);
+  const int iwb = (int)std::lround(wb * 256.0f);
+  const int wsum = (iwa + iwb > 0) ? (iwa + iwb) : 1;
+  for (size_t i = 0; i < a.bgra.size(); ++i) {
+    const int v = ((int)a.bgra[i] * iwa + (int)b.bgra[i] * iwb) / wsum;
+    out->bgra[i] = (uint8_t)((v < 0) ? 0 : ((v > 255) ? 255 : v));
+  }
+}
+
 bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
+  if (!surface) return false;
+  const bool hasVp = (in.viewportOverride.right > in.viewportOverride.left &&
+                      in.viewportOverride.bottom > in.viewportOverride.top);
+  const bool hasBlk = (in.morphBlockRect.right > in.morphBlockRect.left &&
+                       in.morphBlockRect.bottom > in.morphBlockRect.top);
+  const double p = (in.expandProgress <= 0.0) ? 0.0
+                   : ((in.expandProgress >= 1.0) ? 1.0 : in.expandProgress);
+  // 非形变（静止 / 终态 / 未提供窗口矩形）⇒ 走原路径，输出与改动前**逐字节一致**。
+  //   ⚠ p 必须**允许为 0**：p=0 是"形变的起点"，要画的是块本身。
+  //     首版误写成 `p <= 0.0` 也走原路径 ⇒ 起点落进"展开态画面板"分支，而窗口此时只有
+  //     块那么大、面板矩形远在视口之外 ⇒ 定序帧 p=0 是一张**空白图**（PNG 仅 144 字节）。
+  if (!hasVp || !hasBlk || p >= 0.999) return RenderPass(in, surface);
+
+  const float ba = BlockAlphaFor(p);
+  const float pa = PanelAlphaFor(p);
+
+  // 收起趟：块铺满当前窗口（morphFillFrom = 块矩形）
+  auto blockPass = [&]() {
+    RenderInput s = in;
+    s.collapsed = true;
+    s.expandProgress = 1.0;          // 不要在 RenderPass 里再施加旧的内容缩放/整幅淡变
+    s.morphFillFrom = in.morphBlockRect;
+    // ⚠ 必须把几何换成**收起态的块/标签**：展开态下 layout.icon 是锚点格（本机 120px）、
+    //   labelRect 为空，直接拿去画会得到"120×120 方块、无标签"的起点（实测像素 8637 vs
+    //   收起态 3957）。收起态几何由 LayoutEngine **无条件**产出（collapsedIconRect 等）。
+    s.layout.icon = in.layout.collapsedIconRect;
+    s.layout.labelRect = in.layout.collapsedLabelRect;
+    return s;
+  };
+  // 面板趟：面板铺满当前窗口（morphFillFrom = 面板矩形）
+  auto panelPass = [&]() {
+    RenderInput s = in;
+    s.collapsed = false;
+    s.expandProgress = 1.0;
+    s.morphFillFrom = in.layout.panel;
+    return s;
+  };
+
+  if (pa <= 0.001f) {                 // 前段：只有块（容器不淡出，保持不透明连续）
+    return RenderPass(blockPass(), surface);
+  }
+  if (ba <= 0.001f) {                 // 后段：只有面板
+    return RenderPass(panelPass(), surface);
+  }
+  // 重叠区：两趟复合（权重归一 ⇒ 容器不透明度全程连续）
+  RenderSurface sa, sb;
+  if (!RenderPass(blockPass(), &sa)) return false;
+  if (!RenderPass(panelPass(), &sb)) return false;
+  const float sum = ba + pa;
+  const float wa = (sum > 0.0f) ? (ba / sum) : 0.0f;
+  const float wb = (sum > 0.0f) ? (pa / sum) : 1.0f;
+  BlendSurfaces(sa, sb, wa, wb, surface);
+  return true;
+}
+
+bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   if (!surface) return false;
   surface->bgra.clear();
   surface->w = surface->h = 0;
@@ -135,7 +243,14 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   }
   if (!Init()) return false;
 
-  const RECT origin = in.layout.widget;
+  // ---- 2026-10-15：渲染原点 = 当前**窗口**矩形（窗口生长）----
+  // viewportOverride 有效时用它；否则维持旧行为（origin = layout.widget 终态包围盒）。
+  // 为什么必须支持覆写：窗口生长期间窗口矩形每帧在变，若仍按终态尺寸作图，
+  //   位图与窗口尺寸不匹配 —— ULW 会拉伸/裁切，观感是"内容跳变"。
+  RECT origin = in.layout.widget;
+  const bool hasViewport = (in.viewportOverride.right > in.viewportOverride.left &&
+                            in.viewportOverride.bottom > in.viewportOverride.top);
+  if (hasViewport) origin = in.viewportOverride;
   const int w = origin.right - origin.left;
   const int h = origin.bottom - origin.top;
   if (w <= 0 || h <= 0) {
@@ -239,7 +354,23 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   //   这里只用两个稳的手段：`SetTransform`（缩放）+ 取回像素后按进度缩放 alpha（透明度）。
   const float prog = (float)((in.expandProgress <= 0) ? 0 : (in.expandProgress >= 1 ? 1 : in.expandProgress));
   const bool animating = prog < 0.999f;
-  if (animating && !in.collapsed) {
+
+  // ---- 2026-10-15：形变趟的"填满窗口"变换 ----
+  // morphFillFrom 有效 ⇒ 把该矩形**映射到整个 viewport**（origin 的尺寸）。
+  //   收起趟传块矩形 ⇒ 块铺满当前窗口；面板趟传面板矩形 ⇒ 面板铺满当前窗口。
+  //   两端因此天然正确：p=0 时窗口==块矩形（映射为恒等），p=1 时窗口==终态包围盒。
+  const bool hasFill = (in.morphFillFrom.right > in.morphFillFrom.left &&
+                        in.morphFillFrom.bottom > in.morphFillFrom.top);
+  if (hasFill) {
+    const D2D1_RECT_F f = ToLocal(in.morphFillFrom, origin);
+    const float fw = f.right - f.left;
+    const float fh = f.bottom - f.top;
+    const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
+    const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
+    rt->SetTransform(D2D1::Matrix3x2F::Translation(-f.left, -f.top) *
+                     D2D1::Matrix3x2F::Scale(fx, fy));
+  } else if (animating && !in.collapsed && !hasViewport) {
+    // 旧路径（无窗口生长时的"内容缩放"）：保留向后兼容，探针 --test-expand 仍走它。
     // 缩放 0.92→1，绕**面板中心**（锚点不动，只有面板在长）
     const D2D1_RECT_F p = ToLocal(in.layout.panel, origin);
     const float cx = (p.left + p.right) / 2.0f;

@@ -55,16 +55,27 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   //       · 上留白 7px（贴顶，下方留给名称行）。
   //     ⇒ 本实现按同一几何：水平居中、纵向上留白 kCollapsedTopPadDip。
   const int anchorPx = in.anchor.right - in.anchor.left;
-  if (in.collapsed && in.graphicPx > 0 && in.graphicPx < anchorPx) {
+
+  // ---- 收起态几何：**无条件**算一份（与 in.collapsed 无关）----
+  // 为什么必须无条件（2026-10-15 实测教训，由探针强断言抓出）：
+  //   `out.icon` / `out.labelRect` / `out.hasLabel` 都是**状态相关**输出 ——
+  //   展开态下 `out.icon = anchor`（格口，本机 120px），而不是块（60px）、且 hasLabel=false。
+  //   窗口生长动画需要**同时**知道"收起态长什么样"（起点）与"展开态长什么样"（终点）；
+  //   若只按 out.icon 记一份"收起态包围盒"，展开时拿到的其实是**锚点格**，
+  //   ⇒ 形变起点帧画出 120×120 的方块（正确应为 60×60 的块 + 标签）。
+  //   证据：定序帧 p=0 的不透明像素 8637 vs 收起态 3957（判据容许 ≤8%）。
+  //   ⇒ 现在统一在下面算好 cBlock/cLabel，再按状态赋给 out.*（展开态语义一字不变）。
+  RECT cBlock = out.icon;   // 默认 = anchor（无块信息时的旧行为）
+  if (in.graphicPx > 0 && in.graphicPx < anchorPx) {
     const int padX = (anchorPx - in.graphicPx) / 2;                    // 水平居中
     // ⚠ D24 实测教训：这里必须**显式四舍五入**。首版写 `const int padY = Scale(...)`，
     //   而文件内的 `Scale()` 返回 double（7.5），赋给 int 时 C++ 执行**截断**得 7，
     //   与库内其它落屏量（ToRect/ScaleDip 都是 floor(x+0.5)）**口径不一致**；
     //   --test-widget 当场报「实测上留白=7 期望=8」抓到这条分叉（该 FAIL 是正确的）。
     const int padY = (int)(Scale((double)kCollapsedTopPadDip, in.dpi) + 0.5);
-    out.icon = RECT{in.anchor.left + padX, in.anchor.top + padY,
-                    in.anchor.left + padX + in.graphicPx,
-                    in.anchor.top + padY + in.graphicPx};
+    cBlock = RECT{in.anchor.left + padX, in.anchor.top + padY,
+                  in.anchor.left + padX + in.graphicPx,
+                  in.anchor.top + padY + in.graphicPx};
   }
 
   // ---- B4k：收起态标签矩形（**中心恒定 = 块的实际中心**）----
@@ -81,14 +92,34 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   //     "在最左侧会出现这种情况"）。
   //     ⇒ 现在**不夹矩形**：文字中心恒定 = 块中心（用户选定"文字中心固定跟块"）。
   //       靠边时文字可超出屏幕数像素 —— 真实桌面图标在边缘同样如此，行为一致。
-  out.hasLabel = (in.collapsed && in.label != nullptr && in.label[0] != L'\0');
-  if (out.hasLabel) {
+  RECT cLabel{};
+  const bool cHasLabel = (in.label != nullptr && in.label[0] != L'\0');
+  if (cHasLabel) {
     const int labelW = Scale((double)kLabelMaxWDip, in.dpi);
     const int labelH = Scale((double)kLabelHeightDip, in.dpi);
-    const int cx = (out.icon.left + out.icon.right) / 2;   // ← 块的实际中心（恒定）
-    const int lx = cx - labelW / 2;                         // ← 不夹：保证文字与块永远对准
-    const int ly = out.icon.bottom + (int)(Scale((double)kLabelGapDip, in.dpi) + 0.5);
-    out.labelRect = RECT{lx, ly, lx + labelW, ly + labelH};
+    const int cx = (cBlock.left + cBlock.right) / 2;   // ← 块的实际中心（恒定）
+    const int lx = cx - labelW / 2;                     // ← 不夹：保证文字与块永远对准
+    const int ly = cBlock.bottom + (int)(Scale((double)kLabelGapDip, in.dpi) + 0.5);
+    cLabel = RECT{lx, ly, lx + labelW, ly + labelH};
+  }
+  out.collapsedIconRect = cBlock;
+  out.collapsedLabelRect = cLabel;
+  {
+    RectD cu{(double)cBlock.left, (double)cBlock.top, (double)cBlock.right, (double)cBlock.bottom};
+    if (cHasLabel) {
+      cu.l = std::min(cu.l, (double)cLabel.left);
+      cu.t = std::min(cu.t, (double)cLabel.top);
+      cu.r = std::max(cu.r, (double)cLabel.right);
+      cu.b = std::max(cu.b, (double)cLabel.bottom);
+    }
+    out.collapsedWidgetRect = ToRect(cu);
+  }
+
+  // ---- 状态相关输出（展开态语义与改动前**逐值相同**）----
+  if (in.collapsed) {
+    out.icon = cBlock;
+    out.labelRect = cLabel;
+    out.hasLabel = cHasLabel;
   }
 
   // ---- 网格与空态（UI-v3 §6）----
@@ -197,15 +228,8 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   //   "块 + 标签"（这才是用户看得见的全部内容）。块比格口小时若仍按锚点算，
   //   收起窗口会比可见内容多出一圈透明区（无谓扩大命中/遮挡）。
   if (in.collapsed) {
-    RectD u{(double)out.icon.left, (double)out.icon.top,
-            (double)out.icon.right, (double)out.icon.bottom};
-    if (out.hasLabel) {
-      u.l = std::min(u.l, (double)out.labelRect.left);
-      u.t = std::min(u.t, (double)out.labelRect.top);
-      u.r = std::max(u.r, (double)out.labelRect.right);
-      u.b = std::max(u.b, (double)out.labelRect.bottom);
-    }
-    out.widget = ToRect(u);
+    // 直接用上面**无条件算好**的那一份（同一算式，避免两处各算一遍导致分叉）
+    out.widget = out.collapsedWidgetRect;
   }
 
   // ---- 分页（设计-v4 §7.7：perPage = cols*rows）----

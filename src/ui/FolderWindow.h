@@ -111,6 +111,35 @@ class FolderWindow {
   // 供探针：强制动画总开关（验证"显示动画关闭 ⇒ 时长归零、直接落终态"）
   Animator& animatorForTest() { return anim_; }
 
+  // ---- --force-anim（2026-10-15）：强制播放动画，忽略系统「动画效果」总开关 ----
+  // 用途：本机 SPI_GETCLIENTAREAANIMATION=0（用户关了系统动画），默认永远看不到动画，
+  //   调试观感时会误以为"动画没实现"。此开关只覆盖 Animator 的总开关，不改系统设置。
+  void SetForceAnimations(bool on) { anim_.SetAnimationsEnabledForTest(on); }
+
+  // ---- 展开/收起：逐帧窗口生长（2026-10-15 · 用户口径"窗口由小变大"）----
+  // 与旧的"内容缩放"（Renderer 绕面板中心 SetTransform）不同：这里每帧真的改**窗口矩形**，
+  //   使其从「块矩形」连续插值到「展开包围盒」。
+  //
+  // 锚点（用户口径）：固定**块背离屏幕中心**的那一个角，面板朝屏幕内侧（对角）张开：
+  //   块在左上 → 固定块左上 → 向右下长；右上 → 固定右上 → 向左下长；
+  //   左下 → 固定左下 → 向右上长；右下 → 固定右下 → 向左上长。
+  //
+  // ⚠ 与 LayoutEngine 的分工**不变**：面板/包围盒的最终矩形仍由引擎算（含避让/clamp/翻转），
+  //   本函数只决定"从哪开始长、中途长成什么样" ⇒ 引擎契约与既有断言不受影响。
+  enum class AnchorCorner { TopLeft, TopRight, BottomLeft, BottomRight };
+  AnchorCorner AnchorCornerFor(RECT blockRect, RECT workArea) const;
+  static RECT GrowRect(double p, RECT from, RECT to, AnchorCorner corner);
+  RECT AnimatedWidgetRect(double progress) const;
+  // 供探针：与产品**同一条路径**（照 SnapForTest/BlockSizeForTest 既有纪律，
+  //   避免"钩子读缓存、产品走函数"导致的分叉 —— KI-102 同族弱断言）。
+  AnchorCorner AnchorCornerForTest() const;
+  static RECT GrowRectForTest(double p, RECT from, RECT to, AnchorCorner c) {
+    return GrowRect(p, from, to, c);
+  }
+  RECT AnimatedRectForTest(double p) const { return AnimatedWidgetRect(p); }
+  // 定序截图时动画器并未运行，需显式让 RenderToSurface 走"生长"路径（见其实现注释）
+  void SetGrowAnimForTest(bool on) { growAnimForTest_ = on; }
+
   // 按指定动画进度渲染到内存缓冲（**不碰窗口、不抓屏**）—— 供 --test-expand 出定序截图。
   //   progress=1 → 终态；0..1 → 动画中间态。
   bool RenderToSurface(double expandProgress, RenderSurface* surface);
@@ -222,6 +251,8 @@ class FolderWindow {
   bool hasPrevFrameStart_ = false;
   // 探针用：关掉 DwmFlush 做对照（产品默认 false = 照契约调用）
   bool dwmFlushDisabled_ = false;
+  // 探针用：强制 RenderToSurface 走"窗口生长"路径（见 SetGrowAnimForTest 注释）
+  bool growAnimForTest_ = false;
   int focusedCell_ = -1;
   int lastActivated_ = -1;
   // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）

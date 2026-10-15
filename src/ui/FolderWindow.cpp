@@ -385,10 +385,87 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
   }
 }
 
+// ---- 2026-10-15：窗口生长几何（用户口径"窗口由小变大"）----
+// 为什么放在 FolderWindow 而不是 LayoutEngine：
+//   引擎产出的是**契约量**（面板/包围盒，有等式断言与持久化语义）。动画是**表现层**，
+//   引入"中间态"会污染契约。这里只做"在两个已知矩形之间插值"，不动引擎一根毫毛。
+FolderWindow::AnchorCorner FolderWindow::AnchorCornerFor(RECT blockRect, RECT workArea) const {
+  // 判据：块**中心**落在工作区中心的哪一侧，两个轴向**独立**判断。
+  //   固定角 = 块背离屏幕中心的那个角 ⇒ 面板朝屏幕内侧（对角）张开。
+  //   独立判断而非"只分四象限"：块在正中偏左但纵向居中时，水平仍应固定左缘，
+  //   不会因为纵向恰好居中而随机选角（那种不稳定性在真机上会被用户一眼看出）。
+  const double bcx = (blockRect.left + blockRect.right) / 2.0;
+  const double bcy = (blockRect.top + blockRect.bottom) / 2.0;
+  const double wcx = (workArea.left + workArea.right) / 2.0;
+  const double wcy = (workArea.top + workArea.bottom) / 2.0;
+  const bool fixLeft = (bcx <= wcx);
+  const bool fixTop = (bcy <= wcy);
+  if (fixLeft && fixTop) return AnchorCorner::TopLeft;
+  if (!fixLeft && fixTop) return AnchorCorner::TopRight;
+  if (fixLeft && !fixTop) return AnchorCorner::BottomLeft;
+  return AnchorCorner::BottomRight;
+}
+
+RECT FolderWindow::GrowRect(double p, RECT from, RECT to, AnchorCorner corner) {
+  if (p <= 0.0) return from;
+  if (p >= 1.0) return to;
+  // 尺寸线性插值；**位置**由固定角反推（先把 from 的那个角钉死，再按插值尺寸展开）。
+  //   ⚠ 不要"四条边各自插值"：那样只有恰好同边时才不动，固定角会漂移。
+  const double w0 = (double)(from.right - from.left);
+  const double h0 = (double)(from.bottom - from.top);
+  const double w1 = (double)(to.right - to.left);
+  const double h1 = (double)(to.bottom - to.top);
+  const LONG w = (LONG)std::lround(w0 + (w1 - w0) * p);
+  const LONG h = (LONG)std::lround(h0 + (h1 - h0) * p);
+  const bool fixLeft = (corner == AnchorCorner::TopLeft || corner == AnchorCorner::BottomLeft);
+  const bool fixTop = (corner == AnchorCorner::TopLeft || corner == AnchorCorner::TopRight);
+  const LONG fixX = fixLeft ? from.left : from.right;
+  const LONG fixY = fixTop ? from.top : from.bottom;
+  RECT r{};
+  if (fixLeft) { r.left = fixX; r.right = fixX + w; }
+  else { r.right = fixX; r.left = fixX - w; }
+  if (fixTop) { r.top = fixY; r.bottom = fixY + h; }
+  else { r.bottom = fixY; r.top = fixY - h; }
+  return r;
+}
+
+RECT FolderWindow::AnimatedWidgetRect(double progress) const {
+  // 起点 = 收起态包围盒（块∪标签，引擎恒提供）；终点 = 展开包围盒（引擎算好的终态）。
+  const RECT from = layout_.collapsedWidgetRect;
+  const RECT to = layout_.widget;
+  if (from.right <= from.left || from.bottom <= from.top) return to;   // 异常兜底
+  const RECT wk = mf::WorkAreaForPoint(POINT{from.left, from.top});
+  return GrowRect(progress, from, to, AnchorCornerFor(from, wk));
+}
+
+FolderWindow::AnchorCorner FolderWindow::AnchorCornerForTest() const {
+  const RECT from = layout_.collapsedWidgetRect;
+  const RECT wk = mf::WorkAreaForPoint(POINT{from.left, from.top});
+  return AnchorCornerFor(from, wk);
+}
+
 bool FolderWindow::TickAnimation() {
   if (!hwnd_) return false;
   const double t0 = anim_.Now();
   if (!anim_.Advance()) return false;   // 未运行或无变化 → 不重绘（零重绘的判据）
+
+  // ---- 窗口生长（2026-10-15）：每帧把**窗口矩形**从块插值到展开包围盒 ----
+  // 顺序很关键：**先改窗口尺寸/位置，再渲染** —— 否则这一帧会按旧尺寸出图，
+  //   表现为"内容先变、窗口后跳"，观感上是一顿一顿的。
+  // 只有展开/收起生长；翻页（Page）不动窗口（尺寸不变，只换内容）。
+  {
+    const AnimKind k = anim_.kind();
+    if (k == AnimKind::Expand || k == AnimKind::Collapse) {
+      const RECT r = AnimatedWidgetRect(anim_.progress());
+      const int rw = (int)(r.right - r.left);
+      const int rh = (int)(r.bottom - r.top);
+      if (rw > 0 && rh > 0) {
+        selfMoving_ = true;   // 屏蔽 WM_WINDOWPOSCHANGED 把"生长"误记成"用户拖动"
+        SetWindowPos(hwnd_, nullptr, r.left, r.top, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE);
+        selfMoving_ = false;
+      }
+    }
+  }
 
   // 本帧按动画进度重绘
   UpdateLayeredContent(anim_.progress());
@@ -608,6 +685,17 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = expandProgress;
+  // ---- 2026-10-15：与 UpdateLayeredContent **同一条路径** ----
+  // 定序截图必须走与产品相同的"窗口生长"逻辑，否则探针出的图是旧行为，
+  //   与用户实际看到的不一致 —— 这正是本项目反复出现的"夹具与被测对象分叉"
+  //   （KI-088/KI-102 同族）。growAnimForTest_ 让探针在动画器未运行时也能走这条路。
+  if (growAnimForTest_ || anim_.running()) {
+    const RECT r = AnimatedWidgetRect(expandProgress);
+    if (r.right > r.left && r.bottom > r.top) {
+      in.viewportOverride = r;          // 本帧窗口矩形（位图尺寸必须与之一致）
+      in.morphBlockRect = layout_.collapsedWidgetRect;   // 形变起点（块∪标签）
+    }
+  }
   return renderer_.Render(in, surface);
 }
 
@@ -621,6 +709,17 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
+
+  // ---- 2026-10-15：窗口生长 —— 渲染原点 = **当前窗口矩形**，并告知形变起点 ----
+  // 位图尺寸必须与当帧窗口尺寸一致，否则 ULW 会把它拉伸/裁切（观感是"内容跳变"）。
+  if (anim_.running() &&
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+    const RECT r = AnimatedWidgetRect(progress);
+    if (r.right > r.left && r.bottom > r.top) {
+      in.viewportOverride = r;
+      in.morphBlockRect = layout_.collapsedWidgetRect;
+    }
+  }
 
   RenderSurface s;
   if (!renderer_.Render(in, &s)) {

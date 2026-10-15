@@ -57,6 +57,14 @@ void Check(const wchar_t* name, bool cond, const std::wstring& detail) {
   Log::Info(std::wstring(cond ? L"[widget] OK   " : L"[widget] FAIL ") + name + L" " + detail);
 }
 
+// 2026-10-15：std::wstring 重载。
+// 为什么需要：多处断言名需要**动态拼接**（例如逐角循环里的 "生长锚点 左上：…"），
+//   拼出来就是 std::wstring，而上面的签名只收 const wchar_t*。
+//   此前只能写 .c_str()，既啰嗦又容易漏 —— 给一条重载让拼接写法自然可用。
+void Check(const std::wstring& name, bool cond, const std::wstring& detail) {
+  Check(name.c_str(), cond, detail);
+}
+
 std::wstring RectStr(const RECT& r) {
   wchar_t b[96];
   swprintf_s(b, L"(%ld,%ld)-(%ld,%ld) %ldx%ld", r.left, r.top, r.right, r.bottom,
@@ -1674,6 +1682,195 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"动画中 PNG 介于收起与展开之间", a > 0 && b > a && b < c,
           L"收起=" + std::to_wstring(a) + L" 动画中=" + std::to_wstring(b) + L" 展开=" +
               std::to_wstring(c));
+  }
+
+  // ================= ⑦b 窗口生长 + Launchpad 式内容交叉淡变（2026-10-15） =================
+  // 为什么单开一节：这是**新机制**（逐帧改真实窗口矩形 + 两趟复合渲染），
+  //   与 ⑦ 的"内容缩放"是两条路。若不单独断言，把 AnimatedWidgetRect 换回终态矩形、
+  //   或把交叉淡变的权重曲线写成常量时，既有断言**全绿** ——
+  //   属 KI-088/KI-102/KI-105 同族（新增机制零覆盖 / 弱断言）。
+  Row(L"\n## 窗口生长 + Launchpad 式内容交叉淡变");
+  {
+    // ---- (a) GrowRect 纯函数：四角的固定角必须**逐帧不动** ----
+    // from/to 故意互不相同，任何一条边插值错位都会被抓到。
+    const RECT gFrom{100, 200, 220, 345};
+    const RECT gTo{300, 420, 705, 970};
+    struct CornerCase {
+      mf::FolderWindow::AnchorCorner c; const wchar_t* name; LONG fx; LONG fy;
+    };
+    const CornerCase cases[] = {
+        {mf::FolderWindow::AnchorCorner::TopLeft,     L"左上", gFrom.left,  gFrom.top},
+        {mf::FolderWindow::AnchorCorner::TopRight,    L"右上", gFrom.right, gFrom.top},
+        {mf::FolderWindow::AnchorCorner::BottomLeft,  L"左下", gFrom.left,  gFrom.bottom},
+        {mf::FolderWindow::AnchorCorner::BottomRight, L"右下", gFrom.right, gFrom.bottom},
+    };
+    for (const auto& cc : cases) {
+      const RECT r25 = mf::FolderWindow::GrowRectForTest(0.25, gFrom, gTo, cc.c);
+      const RECT r75 = mf::FolderWindow::GrowRectForTest(0.75, gFrom, gTo, cc.c);
+      const bool fixLeft = (cc.c == mf::FolderWindow::AnchorCorner::TopLeft ||
+                            cc.c == mf::FolderWindow::AnchorCorner::BottomLeft);
+      const bool fixTop = (cc.c == mf::FolderWindow::AnchorCorner::TopLeft ||
+                           cc.c == mf::FolderWindow::AnchorCorner::TopRight);
+      const LONG x25 = fixLeft ? r25.left : r25.right;
+      const LONG x75 = fixLeft ? r75.left : r75.right;
+      const LONG y25 = fixTop ? r25.top : r25.bottom;
+      const LONG y75 = fixTop ? r75.top : r75.bottom;
+      Check(L"生长锚点 " + std::wstring(cc.name) + L"：p=0.25 固定角未移动",
+            x25 == cc.fx && y25 == cc.fy,
+            L"实测=(" + std::to_wstring(x25) + L"," + std::to_wstring(y25) + L") 期望=(" +
+                std::to_wstring(cc.fx) + L"," + std::to_wstring(cc.fy) + L")");
+      Check(L"生长锚点 " + std::wstring(cc.name) + L"：p=0.75 固定角未移动",
+            x75 == cc.fx && y75 == cc.fy,
+            L"实测=(" + std::to_wstring(x75) + L"," + std::to_wstring(y75) + L") 期望=(" +
+                std::to_wstring(cc.fx) + L"," + std::to_wstring(cc.fy) + L")");
+      const RECT g0 = mf::FolderWindow::GrowRectForTest(0.0, gFrom, gTo, cc.c);
+      const RECT g1 = mf::FolderWindow::GrowRectForTest(1.0, gFrom, gTo, cc.c);
+      const long long w25 = r25.right - r25.left, w75 = r75.right - r75.left;
+      Check(L"生长尺寸 " + std::wstring(cc.name) + L"：0→1 单调增大",
+            w25 > 0 && w75 > w25 && (g1.right - g1.left) > w75,
+            L"w(.25)=" + std::to_wstring(w25) + L" w(.75)=" + std::to_wstring(w75) +
+                L" w(1)=" + std::to_wstring(g1.right - g1.left));
+      Check(L"生长端点 " + std::wstring(cc.name) + L"：p=0 逐值等于起点矩形",
+            g0.left == gFrom.left && g0.top == gFrom.top && g0.right == gFrom.right &&
+                g0.bottom == gFrom.bottom, L"p=0 应逐值等于块矩形");
+      Check(L"生长端点 " + std::wstring(cc.name) + L"：p=1 逐值等于终点矩形",
+            g1.left == gTo.left && g1.top == gTo.top && g1.right == gTo.right &&
+                g1.bottom == gTo.bottom, L"p=1 应逐值等于展开包围盒");
+    }
+
+    // ---- (b) 产品路径：锚点角按"块背离屏幕中心"选取 ----
+    {
+      const RECT wk = mf::WorkAreaForPoint(POINT{0, 0});
+      const RECT blk = widget.layout().collapsedWidgetRect;
+      const mf::FolderWindow::AnchorCorner got = widget.AnchorCornerForTest();
+      const double bcx = (blk.left + blk.right) / 2.0;
+      const double wcx = (wk.left + wk.right) / 2.0;
+      const bool expectLeft = (bcx <= wcx);
+      const bool gotLeft = (got == mf::FolderWindow::AnchorCorner::TopLeft ||
+                            got == mf::FolderWindow::AnchorCorner::BottomLeft);
+      Check(L"锚点角 = 块背离屏幕中心的那一角（接线已接上）", gotLeft == expectLeft,
+            L"块中心x=" + std::to_wstring((int)bcx) + L" 工作区中心x=" + std::to_wstring((int)wcx) +
+                L" 期望固定=" + (expectLeft ? L"左缘" : L"右缘"));
+    }
+
+    // ---- (c) 交叉淡变权重曲线：端点必须精确、重叠区不得为空 ----
+    {
+      Check(L"交叉淡变：p=0 块权重=1.0（起点就是块本身）",
+            mf::Renderer::BlockAlphaFor(0.0) == 1.0f,
+            L"实测=" + std::to_wstring(mf::Renderer::BlockAlphaFor(0.0)));
+      Check(L"交叉淡变：p=0 面板权重=0.0（面板内容尚未出现）",
+            mf::Renderer::PanelAlphaFor(0.0) == 0.0f,
+            L"实测=" + std::to_wstring(mf::Renderer::PanelAlphaFor(0.0)));
+      Check(L"交叉淡变：p=1 块权重=0.0、面板权重=1.0（终点就是面板本身）",
+            mf::Renderer::BlockAlphaFor(1.0) == 0.0f && mf::Renderer::PanelAlphaFor(1.0) == 1.0f,
+            L"块=" + std::to_wstring(mf::Renderer::BlockAlphaFor(1.0)) +
+                L" 面板=" + std::to_wstring(mf::Renderer::PanelAlphaFor(1.0)));
+      // 全程必须有内容：块权重与面板权重之和在任意进度都 > 0（否则会出现"空帧"）
+      double minSum = 2.0;
+      for (int i = 0; i <= 100; ++i) {
+        const double p = i / 100.0;
+        const double s = mf::Renderer::BlockAlphaFor(p) + mf::Renderer::PanelAlphaFor(p);
+        if (s < minSum) minSum = s;
+      }
+      Check(L"交叉淡变：全程权重和 > 0（不存在空帧）", minSum > 0.0,
+            L"最小权重和=" + std::to_wstring(minSum));
+      // 单调性：块权重不增、面板权重不减（不会"回弹"造成闪动）
+      bool mono = true;
+      for (int i = 1; i <= 100; ++i) {
+        const double p0 = (i - 1) / 100.0, p1 = i / 100.0;
+        if (mf::Renderer::BlockAlphaFor(p1) > mf::Renderer::BlockAlphaFor(p0) + 1e-6) mono = false;
+        if (mf::Renderer::PanelAlphaFor(p1) < mf::Renderer::PanelAlphaFor(p0) - 1e-6) mono = false;
+      }
+      Check(L"交叉淡变：块权重单调不增、面板权重单调不减", mono, mono ? L"单调" : L"有回弹");
+    }
+
+    // ---- (d) 定序帧：块矩形 → 展开包围盒，画布必须严格递增 ----
+    // 复位到 3×3 + 9 项（与前序测试无关的固定前提）
+    widget.SetGrid(mf::GridSpec{3, 3});
+    {
+      std::vector<mf::FolderWindow::Item> nine;
+      for (int i = 0; i < 9; ++i) {
+        mf::FolderWindow::Item it;
+        it.name = L"条目 " + std::to_wstring(i);
+        it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+        nine.push_back(it);
+      }
+      widget.SetItems(std::move(nine));
+    }
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    // 动画器此刻已停，显式让 RenderToSurface 走"生长"路径（与产品同一条路径）
+    widget.SetGrowAnimForTest(true);
+    const double progs[] = {0.0, 0.25, 0.5, 0.75, 1.0};
+    int grown = 0;
+    std::vector<long long> areas;
+    for (double p : progs) {
+      RenderSurface surf;
+      if (!widget.RenderToSurface(p, &surf)) {
+        Check(L"渲染生长帧", false, L"progress=" + std::to_wstring(p));
+        continue;
+      }
+      wchar_t nm[64]{};
+      swprintf_s(nm, L"anim-lp-%03d.png", (int)(p * 100 + 0.5));
+      if (Renderer::SavePng(dir + L"\\" + nm, surf)) {
+        ++grown;
+        areas.push_back((long long)surf.w * surf.h);
+      }
+    }
+    widget.SetGrowAnimForTest(false);
+    Check(L"生长定序帧 5 张全部落盘", grown == 5, L"written=" + std::to_wstring(grown));
+    bool growing = (areas.size() == 5);
+    for (size_t i = 1; i < areas.size() && growing; ++i) {
+      if (!(areas[i] > areas[i - 1])) growing = false;
+    }
+    std::wstring list;
+    for (size_t i = 0; i < areas.size(); ++i) {
+      list += std::to_wstring(areas[i]);
+      if (i + 1 < areas.size()) list += L" < ";
+    }
+    Check(L"画布面积逐帧严格递增（窗口真的在长大，而非瞬跳终态）", growing, list);
+    Row(L"     面积：" + list);
+
+    // ---- (e) 强断言：形变**起点**必须"看起来就是收起态" ----
+    // 为什么补这一条（弱断言教训）：上面的"画布面积递增"在这种情况下**依然全绿** ——
+    //   首版 p=0 帧其实是一张**空白图**（PNG 仅 144 字节，画布 95×95 面积最小），
+    //   面积单调递增成立，但画面完全不对。这与 KI-013/074/080/082/088/092/102/105 同族：
+    //   **"面积/尺寸变了"不等于"画面是对的"**。
+    //   这里改用与画面直接相关的判据：**不透明像素数**必须与收起态基本一致。
+    auto opaqueCount = [](const RenderSurface& s) -> long long {
+      long long n = 0;
+      for (size_t i = 3; i < s.bgra.size(); i += 4) {
+        if (s.bgra[i] > 8) ++n;
+      }
+      return n;
+    };
+    widget.SetGrowAnimForTest(false);
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    RenderSurface ref;
+    const long long refN = widget.RenderToSurface(1.0, &ref) ? opaqueCount(ref) : -1;
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    widget.SetGrowAnimForTest(true);
+    RenderSurface p0;
+    const long long p0N = widget.RenderToSurface(0.0, &p0) ? opaqueCount(p0) : -1;
+    widget.SetGrowAnimForTest(false);
+    const long long diff = (refN > 0 && p0N > 0) ? llabs(p0N - refN) : -1;
+    Check(L"形变起点(p=0)与收起态的不透明像素数一致（起点就是块本身，不是空白帧）",
+          refN > 0 && p0N > 0 && diff >= 0 && diff * 100 <= refN * 8,
+          L"收起态=" + std::to_wstring(refN) + L" p=0=" + std::to_wstring(p0N) +
+              L" 偏差=" + std::to_wstring(diff) + L"（容许 ≤8%）");
+    widget.SetGrowAnimForTest(true);
+    RenderSurface p1;
+    const long long p1N = widget.RenderToSurface(1.0, &p1) ? opaqueCount(p1) : -1;
+    widget.SetGrowAnimForTest(false);
+    RenderSurface expRef;
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    const long long expN = widget.RenderToSurface(1.0, &expRef) ? opaqueCount(expRef) : -1;
+    Check(L"形变终点(p=1)与展开态的不透明像素数一致（终点就是面板本身）",
+          expN > 0 && p1N > 0 && llabs(p1N - expN) * 100 <= expN * 8,
+          L"展开态=" + std::to_wstring(expN) + L" p=1=" + std::to_wstring(p1N));
   }
 
   // ================= 负向自证 =================
