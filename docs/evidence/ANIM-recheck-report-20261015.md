@@ -97,6 +97,13 @@ Renderer.cpp 逐字节一致=True  FolderWindow.cpp=True  LayoutEngine.cpp=True
 
 ### KI-121（P2 · 断言缺位 / 覆盖缺口 · KI-092 同族第十六次）
 
+> **✅ 后续（同日 B7c 前置轮）：本条已修，且补上的断言当场抓出一个真缺陷（KI-124）。**
+> 详见 [known-issues §33](../../docs/known-issues.md)、
+> [B7c-morph-container-fix-20261015.png](B7c-morph-container-fix-20261015.png)（修复前/后 × 画面/alpha 四行对照）与
+> `docs/evidence/ANIM-recheck-gate-proof-20261015-1845.log`（两组破坏双向证明）。
+> **一句话**：KI-116 的修复本身也是错的 —— 它抑制过了头，导致形变开头两帧**整帧没有容器**（实测 `edgeMin=0`、
+> 内容量掉到 1/10 再弹回）。这正是"没有断言的修复"的真实代价：既可能对、也可能错，而没人会知道。
+
 **KI-116 的修复（形变期只允许单一连续容器）没有任何机器断言守护。**
 把 `s.morphSuppressContainer = true` 改成 `false`（= 恢复修复前的"两个容器交叉淡变"）后：
 **构建成功、三支门禁 169/90/51 全绿、exit=0** —— 即：这个**用户可见的观感缺陷可以被完整重新引入而门禁毫无反应**。

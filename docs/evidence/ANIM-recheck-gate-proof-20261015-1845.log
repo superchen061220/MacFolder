@@ -1,0 +1,117 @@
+# 展开动画轮（ANIM 提交串）· 独立复检 · 门禁 0 双向证明
+命令: pwsh -NoProfile -File tools/recheck/anim-gate-proof.ps1
+环境: PowerShell 7.6.7
+时间: 2026-10-15 18:45
+复检对象（上次复检 dd109df 之后触及产品代码的全部提交）:
+  958203b D28/KI-115 · 023328c KI-116 · ecebba2 D29/KI-117+118 · be568e0 KI-119 · 3d21184 KI-120 · 6c64b8f Renderer 清理 + UI-v5
+Renderer.cpp   原 sha256: 7F453680607678319E78A780719641D92953B5FB480A04F8B1393ED885D8DD52
+FolderWindow.cpp 原 sha256: 2606852B22EBC72BAF8C8CFCCB0EB67ECFDD819F9C5E67DF03E05BE7F62F1C2D
+LayoutEngine.cpp 原 sha256: 1291B0D3EBD83D27A093C090D35482A41A9ACAC761BC3D45D29517D608E02F9C
+--- 原始输出开始 ---
+
+## 控制组（未改动源码；门禁必须全绿，否则"报红"无意义）
+  构建 exit=0 日志显示重编译=否（ninja 无编译动作） exe sha256 变化=False
+  门禁 exit=0
+  --- test-widget: exit=0 checks=172 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+  控制组结论: 全绿（可用作基线）
+
+## 定序帧端点逐字节对照（I-1）
+  形变起点(p=0) vs 收起态: OK  D523A4D56732 vs D523A4D56732 一致=True
+  形变终点(p=1) vs 展开态: OK  17E2AEF5D0CF vs 17E2AEF5D0CF 一致=True
+
+## ①-a 破坏：形变期收起趟改画自己的收起态容器（KI-116 前的写法）
+  破坏点说明: 两趟画不同半径的容器 ⇒ 重叠区两条轮廓（KI-116）；块趟单独那段容器只有块那么大 ⇒ 中段行边缘透明
+  已注入（唯一命中）
+  构建 exit=0 日志显示重编译=是（ninja 编译过 CXX） exe sha256 变化=True
+    exe: 581D38D4A53A4EAD3DEE16970864B38F14D2CD8B84C0B554606CEC225236442E → AF7A3C424E025DEE98EF3F621657A10083D3BC339A5F6058CEB4E66AA1D09893
+  门禁 exit=2
+  --- test-widget: exit=2 checks=172 fail=2 非自证FAIL行=2 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+    | FAIL 形变全程容器在场（不存在「无容器空白帧」）  缺容器帧数=3/7 最少 draws=1
+    | FAIL 形变全程容器唯一（两趟若都画容器，几何必须重合）  几何不一致帧数=2/7
+  结论: pass（破坏确实被**指定断言**报红）
+
+## 还原（①-a 之后）sha256 一致=True
+
+## ①-b 破坏：形变期收起趟什么都不画（KI-124 的缺陷写法）
+  破坏点说明: 面板趟权重为 0 的那一段（p∈(0.02,0.15)）整帧没有容器 ⇒ 空白帧 + 内容先塌陷再弹回
+  已注入（唯一命中）
+  构建 exit=0 日志显示重编译=是（ninja 编译过 CXX） exe sha256 变化=True
+    exe: AF7A3C424E025DEE98EF3F621657A10083D3BC339A5F6058CEB4E66AA1D09893 → C9C28EF1493024A76C1A933BCBB52904FB5532265B3B226016A5F2DC56B54202
+  门禁 exit=2
+  --- test-widget: exit=2 checks=172 fail=1 非自证FAIL行=1 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+    | FAIL 形变全程容器在场（不存在「无容器空白帧」）  缺容器帧数=3/7 最少 draws=0
+  结论: pass（破坏确实被**指定断言**报红）
+
+## 还原（①-b 之后）sha256 一致=True
+
+## ② 破坏：面板不再居中于块（右偏 8 DIP，D29 回退）
+  破坏点说明: D29 的判据是"面板中心 == 块中心"；偏移后居中/对称类断言必须报红
+  已注入（唯一命中）
+  构建 exit=0 日志显示重编译=是（ninja 编译过 CXX） exe sha256 变化=True
+    exe: C9C28EF1493024A76C1A933BCBB52904FB5532265B3B226016A5F2DC56B54202 → F11602BA993FBF33B5BB2B23F61EEE0D7B183AC516A3C64C2F88D050C681A99C
+  门禁 exit=2
+  --- test-widget: exit=2 checks=172 fail=1 非自证FAIL行=1 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=2 checks=51 fail=2 非自证FAIL行=2 [RED]
+    | FAIL 居中放大（真窗口）：面板中心 ≈ 块中心（X，±1px）  块中心x=347 面板中心x=355
+    | FAIL 居中放大：面板中心 == 块中心（X，±1px）  块中心x=848 面板中心x=856
+    | FAIL 居中放大：左右留白相等（对称）  左=154 右=170
+  结论: pass（破坏确实被**指定断言**报红）
+
+## 还原（②之后）sha256 一致=True
+
+## ③ 破坏：WM_CAPTURECHANGED 那条"点窗外 ⇒ 收起"路径失效（KI-119 另一条路）
+  破坏点说明: KI-119 的两条路互补；作者验的是 WM_LBUTTONDOWN 的 None 分支，这里验捕获转移那条
+  已注入（唯一命中）
+  构建 exit=0 日志显示重编译=是（ninja 编译过 CXX） exe sha256 变化=True
+    exe: F11602BA993FBF33B5BB2B23F61EEE0D7B183AC516A3C64C2F88D050C681A99C → 3C6A3CC21AB60E03BE92C665C869B2F96B2668EB156246216983705BA9AB1513
+  门禁 exit=2
+  --- test-widget: exit=2 checks=172 fail=1 非自证FAIL行=1 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+    | FAIL 面板外点击收起：捕获转移 → 收起（SetCapture 路径，不依赖激活）  展开=1 原持有捕获=1 expanded=1
+  结论: pass（破坏确实被**指定断言**报红）
+
+## 还原（③之后）sha256 一致=True
+
+## ④ 破坏：收起动画起点退回读 layout_.widget（KI-120 根因复现）
+  破坏点说明: 收起的唯一起点来源是 expandedWidgetRect_ 缓存；去掉缓存 ⇒ from==to ⇒ 第一帧缩到最小
+  已注入（唯一命中）
+  构建 exit=0 日志显示重编译=是（ninja 编译过 CXX） exe sha256 变化=True
+    exe: 3C6A3CC21AB60E03BE92C665C869B2F96B2668EB156246216983705BA9AB1513 → 441974E6FC54D7C521CEF706CFC5F4C9B6FC76AECDD5A431452AF2D69228FCB6
+  门禁 exit=2
+  --- test-widget: exit=2 checks=172 fail=2 非自证FAIL行=2 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+    | FAIL 收起动画：**开头**窗口仍在展开态附近（不是第一帧缩到最小）  开头=120x85 展开=405x420（要求 ≥70%）
+    | FAIL 收起动画：中途窗口尺寸**严格介于**展开与收起之间（不是一帧跳完）  收起=120x85 中途=120x85 展开=405x420
+  结论: pass（破坏确实被**指定断言**报红）
+
+## 还原（④之后）sha256 一致=True
+
+## 还原后回绿验证
+  Renderer.cpp 逐字节一致=True  FolderWindow.cpp=True  LayoutEngine.cpp=True
+  还原后构建 exit=0 日志显示重编译=是（ninja 编译过 CXX） exe sha256 变化=True
+    exe: 441974E6FC54D7C521CEF706CFC5F4C9B6FC76AECDD5A431452AF2D69228FCB6 → 63DBBAB5913E6608FB3DA0026DD0223786F0B25D35744EC25BC7A66B89E30355
+  还原后门禁 exit=0
+  --- test-widget: exit=0 checks=172 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+  还原后结论: pass（全绿）
+  还原后 exe 确实重新链接=True（false ⇒ 回绿不可信，KI-080 假绿风险）
+--- 原始输出结束 ---
+
+  [CAUGHT] ①-a 破坏：形变期收起趟改画自己的收起态容器（KI-116 前的写法） — fail=2
+  [CAUGHT] ①-b 破坏：形变期收起趟什么都不画（KI-124 的缺陷写法） — fail=1
+  [CAUGHT] ② 破坏：面板不再居中于块（右偏 8 DIP，D29 回退） — fail=3
+  [CAUGHT] ③ 破坏：WM_CAPTURECHANGED 那条"点窗外 ⇒ 收起"路径失效（KI-119 另一条路） — fail=1
+  [CAUGHT] ④ 破坏：收起动画起点退回读 layout_.widget（KI-120 根因复现） — fail=2
+破坏点 5 个：抓到=5 断言缺位=0 未能抓到/失败=0
+逐字节还原一致=True  还原后回绿=True  还原后确实重建=True  定序帧端点逐字节一致=True
+结论: pass（破坏必红 · 还原必绿 · 端点逐字节一致 三段成立）

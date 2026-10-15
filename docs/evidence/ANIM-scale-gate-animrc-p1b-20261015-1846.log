@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=animrc-p1b at 2026-10-15 18:46:18 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = C9C28EF1493024A76C1A933BCBB52904FB5532265B3B226016A5F2DC56B54202
+
+--- test-widget: exit=2 checks=172 fail=1 非自证FAIL行=1 [RED]
+    FAIL 形变全程容器在场（不存在「无容器空白帧」）  缺容器帧数=3/7 最少 draws=0
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

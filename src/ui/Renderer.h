@@ -74,10 +74,16 @@ struct RenderInput {
   bool morphReversed = false;
   // morphSuppressContainer：**内部字段**。形变期抑制**收起态容器**（圆角底+描边），
   //   只让块贡献它的**内容**（3×3 微预览）。
-  //   理由：块与面板的容器矩形不同，两条轮廓交叉淡变会同时可见（"双层圆角描边"，可截图复核）；
-  //   容器应当是**单一且连续**的（对照 framer-motion 的投影模型：容器是一个节点，
-  //   交接只发生在内容上）。p≈0 时不抑制 ⇒ 起点帧与收起态逐字节相同。
+  //   ⚠ 2026-10-15（KI-124 复检实测）：单独用它**不够** —— 面板趟权重为 0 的那一段
+  //     （p ∈ (0.02, 0.15)）整帧就**没有容器**（实测 edgeMin=0、不透明像素 4431→1611，
+  //     到 p=0.20 才弹回 26742）⇒ 动画开头"玻璃闪一下没了"。现已被 morphContainerAsPanel 取代。
   bool morphSuppressContainer = false;
+  // morphContainerAsPanel：**内部字段**。形变期让**收起趟**也画"面板几何"的容器 ——
+  //   与面板趟**完全同一个**圆角矩形（同一局部矩形 + 同一变换）⇒ 两趟的容器在 viewport 里**重合**，
+  //   按归一权重合成后仍是**那一个**容器（wa + wb = 1）：
+  //   既不会出现"两条不同半径的轮廓"（KI-116 的病），也不会出现"无容器空白帧"（KI-124 的病）。
+  //   实测依据见 tools/recheck/anim-gate-proof.ps1 与该轮复检报告。
+  bool morphContainerAsPanel = false;
 };
 
 struct RenderSurface {
@@ -112,6 +118,16 @@ class Renderer {
   static float BlockAlphaFor(double progress);   // 1 → 0
   static float PanelAlphaFor(double progress);   // 0 → 1
 
+  // ---- 探针用（KI-121 / KI-124）：本帧**实际画下去**的容器几何审计 ----
+  //   为什么必须有它：容器"是否唯一"**无法用像素可靠判定** —— 实测"沿对角线数亮带"
+  //   在**单容器**的 p=30%/50% 帧上也会数出 4~6 条（条目边框与文字同样在对角线上）。
+  //   故改为在**真正绘制容器的那个调用点**记录几何（viewport 坐标的 (l,t,r,b) + 半径）。
+  //   语义：draws = 本帧画了几个容器；若 draws ≥ 2，Equal = 它们是否**同一个几何**。
+  //   形变期正确形态 = draws ≥ 1 且（draws < 2 或 Equal）。
+  int morphContainerDrawsForTest() const;
+  bool morphContainerGeomEqualForTest() const;
+  void resetMorphAuditForTest();
+
   // 把预乘 BGRA 编码为 PNG（WIC）。用于探针自证与人工查看。
   static bool SavePng(const std::wstring& path, const RenderSurface& s);
 
@@ -133,6 +149,8 @@ class Renderer {
   // 单趟渲染（原有实现整体迁入）。Render() 负责分派：静止/终态 → 单趟；
   //   形变中 → 按内容交叉淡变决定"单趟"还是"两趟复合"（见 Render 实现注释）。
   bool RenderPass(const RenderInput& in, RenderSurface* surface);
+  // 容器绘制审计：在**真正绘制容器的位置**调用（viewport 坐标 + 半径）。
+  void AuditContainer(float l, float t, float r, float b, float rx, float ry);
   // 两块同尺寸预乘缓冲按权重线性合成（wa + wb 归一到 1，保持整体不透明度连续）。
   static void BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
                             float wa, float wb, RenderSurface* out);

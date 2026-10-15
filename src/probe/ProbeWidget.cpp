@@ -1942,6 +1942,80 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"形变终点(p=1)与展开态的不透明像素数一致（终点就是面板本身）",
           expN > 0 && p1N > 0 && llabs(p1N - expN) * 100 <= expN * 8,
           L"展开态=" + std::to_wstring(expN) + L" p=1=" + std::to_wstring(p1N));
+
+    // ---- (f) 强断言：形变**全程容器连续**（KI-121 —— 这条此前完全空缺）----
+    // 为什么必须补（独立复检实测）：KI-116 的修复（形变期抑制收起态容器 ⇒ 宣称"全程单一连续
+    //   容器、无空白"）此前**没有任何断言守护** —— 把 morphSuppressContainer 关掉后，
+    //   三支门禁 169/90/51 全绿，即该观感缺陷可被完整重新引入而无人察觉（KI-092/102 同族第十六次）。
+    // 判据用**与画面直接相关**的量（照 (e) 的教训："面积/尺寸变了 ≠ 画面对了"）：
+    //   ① **容器必须在场**（像素判据）：收起态块与面板都是**铺满窗口**的圆角容器 ⇒ 任一形变帧的
+    //      **中段行两端边缘**必定不透明；只有"微预览 + 角标"而没有容器的帧在那里是透明的。
+    //      实测（修复前）：p=2/5/10/15% 的 edgeMin 全为 **0**，而不透明像素由 4431 掉到 1611、
+    //      到 p=20% 才弹回 26742 ⇒ "玻璃闪一下没了"（KI-124）。
+    //   ② **容器必须唯一**（**接线判据**，不是像素判据）：⚠ 起初想用"沿对角线数亮带"，
+    //      实测**不可用** —— 单容器的 p=30%/50% 帧也会数出 4~6 条（条目边框与文字同样在对角线上）。
+    //      故改为读 Renderer 在**真正绘制容器的调用处**记下的审计：
+    //        draws = 本帧画了几个容器；draws ≥ 2 时必须几何完全一致（同一个圆角矩形）。
+    //   ③ 采样点必须落在**块权重非零**的区间（p ≤ 0.30）：p>0.30 时块趟权重为 0，
+    //      "容器怎么画"在画面上**没有区别** —— 这正是当初"只看 p=0.5 定序帧看不出问题"的原因。
+    //      ⚠ 采样**从 p=0.05 起**：p ≤ 0.02 是"端点保真区"（那一帧必须与收起态逐字节相同，
+    //        容器就是**块自己的**圆角矩形、窗口比块宽 ⇒ 左右留白本来就是透明的），
+    //        在那一段断言"窗口边缘不透明"是错的（首版就错在从 p=0.02 起采，误报 1 帧）。
+    {
+      widget.SetGrowAnimForTest(true);
+      const double ps[] = {0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.50};
+      auto alphaAt = [](const RenderSurface& s, int px, int py) -> int {
+        if (px < 0 || py < 0 || px >= s.w || py >= s.h) return -1;
+        return (int)s.bgra[(size_t)((size_t)py * (size_t)s.w + (size_t)px) * 4 + 3];
+      };
+      auto opaqueOf = [](const RenderSurface& s) -> long long {
+        long long n = 0;
+        for (size_t i = 3; i < s.bgra.size(); i += 4) { if (s.bgra[i] > 8) ++n; }
+        return n;
+      };
+      int noContainer = 0, multiGeom = 0, minDraws = 99, frames = 0, dips = 0;
+      long long prevOp = -1;
+      std::wstring trace;
+      for (double p : ps) {
+        RenderSurface f;
+        if (!widget.RenderToSurface(p, &f)) { ++noContainer; continue; }
+        ++frames;
+        const int midY = f.h / 2;
+        int edgeMin = 255;
+        for (int i = 0; i < 4; ++i) {
+          const int a1 = alphaAt(f, i, midY);
+          const int a2 = alphaAt(f, f.w - 1 - i, midY);
+          if (a1 < edgeMin) edgeMin = a1;
+          if (a2 < edgeMin) edgeMin = a2;
+        }
+        const int draws = widget.morphContainerDrawsForTest();
+        const bool geomEq = widget.morphContainerGeomEqualForTest();
+        const long long op = opaqueOf(f);
+        if (draws < minDraws) minDraws = draws;
+        if (edgeMin < 20 || draws < 1) ++noContainer;
+        if (draws >= 2 && !geomEq) ++multiGeom;
+        // 内容量只增不减（KI-124 的主症状就是"先塌到 1/10 再弹回"：4431→1611→26742）
+        if (prevOp >= 0 && op * 100 < prevOp * 99) ++dips;
+        prevOp = op;
+        wchar_t nm[64]{};
+        swprintf_s(nm, L"morph-p%03d.png", (int)(p * 100 + 0.5));
+        Renderer::SavePng(dir + L"\\" + nm, f);
+        trace += L"p" + std::to_wstring((int)(p * 100 + 0.5)) + L"%[size=" +
+                 std::to_wstring(f.w) + L"x" + std::to_wstring(f.h) + L",op=" +
+                 std::to_wstring(op) + L",edgeMin=" + std::to_wstring(edgeMin) +
+                 L",draws=" + std::to_wstring(draws) + L",geomEq=" +
+                 (geomEq ? L"1" : L"0") + L"] ";
+      }
+      widget.SetGrowAnimForTest(false);
+      Row(L"     形变全程采样：" + trace);
+      Check(L"形变全程容器在场（不存在「无容器空白帧」）", noContainer == 0,
+            L"缺容器帧数=" + std::to_wstring(noContainer) + L"/" + std::to_wstring(frames) +
+                L" 最少 draws=" + std::to_wstring(minDraws));
+      Check(L"形变全程容器唯一（两趟若都画容器，几何必须重合）", multiGeom == 0,
+            L"几何不一致帧数=" + std::to_wstring(multiGeom) + L"/" + std::to_wstring(frames));
+      Check(L"形变全程内容量只增不减（不出现「先塌陷再弹回」）", dips == 0,
+            L"出现回落的帧数=" + std::to_wstring(dips) + L"/" + std::to_wstring(frames));
+    }
   }
 
   // ================= ⑦c 收起动画：窗口必须**逐帧缩回**（回归守卫） =================

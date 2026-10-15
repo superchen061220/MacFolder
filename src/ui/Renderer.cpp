@@ -62,6 +62,13 @@ struct Renderer::Impl {
   std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> iconCache;
   int cachedFormatScale = -1;   // 字号随 DPI 变 → 缩放档变化时重建 TextFormat
 
+  // ---- 容器绘制审计（供探针判"容器是否单一且连续"，见 Renderer.h 的访问器）----
+  //   记录的是**真正画下去的那个圆角矩形**（viewport 坐标 + 半径），不是另算一份 ——
+  //   照 KI-102 教训：钩子若读缓存/另算，就会出现"产品坏了而钩子仍报 OK"的假绿。
+  int auditDraws = 0;
+  bool auditEqual = true;
+  float auditGeom[6] = {0, 0, 0, 0, 0, 0};
+
   bool EnsureFormat(ComPtr<IDWriteTextFormat>* slot, const wchar_t* family, float sizePx,
                     DWRITE_TEXT_ALIGNMENT align, DWRITE_PARAGRAPH_ALIGNMENT parAlign) const {
     if (slot->Get()) return true;
@@ -107,6 +114,33 @@ bool Renderer::Init() {
   dwrite_ = impl_->dwrite.Get();
   Log::Info(L"Renderer: D2D/DWrite/WIC 就绪");
   return true;
+}
+
+// ---- 容器绘制审计（供探针判"容器是否单一且连续"）----
+//   ⚠ 必须在**真正绘制容器的那一行**调用（传的就是画下去的那个几何），不得另算一份 ——
+//     照 KI-102 教训：钩子读缓存或自己重算 ⇒ 产品坏了而断言仍报 OK（假绿）。
+void Renderer::AuditContainer(float l, float t, float r, float b, float rx, float ry) {
+  if (!impl_) return;
+  const float g[6] = {l, t, r, b, rx, ry};
+  if (impl_->auditDraws == 0) {
+    for (int i = 0; i < 6; ++i) impl_->auditGeom[i] = g[i];
+    impl_->auditEqual = true;
+  } else {
+    for (int i = 0; i < 6; ++i) {
+      const float d = impl_->auditGeom[i] - g[i];
+      if ((d < 0.0f ? -d : d) > 0.5f) impl_->auditEqual = false;
+    }
+  }
+  ++impl_->auditDraws;
+}
+
+int Renderer::morphContainerDrawsForTest() const { return impl_ ? impl_->auditDraws : -1; }
+bool Renderer::morphContainerGeomEqualForTest() const { return impl_ ? impl_->auditEqual : false; }
+void Renderer::resetMorphAuditForTest() {
+  if (!impl_) return;
+  impl_->auditDraws = 0;
+  impl_->auditEqual = true;
+  for (int i = 0; i < 6; ++i) impl_->auditGeom[i] = 0.0f;
 }
 
 void Renderer::Shutdown() {
@@ -181,6 +215,7 @@ void Renderer::BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
 
 bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   if (!surface) return false;
+  resetMorphAuditForTest();   // 容器审计按"每帧"计（见 Renderer.h 的访问器）
   const bool hasVp = (in.viewportOverride.right > in.viewportOverride.left &&
                       in.viewportOverride.bottom > in.viewportOverride.top);
   const bool hasBlk = (in.morphBlockRect.right > in.morphBlockRect.left &&
@@ -219,8 +254,11 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     if (pForLabel > 0.02) {
       s.layout.labelRect = RECT{};
       s.label.clear();
-      // 同上：抑制收起态容器 ⇒ 形变期只有**一个**连续容器（面板那趟提供的）
-      s.morphSuppressContainer = true;
+      // 容器改由"面板几何"提供（KI-124）：不能**什么都不画** —— 面板趟权重为 0 的那段
+      //   （p ∈ (0.02, 0.15)）会整帧没有容器（实测 edgeMin=0、不透明像素 4431→1611），
+      //   观感是"玻璃闪一下没了"。画**与面板趟同一个**圆角矩形 ⇒ 两趟重合、合成后仍是一个容器。
+      //   （旧写法 s.morphSuppressContainer = true 就是那个缺陷，字段保留以示历史。）
+      s.morphContainerAsPanel = true;
     }
     return s;
   };
@@ -381,14 +419,17 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   //   （小圆角方 + 3×3 小图标）⇒ 单层缩放即可自然地从"原窗口"长成面板，无需交叉淡变、无重影。
   const bool hasFill = (in.morphFillFrom.right > in.morphFillFrom.left &&
                         in.morphFillFrom.bottom > in.morphFillFrom.top);
+  // ⚠ fill 参数提到**函数作用域**（原来 scoped 在 if 里）：形变期"收起趟"要复用
+  //   **面板的变换**去画同一个容器，并在画完后把本趟自己的变换恢复回来（KI-124）。
+  D2D1::Matrix3x2F fillXf = D2D1::Matrix3x2F::Identity();
   if (hasFill) {
     const D2D1_RECT_F f = ToLocal(in.morphFillFrom, origin);
     const float fw = f.right - f.left;
     const float fh = f.bottom - f.top;
     const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
     const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
-    rt->SetTransform(D2D1::Matrix3x2F::Translation(-f.left, -f.top) *
-                     D2D1::Matrix3x2F::Scale(fx, fy));
+    fillXf = D2D1::Matrix3x2F::Translation(-f.left, -f.top) * D2D1::Matrix3x2F::Scale(fx, fy);
+    rt->SetTransform(fillXf);
   } else if (animating && !in.collapsed && !hasViewport) {
     // 旧路径（无窗口生长时的"内容缩放"）：保留向后兼容，探针 --test-expand 仍走它。
     const D2D1_RECT_F p = ToLocal(in.layout.panel, origin);
@@ -401,12 +442,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     rt->SetTransform(D2D1::Matrix3x2F::Identity());
   }
 
-  if (!in.collapsed) {
-    // ================= 面板 =================
-    const D2D1_ROUNDED_RECT panel = RoundedLocal(in.layout.panel, origin, kPanelRadiusDip * scale);
-
-    // ① 深色可读性罩（UI-v3 §3.2 面板 .panel 深色层：上 .30 → 下 .16）
-    //    B7a-2 起会在它**下面**垫真实折射结果；本切片没有折射，故它同时承担"看得清"的职责。
+  // ---- 面板容器（深色罩 + 染色 + 1px 亮边）抽成 lambda，供**两趟共用**（KI-124）----
+  //   为什么必须共用：形变期"收起趟"若什么都不画，则面板趟权重为 0 的那一段整帧没有容器
+  //   （实测 edgeMin=0、不透明像素 4431→1611）；若画**自己的**收起态容器，则重叠区又出现
+  //   两条不同半径的轮廓（KI-116）。唯一同时满足"无空白 + 唯一"的做法是：
+  //   **两趟画同一个圆角矩形（同局部几何 + 同变换）** ⇒ 归一权重合成后仍是那一个容器。
+  //   审计也在这里发生：传进去的就是**真正画下去的那个矩阵**（不另算一份，照 KI-102 教训）。
+  auto drawPanelContainer = [&](const D2D1::Matrix3x2F& xf) {
+    rt->SetTransform(xf);
+    const D2D1_ROUNDED_RECT panelRR = RoundedLocal(in.layout.panel, origin, kPanelRadiusDip * scale);
     {
       D2D1_GRADIENT_STOP stops[2]{};
       stops[0].position = 0.0f;
@@ -417,19 +461,32 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
         ComPtr<ID2D1LinearGradientBrush> lg;
         D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES lp{};
-        lp.startPoint = D2D1::Point2F(panel.rect.left, panel.rect.top);
-        lp.endPoint = D2D1::Point2F(panel.rect.left, panel.rect.bottom);
+        lp.startPoint = D2D1::Point2F(panelRR.rect.left, panelRR.rect.top);
+        lp.endPoint = D2D1::Point2F(panelRR.rect.left, panelRR.rect.bottom);
         if (SUCCEEDED(rt->CreateLinearGradientBrush(lp, coll.Get(), lg.GetAddressOf()))) {
-          rt->FillRoundedRectangle(panel, lg.Get());
+          rt->FillRoundedRectangle(panelRR, lg.Get());
         }
       }
     }
-    // ② 染色层 --glass-tint = rgba(255,255,255,.07)
     brush->SetColor(Rgba(255, 255, 255, 0.07f));
-    rt->FillRoundedRectangle(panel, brush.Get());
-    // ③ 1px 亮边 --glass-line = rgba(255,255,255,.34)
+    rt->FillRoundedRectangle(panelRR, brush.Get());
     brush->SetColor(Rgba(255, 255, 255, 0.34f));
-    rt->DrawRoundedRectangle(panel, brush.Get(), 1.0f);
+    rt->DrawRoundedRectangle(panelRR, brush.Get(), 1.0f);
+    // 审计：局部矩形四角与半径经**同一个矩阵**映射到 viewport（缩放矩阵下半径按 |_11|/|_22| 缩放）
+    const D2D1_RECT_F pl = panelRR.rect;
+    const float x0 = pl.left * xf._11 + pl.top * xf._21 + xf._31;
+    const float y0 = pl.left * xf._12 + pl.top * xf._22 + xf._32;
+    const float x1 = pl.right * xf._11 + pl.bottom * xf._21 + xf._31;
+    const float y1 = pl.right * xf._12 + pl.bottom * xf._22 + xf._32;
+    const float rr = kPanelRadiusDip * scale;
+    AuditContainer(x0, y0, x1, y1, rr * (xf._11 < 0 ? -xf._11 : xf._11),
+                   rr * (xf._22 < 0 ? -xf._22 : xf._22));
+  };
+  const D2D1::Matrix3x2F curXf = (hasFill ? fillXf : D2D1::Matrix3x2F::Identity());
+
+  if (!in.collapsed) {
+    // ================= 面板 =================
+    drawPanelContainer(curXf);
 
     // ================= 条目 =================
     const float iconPx = kIconDip * scale;
@@ -555,15 +612,25 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float tileWpx = (float)(iconRect.right - iconRect.left);
     const float collapsedRadius = tileWpx / 4.0f;
     const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, collapsedRadius);
-    // ---- 2026-10-15：形变期**不画收起态容器**（只画它的内容）----
-    // 为什么（开源做法对照 + 实测）：形变期块与面板都按窗口缩放，但两者的**容器矩形不同**
-    //   （块 = 块∪标签，面板 = 面板矩形）⇒ 两个圆角矩形轮廓**同时可见**，放大帧里能看到
-    //   "双层圆角描边"（`tools/recheck/zoom-morph-icon.py` 的 6× 放大图可复核）。
-    //   framer-motion 的投影模型里**每个元素是一个投影节点**、容器是**单一且连续**的：
-    //   容器不该靠交叉淡变两条不同的轮廓来"交接"，只有**内容**该溶解。
-    //   ⇒ 形变期块只贡献**内容**（3×3 微预览），容器交给面板那一趟（它铺满窗口）。
-    //   ⚠ p≈0 时仍画完整容器：起点帧必须与收起态**逐字节相同**（探针有硬断言）。
-    if (!in.morphSuppressContainer) {
+    // ---- 2026-10-15：形变期的容器归属（KI-116 → KI-124 的完整经过）----
+    // 病一（KI-116）：块容器（块∪标签的圆角矩形）与面板容器**矩形不同** ⇒ 放大帧里两条轮廓
+    //   同时可见（"双层圆角描边"，6× 放大图可复核）。当时的修法是"形变期收起趟**什么都不画**"。
+    // 病二（KI-124 · 复检实测抓出）：**什么都不画**又过头了 —— 面板趟权重为 0 的那一段
+    //   （p ∈ (0.02, 0.15)）整帧**没有容器**：实测 edgeMin=0、不透明像素 4431→1611，
+    //   到 p=0.20 才弹回 26742 ⇒ 观感"玻璃闪一下没了"。
+    // 正解：形变期收起趟画**与面板趟同一个**圆角矩形（同局部几何 + 同变换，见 drawPanelContainer）
+    //   ⇒ 两趟容器在 viewport 里**重合**，按归一权重合成后仍是**那一个**容器：
+    //   既无两条轮廓，也无空白帧。p≈0（≤0.02）仍画**自己的**收起态容器 ⇒ 起点帧与收起态逐字节相同。
+    if (in.morphContainerAsPanel) {
+      const D2D1_RECT_F pl = ToLocal(in.layout.panel, origin);
+      const float pw = pl.right - pl.left, ph = pl.bottom - pl.top;
+      const float kx = (pw > 0.0f) ? ((float)w / pw) : 1.0f;
+      const float ky = (ph > 0.0f) ? ((float)h / ph) : 1.0f;
+      const D2D1::Matrix3x2F px =
+          D2D1::Matrix3x2F::Translation(-pl.left, -pl.top) * D2D1::Matrix3x2F::Scale(kx, ky);
+      drawPanelContainer(px);
+      rt->SetTransform(fillXf);   // 恢复本趟（块）自己的变换 —— 下面还要画微预览内容
+    } else if (!in.morphSuppressContainer) {
       {
         D2D1_GRADIENT_STOP stops[2]{};
         stops[0].position = 0.0f;
@@ -585,6 +652,14 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       rt->FillRoundedRectangle(tile, brush.Get());
       brush->SetColor(Rgba(255, 255, 255, 0.34f));
       rt->DrawRoundedRectangle(tile, brush.Get(), 1.0f);
+      // 审计：收起态容器**实际画下去**的几何（局部 tile 经当前 fillXf 映射到 viewport）
+      const float cx0 = tile.rect.left * fillXf._11 + tile.rect.top * fillXf._21 + fillXf._31;
+      const float cy0 = tile.rect.left * fillXf._12 + tile.rect.top * fillXf._22 + fillXf._32;
+      const float cx1 = tile.rect.right * fillXf._11 + tile.rect.bottom * fillXf._21 + fillXf._31;
+      const float cy1 = tile.rect.right * fillXf._12 + tile.rect.bottom * fillXf._22 + fillXf._32;
+      AuditContainer(cx0, cy0, cx1, cy1,
+                     collapsedRadius * (fillXf._11 < 0 ? -fillXf._11 : fillXf._11),
+                     collapsedRadius * (fillXf._22 < 0 ? -fillXf._22 : fillXf._22));
     }
 
     const float tileH = (float)(iconRect.bottom - iconRect.top);

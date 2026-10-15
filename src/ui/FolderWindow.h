@@ -145,6 +145,11 @@ class FolderWindow {
   //   progress=1 → 终态；0..1 → 动画中间态。
   bool RenderToSurface(double expandProgress, RenderSurface* surface);
 
+  // 供探针（KI-121/KI-124）：**上一次 RenderToSurface 那一帧**实际画了几个容器、几何是否一致。
+  //   直接转给 Renderer 的审计（记录点在真正绘制容器的调用处，不是另算一份）。
+  int morphContainerDrawsForTest() const { return renderer_.morphContainerDrawsForTest(); }
+  bool morphContainerGeomEqualForTest() const { return renderer_.morphContainerGeomEqualForTest(); }
+
   // ---- 测试钩子：强制进入 / 退出"捕获兜底"模式（仅供探针）----
   // 为什么需要它：兜底路径**只在真实激活被系统拒绝时**才生效（后台进程/前台锁）。
   //   探针进程里激活通常会成功，于是那条路**无法被确定性触发** ⇒ 若不为它留注入口，

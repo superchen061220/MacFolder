@@ -244,19 +244,31 @@ function Break-And-Check {
 }
 
 # ============================================================
-# ① KI-116：形变期**不画收起态容器**（单一连续容器）
-#    破坏 = 恢复"两个容器交叉淡变"（即 KI-116 修复前的行为）
-#    这是**覆盖探针**：KI-116 当初靠 6× 放大目视发现，本脚本查它有没有机器守护
+# ① KI-121 / KI-124：形变期容器的「在场 + 唯一 + 内容不塌陷」
+#    这段断言是 2026-10-15 复检轮**新补**的（此前完全空缺），所以它自己必须先被反证。
+#    两个方向各破一次：
+#      ①-a 回到 KI-116 前的写法：收起趟画**自己的**收起态容器 ⇒ 重叠区两个不同几何 + 块那段只有块大 ⇒ 必红
+#      ①-b 回到 KI-124 的缺陷写法：收起趟**什么都不画** ⇒ 面板权重为 0 的那段整帧无容器 ⇒ 必红
 # ============================================================
-Break-And-Check -Title '① 覆盖探针：形变期恢复绘制收起态容器（KI-116 反向）' -File $renderCpp `
-  -Needle '      s.morphSuppressContainer = true;' `
-  -Replacement '      s.morphSuppressContainer = false;   // DELIBERATE-BREAK: 回到"两个容器"' `
-  -ExpectAnyFailSubstrings @() -Tag 'animrc-p1' `
-  -Why '把"形变期抑制收起态容器"关掉 ⇒ 放大中途应再次出现"双层圆角描边"（观感缺陷）；看有没有断言抓它'
+Break-And-Check -Title '①-a 破坏：形变期收起趟改画自己的收起态容器（KI-116 前的写法）' -File $renderCpp `
+  -Needle '      s.morphContainerAsPanel = true;' `
+  -Replacement '      s.morphContainerAsPanel = false;   // DELIBERATE-BREAK: 回到"两个容器"' `
+  -ExpectAnyFailSubstrings @('形变全程容器唯一', '形变全程容器在场') -Tag 'animrc-p1a' `
+  -Why '两趟画不同半径的容器 ⇒ 重叠区两条轮廓（KI-116）；块趟单独那段容器只有块那么大 ⇒ 中段行边缘透明'
 
 Restore-All
 Emit ''
-Emit ("## 还原（①之后）sha256 一致={0}" -f ((Sha256 $renderCpp) -eq $origHash[$renderCpp]))
+Emit ("## 还原（①-a 之后）sha256 一致={0}" -f ((Sha256 $renderCpp) -eq $origHash[$renderCpp]))
+
+Break-And-Check -Title '①-b 破坏：形变期收起趟什么都不画（KI-124 的缺陷写法）' -File $renderCpp `
+  -Needle '      s.morphContainerAsPanel = true;' `
+  -Replacement '      s.morphSuppressContainer = true;   // DELIBERATE-BREAK: KI-124 的缺陷写法' `
+  -ExpectAnyFailSubstrings @('形变全程容器在场', '形变全程内容量只增不减') -Tag 'animrc-p1b' `
+  -Why '面板趟权重为 0 的那一段（p∈(0.02,0.15)）整帧没有容器 ⇒ 空白帧 + 内容先塌陷再弹回'
+
+Restore-All
+Emit ''
+Emit ("## 还原（①-b 之后）sha256 一致={0}" -f ((Sha256 $renderCpp) -eq $origHash[$renderCpp]))
 
 # ============================================================
 # ② D29：面板**以块中心为中心**（居中放大）
