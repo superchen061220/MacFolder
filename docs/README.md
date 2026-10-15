@@ -43,19 +43,29 @@
 
 ## 4. 历史版本（保留可回溯，**不要照它施工**）
 
-| 现行 | 被取代的旧版 |
+| 现行 | 被取代并**已删除**的旧版（2026-10-15 用户批准） |
 |---|---|
-| 设计 **v6** | `-v5.md` · `-v4.md` · `-v3.md`（另 v2/v1 已于 R0/R5 删除） |
-| UI **v6** | `-v5.md` · `-v4.md` · `-v3.md`（v5 = v4 + 展开形态 D26–D29；v6 = v5 + 过渡时长/曲线 D30） |
-| 批次计划 **v8** | `-v7.md` · `-v6.md` · `-v5.md` · `-v4.md`（另 v3/v2/v1 已删除） |
-| decisions **v3** | `decisions-v2.md` · `decisions.md` |
+| 设计 **v6** | 设计 v5 / v4 / v3（另 v2/v1 早已于 R0/R5 删除） |
+| UI **v6** | UI v5 / v4 / v3（v5 = v4 + 展开形态 D26–D29；v6 = v5 + 过渡时长/曲线 D30） |
+| 批次计划 **v8** | 批次计划 v7 / v6 / v5 / v4（另 v3/v2/v1 早已删除） |
+| decisions **v3** | decisions-v2 / decisions.md（v1） |
 
-**回溯命令**（旧版即使日后删除也能取回）：
+**回溯命令**（删除后仍可取回；`ff00b31` = **删除前最后一个包含它们的提交**）：
 
 ```powershell
-git show v0.3-design-fixed:docs/<文件名>     # R5 删除的那批
+git show ff00b31:docs/MacFolder-UI样式与交互-v5.md    # 本次删除的 12 份：换目标文件名即可
+git show ff00b31:docs/Windows桌面程序文件夹-设计-v5.md
+git show ff00b31:docs/MacFolder-工作流程与批次计划-v7.md
+git show ff00b31:docs/decisions-v2.md
+git show v0.3-design-fixed:docs/<文件名>              # R5 删除的更早那批
 git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 ```
+
+> ⚠ **正文里的链接已按规则处理**：指向这 12 份的 **389 处 markdown 链接已转为纯文本**
+> （保留标签、去掉目标，避免断链；工具 `tools/recheck/unlink-removed-docs.ps1` 可复核）。
+> 故文中仍会看到 `设计-v4 §3`、`UI-v4 §7` 这类写法 —— 它们是**历史引用**，取原文用上面的命令。
+> ⚠ **产品/工具代码注释里仍有 57 处提到旧版名**：那是**历史依据**的记述（改写需逐条核对章节号
+> 在当前版是否仍存在），本轮**未做批量改写**，如实登记为待办。
 
 **可用的回溯 tag**：`v0.1-design-baseline` · `v0.1.1-r0-plan-v2` · `v0.2-design-baseline` · `v0.3-design-fixed` · `v0.4-design-reviewed` · `v0.5-b1-probes`
 

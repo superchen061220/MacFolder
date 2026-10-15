@@ -82,7 +82,7 @@
 **v1（已于 2026-10-11 按你的指示删除）**
 
 - 旧的传统毛玻璃样板（`MacFolder-UI样板-v1.html`）与其 8 张 `-v1-0N-*.png`、v1 专用渲染脚本 `design/render.ps1` 已删除。
-  其"点图标展开失效"缺陷的修补只改事件处理、视觉与尺寸零改动（分析见 [UI 规格 v3](docs/MacFolder-UI样式与交互-v3.md) §1.2）。
+  其"点图标展开失效"缺陷的修补只改事件处理、视觉与尺寸零改动（分析见 UI 规格 v3 §1.2）。
   如需回溯：`git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html`。
 
 ## 环境（本机实测，2026-10-11）
