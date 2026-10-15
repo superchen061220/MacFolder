@@ -98,7 +98,7 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
 
   dpi_ = mf::SystemDpi();
 
-  // ---- B4j（用户需求）：收起态边长 = 桌面图标格口（方案 A，2026-10-15 确认）----
+  // ---- B4j：吸附格口（anchor 基准）----
   //   查询失败自动回退 96 DIP（旧契约），fromShell 如实记录。
   //   查询是只读 + 带超时的（DesktopGrid 契约），进程内有缓存，失败不重试。
   //   ⚠ 返回值是"是否 fromShell"，**尺寸**必须从 outPx 参数拿（首版实测踩过：误把
@@ -108,10 +108,15 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     collapsedFromShell_ = mf::QueryWidgetIconSizePx(dpi_, &pxQueried, &collapsedFromShell_);
     collapsedPx_ = pxQueried;
   }
+  // ---- B4k（D23）：块 = 桌面图标**图形**尺寸（比格口小）----
+  //   注册表 IconSize 只读；失败回退 48 DIP。块与格口分离的理由见头文件。
+  {
+    int pxQueried = 0;
+    blockFromRegistry_ = mf::QueryDesktopIconGraphicSizePx(dpi_, &pxQueried, &blockFromRegistry_);
+    blockPx_ = pxQueried;
+  }
 
-  // 初始位置做一次工作区 clamp —— 用**真实收起态边长**（桌面格口），
-  //   不要写死 96：本机 120 DPI ⇒ 图标是 120px；写死 96 会让图标右/下边超出工作区 24px
-  //   （实测日志：anchor.x 达 1857，而正确上限是 1920-120=1800）。
+  // 初始位置做一次工作区 clamp —— 用**吸附格口边长**（拖动/夹取的边界语义不变）。
   //   与拖动路径共用同一个夹取函数，保证"屏幕边界概念"只有一处实现。
   //   B4i：首次启动即对齐桌面网格（决策 D-d 的一半 —— 初始位置也吸附）
   const int iconPx0 = collapsedPx_;
@@ -123,10 +128,11 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     y = c.y;
   }
 
-  // B4 切片 3：**先用收起态边长建窗**，随后 RelayoutAndRedraw() 按包围盒改尺寸。
+  // B4 切片 3：**先用收起态包围盒（块+标签）估算建窗**，随后 RelayoutAndRedraw() 按包围盒改尺寸。
   //   原因：CreateWindowExW 的位置/尺寸在分层窗口上最稳；而"展开态包围盒"依赖
   //   LayoutEngine（需要 DPI + 工作区），彼时窗口已存在、DpiForWindow 更可信。
-  int px = collapsedPx_;
+  //   B4k：初值 = 块边长（标签会把包围盒向下加高，Relayout 会再改，不在这里精算）。
+  int px = blockPx_;
 
   wchar_t pre[256]{};
   _snwprintf_s(pre, _TRUNCATE,
@@ -167,9 +173,18 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
 
   mf::Log::Info(std::wstring(L"FolderWindow: 已创建 ") + std::to_wstring(px) + L"px @ dpi=" +
                 std::to_wstring(dpi_) + L" pos=(" + std::to_wstring(x) + L"," + std::to_wstring(y) +
-                L") collapsedFromShell=" + (collapsedFromShell_ ? L"1" : L"0") +
+                L") blockFromRegistry=" + (blockFromRegistry_ ? L"1" : L"0") +
+                L" label=\"" + label_ + L"\"" +
                 L" expanded=" + (expanded_ ? L"1" : L"0"));
   return true;
+}
+
+// ---- B4k：更新收起态标签（空 = 不显示）----
+void FolderWindow::SetLabel(const std::wstring& label) {
+  if (label_ == label) return;
+  label_ = label;
+  Log::Info(std::wstring(L"FolderWindow: 标签 → \"") + label_ + L"\"");
+  RelayoutAndRedraw();   // 标签影响收起态包围盒（高度）与渲染内容
 }
 
 void FolderWindow::Destroy() {
@@ -401,7 +416,7 @@ bool FolderWindow::TickAnimation() {
   return true;
 }
 
-// ---- B4j：收起态边长（px）。缓存缺失时当场查询（Create 前的极端路径兜底）----
+// ---- B4j：收起态**格口**边长（px）。缓存缺失时当场查询（Create 前的极端路径兜底）----
 //   查询本身带缓存，反复调用无额外开销；失败时回退 96 DIP（QueryWidgetIconSizePx 已处理）。
 //   ⚠ 返回值 = fromShell；尺寸从 outPx 参数拿（与 Create 处同一教训）。
 int FolderWindow::CollapsedPx() const {
@@ -409,6 +424,15 @@ int FolderWindow::CollapsedPx() const {
   int px = 0;
   collapsedFromShell_ = mf::QueryWidgetIconSizePx(dpi_, &px, &collapsedFromShell_);
   collapsedPx_ = px;
+  return px;
+}
+
+// ---- B4k：收起态**块**（图形）边长（px）。同上，惰性查询。
+int FolderWindow::BlockPx() const {
+  if (blockPx_ > 0) return blockPx_;
+  int px = 0;
+  blockFromRegistry_ = mf::QueryDesktopIconGraphicSizePx(dpi_, &px, &blockFromRegistry_);
+  blockPx_ = px;
   return px;
 }
 
@@ -428,12 +452,17 @@ void FolderWindow::RelayoutAndRedraw() {
   //   （曾有一个 MakeAnchor() 辅助函数走这条路，算完立即被下面三行覆盖 —— 那是死代码，
   //     已删除：留着会让读者以为锚点是从 rect() 推出来的。）
   const POINT anchorPos = hasLastPos_ ? lastPos_ : POINT{w.left, w.top};
-  // B4j：锚点矩形 = 收起态真实边长（桌面格口），不再是固定 96 DIP。
+  // B4j：锚点矩形 = 吸附**格口**边长（B4k 起格口只做吸附基准，不再是可见块尺寸）。
   //   ⚠ 展开面板的尺寸公式（UI-v3 §6）完全不动 —— 用户确认"面板不变"。
   //     面板与图标之间的 gap/翻转判据仍以 LayoutEngine 内的 DIP 常量为准；
   //     锚点变大只影响"面板从哪里开始长"，避让/翻转逻辑自动适配。
   const int iconPx = CollapsedPx();
   in.anchor = RECT{anchorPos.x, anchorPos.y, anchorPos.x + iconPx, anchorPos.y + iconPx};
+  // B4k：块 = 图形尺寸 + 标签文案（LayoutEngine 据此算收起态块矩形/标签/包围盒）；
+  //   collapsed 状态必须传给引擎（第一轮实测教训：不传会让展开态包围盒被缩成块∪标签）。
+  in.graphicPx = BlockPx();
+  in.label = label_.c_str();
+  in.collapsed = !expanded_;
   in.workArea = mf::WorkAreaForPoint(anchorPos);
   in.dpi = dpi_;
   in.dir = expandDir_;
@@ -462,12 +491,15 @@ void FolderWindow::RelayoutAndRedraw() {
       return;
     }
   } else {
-    // 收起态：窗口 == 图标块（真实格口尺寸）。此时把 layout_ 的 widget 也覆盖成图标矩形，
-    //   让命中表 / 探针 / 位置持久化看到的是"真实窗口"而不是展开包围盒。
-    bw = lay.icon.right - lay.icon.left;
-    bh = lay.icon.bottom - lay.icon.top;
-    if (bw <= 0 || bh <= 0) bw = bh = CollapsedPx();
-    layout_.widget = lay.icon;
+    // 收起态：窗口 == LayoutEngine 的收起包围盒（块 ∪ 标签，B4k 覆盖式重算已写入 lay.widget）。
+    //   无标签时它恰等于块矩形（与旧"窗口==图标块"行为一致）。
+    bw = lay.widget.right - lay.widget.left;
+    bh = lay.widget.bottom - lay.widget.top;
+    if (bw <= 0 || bh <= 0) {
+      bw = bh = BlockPx();
+      layout_.widget = lay.icon;
+      Log::Warn(L"FolderWindow: 收起包围盒异常，回退块尺寸 " + std::to_wstring(bw) + L"px");
+    }
   }
   {
     // 诊断日志：DPI / 窗口 / 锚点 / **工作区** / 目标包围盒 / 翻转 一起打 ——
@@ -565,6 +597,7 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.collapsed = !expanded_;
   in.dpi = dpi_;
   in.items = renderItems_;
+  in.label = label_;             // B4k：收起态标签
   in.expandProgress = expandProgress;
   return renderer_.Render(in, surface);
 }
@@ -577,6 +610,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.collapsed = !expanded_;
   in.dpi = dpi_;
   in.items = renderItems_;
+  in.label = label_;             // B4k：收起态标签
   in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
 
   RenderSurface s;
@@ -637,7 +671,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
 void FolderWindow::ApplyDpiForWindow() {
   if (!hwnd_) return;
   dpi_ = mf::DpiForWindow(hwnd_);
-  // ---- B4j：DPI 变了 ⇒ 收起态边长必须**重查**（格口物理尺寸随 DPI/屏而变）----
+  // ---- B4j：DPI 变了 ⇒ 吸附格口必须**重查**（格口物理尺寸随 DPI/屏而变）----
   //   顺序刻意在 InvalidateDesktopGridCache 之后：先失效步长缓存，再查询才会真的打到 Shell。
   //   ⚠ 返回值是 fromShell，尺寸从 outPx 参数拿（与 Create 处同一教训）。
   {
@@ -646,7 +680,13 @@ void FolderWindow::ApplyDpiForWindow() {
     collapsedFromShell_ = mf::QueryWidgetIconSizePx(dpi_, &pxQueried, &collapsedFromShell_);
     collapsedPx_ = pxQueried;
   }
-  int px = collapsedPx_;
+  // ---- B4k：块（图形尺寸）同步重查（注册表缓存键含 dpi）----
+  {
+    int pxQueried = 0;
+    blockFromRegistry_ = mf::QueryDesktopIconGraphicSizePx(dpi_, &pxQueried, &blockFromRegistry_);
+    blockPx_ = pxQueried;
+  }
+  int px = collapsedPx_;   // 中间过渡尺寸用格口（Relayout 会按包围盒精调）
 
   // ---- B4i：DPI 变了 ⇒ ① 步长缓存必须失效（查询结果按 dpi 归一，换屏后不成立）；
   //                     ② 锚点要按新步长重新吸附（否则在新 DPI 下落在"旧格点"上）。

@@ -41,6 +41,31 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.iconDip.r = Scale(0, in.dpi) + (double)kIconDip;
   out.iconDip.b = (double)kIconDip;
 
+  // ---- B4k（D23）：块（图形尺寸）与锚点（格口）分离 ----
+  //   仅**收起态**（in.collapsed）生效：块以锚点左上为基准缩到图形尺寸；
+  //   展开态/纯计算路径 out.icon = anchor（原语义：面板以锚点格生长）。
+  //   ⚠ 第一轮实测教训：重算若无条件执行，展开态包围盒被缩成"块 ∪ 标签"，
+  //     --test-widget 展开态 11 条断言当场报红 —— 这就是 collapsed 字段存在的理由。
+  const int anchorPx = in.anchor.right - in.anchor.left;
+  if (in.collapsed && in.graphicPx > 0 && in.graphicPx < anchorPx) {
+    out.icon = RECT{in.anchor.left, in.anchor.top,
+                    in.anchor.left + in.graphicPx, in.anchor.top + in.graphicPx};
+  }
+
+  // ---- B4k：收起态标签矩形（块下方居中，横向夹进工作区）----
+  //   命中语义（仅显示、不热）由 FolderWindow 负责；这里只产出几何。
+  out.hasLabel = (in.collapsed && in.label != nullptr && in.label[0] != L'\0');
+  if (out.hasLabel) {
+    const int labelW = Scale((double)kLabelMaxWDip, in.dpi);
+    const int labelH = Scale((double)kLabelHeightDip, in.dpi);
+    const int cx = in.anchor.left + (out.icon.right - out.icon.left) / 2;
+    int lx = cx - labelW / 2;
+    if (lx < in.workArea.left) lx = in.workArea.left;
+    if (lx + labelW > in.workArea.right) lx = in.workArea.right - labelW;
+    const int ly = out.icon.bottom + Scale((double)kLabelGapDip, in.dpi);
+    out.labelRect = RECT{lx, ly, lx + labelW, ly + labelH};
+  }
+
   // ---- 网格与空态（UI-v3 §6）----
   out.empty = (in.itemCount <= 0);
   int cols = out.empty ? kEmptyCols : in.grid.cols;
@@ -131,7 +156,7 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.fullyVisible = (out.panel.left >= in.workArea.left) && (out.panel.top >= in.workArea.top) &&
                      (out.panel.right <= in.workArea.right) && (out.panel.bottom <= in.workArea.bottom);
 
-  // ---- 包围盒（UI-v3 §6）：收起 96×96；展开按方向公式（未翻转/未 clamp 时二者相等）----
+  // ---- 包围盒（UI-v3 §6）：展开 = 锚点格 ∪ 面板 ----
   // 实现一律取「图标格 ∪ 面板」——它在未避让时**恒等于** UI-v3 §6 的公式
   // （向下 3×3：max(324,96)=324 宽 × 96+8+336=440 高），而翻转/避让后仍然正确。
   // 探针里对公式值做等式断言，保证实现没有偏离契约。
@@ -141,6 +166,21 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
     u.r = std::max(u.r, panel.r); u.b = std::max(u.b, panel.b);
     out.widget = ToRect(u);
     out.widgetDip = RectD{0, 0, (u.r - u.l) / (double)in.dpi * 96.0, (u.b - u.t) / (double)in.dpi * 96.0};
+  }
+  // ---- B4k：收起态包围盒**覆盖式**重算（块 ∪ 标签），仅 in.collapsed 时执行 ----
+  //   展开态保持上面的"锚点格 ∪ 面板"（原语义）；收起态窗口只需罩住
+  //   "块 + 标签"（这才是用户看得见的全部内容）。块比格口小时若仍按锚点算，
+  //   收起窗口会比可见内容多出一圈透明区（无谓扩大命中/遮挡）。
+  if (in.collapsed) {
+    RectD u{(double)out.icon.left, (double)out.icon.top,
+            (double)out.icon.right, (double)out.icon.bottom};
+    if (out.hasLabel) {
+      u.l = std::min(u.l, (double)out.labelRect.left);
+      u.t = std::min(u.t, (double)out.labelRect.top);
+      u.r = std::max(u.r, (double)out.labelRect.right);
+      u.b = std::max(u.b, (double)out.labelRect.bottom);
+    }
+    out.widget = ToRect(u);
   }
 
   // ---- 分页（设计-v4 §7.7：perPage = cols*rows）----

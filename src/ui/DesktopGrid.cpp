@@ -3,6 +3,7 @@
 #include "ui/DesktopGrid.h"
 
 #include <commctrl.h>   // LVM_GETITEMSPACING
+#include <winreg.h>     // B4k：IconSize 只读
 
 #include <string>
 
@@ -85,6 +86,7 @@ Cache g_cache;
 int g_testCx = -1;
 int g_testCy = -1;
 int g_testFromShell = -1;
+int g_testGraphicSpec = -1;   // B4k：图形规格值注入
 
 }  // namespace
 
@@ -108,6 +110,11 @@ void SetDesktopGridForTest(int cx, int cy, bool fromShell) {
   g_testCy = cy;
   g_testFromShell = fromShell ? 1 : 0;
   g_cache = Cache{};
+}
+
+// B4k：图形规格值注入（-1 = 取消；同时清缓存让下一次查询走注入分支）
+void SetDesktopIconGraphicForTest(int specPx) {
+  g_testGraphicSpec = specPx;
 }
 
 bool QueryDesktopIconSpacing(UINT dpi, GridStep* out) {
@@ -202,6 +209,62 @@ bool QueryWidgetIconSizePx(UINT dpi, int* outPx, bool* fromShell) {
   if (fromShell) *fromShell = ok;
   Log::Info(L"DesktopGrid: 挂件格口尺寸 px=" + std::to_wstring(px) +
             L" fromShell=" + (ok ? L"1" : L"0") + L" (dpi=" + std::to_wstring(dpi) + L")");
+  return ok;
+}
+
+// ---- B4k（D23）：挂件块 = 桌面图标图形尺寸（注册表 IconSize 只读）----
+// 实现要点：
+//   · 值域白名单 {16,32,48,96}：注册表出现别的值（用户改过组策略/第三方工具）时不猜，
+//     回退 48 —— "可判定"优先于"尽量兼容"。
+//   · 缓存：进程内一份（键含 dpi，与 g_cache 同风格）。Explorer 改图标大小需要重启
+//     挂件才生效 —— 与"桌面网格极少变"同级，可接受且日志写明。
+//   · 只读：RegGetValueW 一次，不开写句柄、不 hook。
+bool QueryDesktopIconGraphicSizePx(UINT dpi, int* outPx, bool* fromRegistry) {
+  struct GCache { bool valid = false; int px = 0; bool fromReg = false; UINT dpi = 0; };
+  static GCache g_gcache;
+
+  // 测试注入优先（探针确定性）：-1 = 未注入
+  if (g_testGraphicSpec >= 0) {
+    const int px = GridDipToPx(g_testGraphicSpec, dpi);
+    if (outPx) *outPx = px;
+    if (fromRegistry) *fromRegistry = true;
+    return true;
+  }
+
+  if (g_gcache.valid && g_gcache.dpi == dpi) {
+    if (outPx) *outPx = g_gcache.px;
+    if (fromRegistry) *fromRegistry = g_gcache.fromReg;
+    return g_gcache.fromReg;
+  }
+
+  int specPx = 48;            // 回退：桌面"中等图标"默认 48 px@96dpi
+  bool ok = false;
+  DWORD v = 0;
+  DWORD sz = sizeof(v);
+  LSTATUS st = RegGetValueW(HKEY_CURRENT_USER,
+                            L"Software\\Microsoft\\Windows\\Shell\\Bags\\1\\Desktop",
+                            L"IconSize", RRF_RT_REG_DWORD, nullptr, &v, &sz);
+  if (st == ERROR_SUCCESS && sz == sizeof(v)) {
+    const bool known = (v == 16 || v == 32 || v == 48 || v == 96);
+    if (known) {
+      specPx = (int)v;
+      ok = true;
+    } else {
+      Log::Warn(L"DesktopGrid: IconSize 注册表值 " + std::to_wstring((unsigned)v) +
+                L" 不在已知档位 {16,32,48,96} → 回退 48");
+    }
+  } else {
+    Log::Warn(L"DesktopGrid: 读 IconSize 失败 (st=" + std::to_wstring((long)st) +
+              L") → 回退 48（桌面图标图形默认）");
+  }
+
+  const int px = GridDipToPx(specPx, dpi);
+  g_gcache = GCache{true, px, ok, dpi};
+  if (outPx) *outPx = px;
+  if (fromRegistry) *fromRegistry = ok;
+  Log::Info(L"DesktopGrid: 挂件图形尺寸 px=" + std::to_wstring(px) +
+            L" fromRegistry=" + (ok ? L"1" : L"0") +
+            L" (spec=" + std::to_wstring(specPx) + L"@96 dpi=" + std::to_wstring(dpi) + L")");
   return ok;
 }
 

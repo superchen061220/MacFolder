@@ -52,6 +52,21 @@ bool QueryDesktopIconSpacing(UINT dpi, GridStep* out);
 //   纵向步长通常含"名称行"空间（实测本机 95×128），格口本来就比图形大 —— 这是刻意的。
 bool QueryWidgetIconSizePx(UINT dpi, int* outPx, bool* fromShell);
 
+// ---- B4k（D23 · 用户需求）：挂件收起态块 = 桌面图标**图形**尺寸（不含标签行）----
+// 只读读注册表 `HKCU\Software\Microsoft\Windows\Shell\Bags\1\Desktop\IconSize`
+//   （用户在桌面右键→查看→图标大小 改的就是它；规格值 16/32/48/96 px@96dpi）。
+//   ⚠ 与 B4j 格口查询是**两个真源、两个语义**：
+//     · 图形（本函数）= 挂件块的视觉大小（用户 2026-10-15 截图诉求"再小一点"）；
+//     · 格口（QueryWidgetIconSizePx）= **吸附步长**（B4i）。
+//     块比格口小 ⇒ 吸附仍按格口对齐，块在格内左上对齐锚点（与桌面图标同位关系）。
+//   换算：规格值 × dpi/96（四舍五入，与 GridDipToPx 同口径）。
+//   查询失败回退 48（桌面"中等图标"默认）→ 按 dpi 换算。返回 true = 读到了注册表。
+bool QueryDesktopIconGraphicSizePx(UINT dpi, int* outPx, bool* fromRegistry);
+
+// 供探针：注入图形规格值（-1 = 取消注入，恢复真注册表读取）。
+//   与 SetDesktopGridForTest 同风格：只影响本进程查询结果，不改任何系统状态。
+void SetDesktopIconGraphicForTest(int specPx);
+
 // 缓存控制：桌面网格极少变，进程内缓存一次；DPI/显示器变更时调用方应 Invalidate。
 void InvalidateDesktopGridCache();
 

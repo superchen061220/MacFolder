@@ -34,7 +34,17 @@ struct LayoutInput {
   GridSpec grid{};
   int itemCount = 0;      // 条目总数（决定空态与页数）
   int currentPage = 0;    // 0 基
-  RECT anchor{};          // 物理像素：收起态图标矩形（96 DIP 见方）
+  RECT anchor{};          // 物理像素：**吸附格口**矩形（B4j：格口 min(cx,cy) 见方）
+  // ---- B4k（D23）：收起态块 = 桌面图标**图形**尺寸（比格口小），块下带标签 ----
+  //   graphicPx：块边长（物理像素）。0 = 未提供 → 块 == anchor（旧行为，探针/老调用兼容）。
+  //   label：收起态标签文案；空 = 无标签（收起包围盒 = 块，与旧契约一致）。
+  //   collapsed：**状态提示**。true 时 out.icon = 块、out.widget = 块 ∪ 标签；
+  //     false（展开/纯计算）时 out.icon = anchor、out.widget = anchor ∪ 面板（原语义）。
+  //     （B4k 第一轮实测教训：重算若无条件执行，展开态包围盒被缩成块∪标签，
+  //       --test-widget 展开态 11 条断言当场报红。）
+  int graphicPx = 0;
+  const wchar_t* label = nullptr;
+  bool collapsed = false;
   RECT workArea{};        // 物理像素：**所属显示器的工作区**（含任务栏扣减）
   UINT dpi = 96;
   ExpandDir dir = ExpandDir::Down;
@@ -55,7 +65,9 @@ struct LayoutResult {
   // 落屏量（物理像素）
   RECT panel{};
   RECT widget{};
-  RECT icon{};
+  RECT icon{};            // 收起态 = **块**（图形尺寸）；anchor 与块不等时仍以块为准
+  RECT labelRect{};       // B4k：收起态标签矩形（块下方居中；label 为空时全 0）
+  bool hasLabel = false;  // B4k：本次布局是否带标签
 
   GridSpec gridUsed{};
   bool empty = false;
@@ -102,6 +114,12 @@ class LayoutEngine {
   static constexpr int kDotsBottomDip = 2;
   static constexpr int kDotsBandDip = 18;
   static constexpr int kNudgeStepDip = 8;   // 规则④的 8 DIP
+
+  // ---- B4k（D23）收起态标签几何（对齐 Windows 桌面图标标签观感）----
+  static constexpr int kLabelGapDip = 4;      // 块底到标签顶
+  static constexpr int kLabelHeightDip = 16;  // 单行标签带高（字号 12 + 余量）
+  static constexpr int kLabelMaxWDip = 96;    // 标签最宽（超出按字符截断，与渲染器一致）
+  static constexpr int kLabelFontDip = 12;    // 标签字号（Renderer 同步，改一处必须两处）
 
   // DIP → 物理像素（四舍五入；dpi=96 时恒等）
   static int ScaleDip(int dip, UINT dpi) {

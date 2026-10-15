@@ -82,16 +82,15 @@ int RunTestWidget(const std::wstring& outDir) {
   const HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // ---- 建窗：位置刻意放在工作区中部偏左上，确保不触边（避开 clamp 干扰断言）----
-  // ⚠ B4j（2026-10-15）：挂件收起态尺寸现在来自**桌面格口查询**（方案 A）。
-  //   探针要求可判定 ⇒ 在建窗前**注入 96 步长**（SetDesktopGridForTest），让
-  //   "收起态 = 96×96 DIP 缩放后"这条既有断言继续成立；接线本身另用 ④-b 段断言。
-  //   ⚠ 注入值必须按**探针窗口所在屏的 DPI** 换算（注入的是物理 px）：
-  //     建窗后 dpi_ = DpiForWindow = 120（@125%），96 DIP ⇒ 120px；
-  //     注 96px 会把窗口建成 96 物理像素（= 76.8 DIP）——首版实测 16 条断言报红的根因之一。
-  //   96 DIP 是旧契约值，也恰是 QueryWidgetIconSizePx 的回退值 —— 注入后三条口径一致。
+  // ⚠ B4j（2026-10-15）：吸附格口注入 96 DIP（SetDesktopGridForTest），口径同前。
+  // ⚠ B4k（2026-10-15 第二次需求）：块 = 桌面图标**图形**尺寸（注册表 IconSize），
+  //   探针注入 **48 DIP 规格**（SetDesktopIconGraphicForTest）——
+  //   ⇒ 块 = 48 DIP（120dpi 下 60px），标签默认「文件夹」在块下。
+  //   两条注入合起来：格口 96（吸附基准）/ 块 48（视觉），与真机双真源语义一致。
   const UINT dpiProbe = mf::SystemDpi();
   mf::SetDesktopGridForTest(mf::GridDipToPx(mf::FolderWindow::kDipSize, dpiProbe),
                             mf::GridDipToPx(mf::FolderWindow::kDipSize, dpiProbe), true);
+  mf::SetDesktopIconGraphicForTest(48);
   RECT work = mf::WorkAreaForPoint(POINT{0, 0});
   const int wantW = mf::DipToPx(96, mf::SystemDpi());
   int x = work.left + 200;
@@ -140,12 +139,30 @@ int RunTestWidget(const std::wstring& outDir) {
 
   const int px96 = mf::DipToPx(96, dpi);
   const int pxTile = mf::DipToPx(92, dpi);
+  // ---- B4k：探针期望值（注入口径：格口 96 DIP / 块 48 DIP / 标签默认带）----
+  const int pxBlock = mf::DipToPx(48, dpi);                 // 块边长（=桌面图形）
+  int blockPxQ = 0; bool blockFromReg = false;
+  widget.BlockSizeForTest(&blockPxQ, &blockFromReg);
+  const int pxLabelW = mf::DipToPx(mf::LayoutEngine::kLabelMaxWDip, dpi);
+  const int pxLabelH = mf::DipToPx(mf::LayoutEngine::kLabelHeightDip, dpi);
+  const int pxLabelGap = mf::DipToPx(mf::LayoutEngine::kLabelGapDip, dpi);
+  // 收起态包围盒：宽 = max(块, 标签带)（标签 96 DIP 居中超出块）；高 = 块 + gap + 标签带
+  const int expColW = (pxLabelW > pxBlock) ? pxLabelW : pxBlock;
+  const int expColH = pxBlock + pxLabelGap + pxLabelH;
 
   // ================= ① 收起态 =================
   Row(L"\n## 收起态");
   RECT r0 = widget.rect();
-  Check(L"收起态窗口 = 96 DIP", (r0.right - r0.left) == px96 && (r0.bottom - r0.top) == px96,
-        L"实测=" + RectStr(r0) + L" 期望=" + std::to_wstring(px96) + L"x" + std::to_wstring(px96));
+  Check(L"收起态包围盒 = 块 ∪ 标签（B4k 公式）",
+        (r0.right - r0.left) == expColW && (r0.bottom - r0.top) == expColH,
+        L"实测=" + RectStr(r0) + L" 期望=" + std::to_wstring(expColW) + L"x" +
+            std::to_wstring(expColH) + L"（块=" + std::to_wstring(pxBlock) +
+            L" 标签=" + std::to_wstring(pxLabelW) + L"x" + std::to_wstring(pxLabelH) + L"）");
+  Check(L"块尺寸 = 注入的图形规格（48 DIP）", blockPxQ == pxBlock && blockFromReg,
+        L"blockPx=" + std::to_wstring(blockPxQ) + L" 期望=" + std::to_wstring(pxBlock) +
+            L" fromRegistry=" + std::to_wstring(blockFromReg ? 1 : 0));
+  Check(L"块比吸附格口小（B4k 双真源语义）", blockPxQ < px96,
+        L"block=" + std::to_wstring(blockPxQ) + L" grid=" + std::to_wstring(px96));
   Check(L"窗口未被搬到 (0,0)（KI-055 回归）", !(r0.left == 0 && r0.top == 0),
         L"位置=(" + std::to_wstring(r0.left) + L"," + std::to_wstring(r0.top) + L")");
   Check(L"窗口可见", IsWindowVisible(widget.hwnd()) != FALSE, L"");
@@ -158,12 +175,19 @@ int RunTestWidget(const std::wstring& outDir) {
     //   （收起态已把**成员** layout_.widget 覆盖成图标矩形）⇒ 收起态窗口被放到**面板**的位置，
     //   日志实证 win=(1515,…) 而 anchor=(1800,…)，差 285px；用户看到"图标在 A、窗口在 B"，
     //   拖动时视觉上图标不动，表现得像"卡死、无法继续右移"。
+    // B4k：标签居中会把包围盒向左扩（标签 96 DIP > 块 48 DIP 时 win.left == label.left），
+    //   判据从"窗口==块"改为"窗口矩形 == 布局包围盒"（两者一致 ⇒ 渲染原点与窗口重合）。
     const RECT rr = widget.rect();
     const auto& ll = widget.layout();
-    Check(L"收起态窗口 == 图标块（不是面板位置）",
-          rr.left == ll.icon.left && rr.top == ll.icon.top &&
-              (rr.right - rr.left) == px96 && (rr.bottom - rr.top) == px96,
-          L"win=" + RectStr(rr) + L" icon=" + RectStr(ll.icon));
+    Check(L"收起态窗口 == 布局包围盒（渲染原点一致）",
+          rr.left == ll.widget.left && rr.top == ll.widget.top &&
+              (rr.right - rr.left) == (ll.widget.right - ll.widget.left) &&
+              (rr.bottom - rr.top) == (ll.widget.bottom - ll.widget.top),
+          L"win=" + RectStr(rr) + L" widget=" + RectStr(ll.widget));
+    Check(L"块矩形 == 锚点左上（吸附基准不变）",
+          ll.icon.left == ll.widget.left + (ll.widget.right - ll.widget.left - pxBlock) / 2 &&
+              ll.icon.top == ll.widget.top,
+          L"icon=" + RectStr(ll.icon) + L" widget=" + RectStr(ll.widget));
     RECT wk = mf::WorkAreaForPoint(POINT{0, 0});
     Check(L"收起态窗口整体在工作区内",
           rr.left >= wk.left && rr.top >= wk.top && rr.right <= wk.right && rr.bottom <= wk.bottom,
@@ -197,11 +221,16 @@ int RunTestWidget(const std::wstring& outDir) {
               l0.icon.right <= l0.widget.right && l0.icon.bottom <= l0.widget.bottom,
           L"icon=" + RectStr(l0.icon) + L" widget=" + RectStr(l0.widget));
   }
-  Check(L"展开态锚点未动（图标左上角不变）",
-        widget.layout().icon.left == r0.left && widget.layout().icon.top == r0.top,
-        L"收起锚点=(" + std::to_wstring(r0.left) + L"," + std::to_wstring(r0.top) + L") 展开 icon=(" +
-            std::to_wstring(widget.layout().icon.left) + L"," +
-            std::to_wstring(widget.layout().icon.top) + L")");
+  // B4k：锚点语义 = 吸附格（anchorForTest）；展开/收起都不得移动锚点。
+  //   （旧断言用 win.left == icon.left —— 标签外扩后不成立，改为与锚点记录比对。）
+  {
+    const POINT aExp = widget.anchorForTest();
+    Check(L"展开态锚点未动（吸附格左上角不变）",
+          widget.layout().icon.left == aExp.x && widget.layout().icon.top == aExp.y,
+          L"锚点=(" + std::to_wstring(aExp.x) + L"," + std::to_wstring(aExp.y) +
+              L") 展开 icon=(" + std::to_wstring(widget.layout().icon.left) + L"," +
+              std::to_wstring(widget.layout().icon.top) + L")");
+  }
   Check(L"layout.perPage = 9", widget.layout().perPage == 9, L"perPage=" + std::to_wstring(widget.layout().perPage));
   Check(L"layout.itemsOnPage = 9", widget.layout().itemsOnPage == 9,
         L"itemsOnPage=" + std::to_wstring(widget.layout().itemsOnPage));
@@ -264,20 +293,20 @@ int RunTestWidget(const std::wstring& outDir) {
           L"");
   }
 
-  // ================= ④ 收起回 96×96 =================
+  // ================= ④ 收起回包围盒 =================
   Row(L"\n## 收起回退");
   RECT r2 = widget.rect();
-  Check(L"收起态窗口回 96 DIP", (r2.right - r2.left) == px96 && (r2.bottom - r2.top) == px96,
-        L"实测=" + RectStr(r2));
+  Check(L"收起态窗口回块 ∪ 标签包围盒（B4k）",
+        (r2.right - r2.left) == expColW && (r2.bottom - r2.top) == expColH,
+        L"实测=" + RectStr(r2) + L" 期望=" + std::to_wstring(expColW) + L"x" +
+            std::to_wstring(expColH));
   Check(L"收起态锚点与初始一致（可持久化）", r2.left == r0.left && r2.top == r0.top,
         L"实测=(" + std::to_wstring(r2.left) + L"," + std::to_wstring(r2.top) + L")");
 
-  // ================= ④-b B4j 接线：收起态尺寸源 = 桌面格口查询 =================
-  // 注入 96 步长 ⇒ 查询值必为 96 DIP 缩放后；断言"窗口尺寸 == 查询值"钉死这条接线
-  //   （若将来有人把产品改回硬编码 DipToPx(kDipSize,…)，窗口仍会是 96 而"接线断言"里的
-  //    fromShell/尺寸对照不变 —— 所以再加一条：CollapsedSizeForTest 的 fromShell 必须为真，
-  //    证明窗口尺寸确实来自查询而非巧合）。
-  Row(L"\n## B4j 收起态尺寸源（桌面格口接线）");
+  // ================= ④-b B4j 接线：吸附格口尺寸源 = 桌面格口查询 =================
+  // 注入 96 步长 ⇒ 查询值必为 96 DIP 缩放后。B4k 起格口只做**吸附基准**（不再是块尺寸），
+  //   本段断言"吸附格 == 格口查询值"（CollapsedSizeForTest 语义相应收窄）。
+  Row(L"\n## B4j 吸附格口尺寸源（桌面格口接线）");
   {
     int wantPx = 0; bool wantShell = false;
     mf::QueryWidgetIconSizePx(dpi, &wantPx, &wantShell);
@@ -285,12 +314,48 @@ int RunTestWidget(const std::wstring& outDir) {
     widget.CollapsedSizeForTest(&gotPx, &gotShell);
     Check(L"查询值有效（96 注入 → 96 DIP 缩放后）", wantShell && wantPx == px96,
           L"wantPx=" + std::to_wstring(wantPx) + L" fromShell=" + (wantShell ? L"1" : L"0"));
-    Check(L"挂件收起态尺寸 == 格口查询值（接线已接上）", gotPx == wantPx,
+    Check(L"吸附格口 == 格口查询值（接线已接上）", gotPx == wantPx,
           L"collapsedPx=" + std::to_wstring(gotPx) + L" wantPx=" + std::to_wstring(wantPx));
     Check(L"尺寸来源标记 fromShell=1（不是回退常量巧合）", gotShell,
           L"collapsedFromShell=" + std::to_wstring(gotShell ? 1 : 0));
-    Check(L"窗口矩形与格口边长一致", (r2.right - r2.left) == gotPx &&
-          (r2.bottom - r2.top) == gotPx, L"win=" + RectStr(r2) + L" px=" + std::to_wstring(gotPx));
+  }
+
+  // ================= ④-c B4k 接线：块尺寸源 = 桌面图标图形（注册表） =================
+  Row(L"\n## B4k 块尺寸源（桌面图标图形接线）");
+  {
+    int wantPx = 0; bool wantReg = false;
+    mf::QueryDesktopIconGraphicSizePx(dpi, &wantPx, &wantReg);
+    int gotPx = 0; bool gotReg = false;
+    widget.BlockSizeForTest(&gotPx, &gotReg);
+    Check(L"图形查询值有效（48 注入 → 48 DIP 缩放后）", wantReg && wantPx == pxBlock,
+          L"wantPx=" + std::to_wstring(wantPx) + L" fromRegistry=" +
+              std::to_wstring(wantReg ? 1 : 0));
+    Check(L"块尺寸 == 图形查询值（接线已接上）", gotPx == wantPx,
+          L"blockPx=" + std::to_wstring(gotPx) + L" wantPx=" + std::to_wstring(wantPx));
+    const auto& lay = widget.layout();
+    Check(L"标签矩形在块正下方（gap=4 DIP）",
+          lay.hasLabel && lay.labelRect.top == lay.icon.bottom + pxLabelGap &&
+              (lay.labelRect.right - lay.labelRect.left) == pxLabelW,
+          L"label=" + RectStr(lay.labelRect) + L" icon.bottom=" +
+              std::to_wstring(lay.icon.bottom) + L" gap=" + std::to_wstring(pxLabelGap));
+  }
+
+  // ================= ④-d B4k：SetLabel 更新标签（含清空 = 无标签）=================
+  Row(L"\n## B4k 标签更新（SetLabel）");
+  {
+    widget.SetLabel(L"测试名ABC");
+    RECT ra = widget.rect();
+    Check(L"SetLabel 后包围盒宽不变（标签带宽度不变）", (ra.right - ra.left) == expColW,
+          L"win=" + RectStr(ra));
+    widget.SetLabel(L"");
+    RECT rb = widget.rect();
+    Check(L"清空标签后收起包围盒 = 块尺寸",
+          (rb.right - rb.left) == pxBlock && (rb.bottom - rb.top) == pxBlock,
+          L"win=" + RectStr(rb) + L" 期望=" + std::to_wstring(pxBlock) + L" 方块");
+    widget.SetLabel(L"文件夹");   // 恢复默认，后续段落继续用带标签状态
+    RECT rc = widget.rect();
+    Check(L"恢复默认标签后包围盒复原", (rc.right - rc.left) == expColW &&
+          (rc.bottom - rc.top) == expColH, L"win=" + RectStr(rc));
   }
 
   // ================= ⑤ 动画（B4 切片 4） =================
@@ -343,8 +408,8 @@ int RunTestWidget(const std::wstring& outDir) {
       if (widget.TickAnimation()) ++ticks;
       Sleep(2);
     }
-    Check(L"收起动画结束且窗口回 96 DIP", !widget.animating() &&
-          (widget.rect().right - widget.rect().left) == px96, L"ticks=" + std::to_wstring(ticks));
+    Check(L"收起动画结束且窗口回块 ∪ 标签包围盒（B4k）", !widget.animating() &&
+          (widget.rect().right - widget.rect().left) == expColW, L"ticks=" + std::to_wstring(ticks));
   }
 
   // ================= ⑤-c 缓动曲线正确性（2026-10-14 修正的回归门）=================
@@ -678,7 +743,7 @@ int RunTestWidget(const std::wstring& outDir) {
     widget.RelayoutAndRedraw();
 
     const RECT before = widget.rect();
-    const POINT anchorBefore{before.left, before.top};
+    const POINT anchorBefore = widget.anchorForTest();
 
     // ① 拖动（与真实鼠标同一条路径：改 lastPos_ + RelayoutAndRedraw）
     widget.DragBy(POINT{120, 60});
@@ -689,8 +754,16 @@ int RunTestWidget(const std::wstring& outDir) {
               std::to_wstring(after.left) + L"," + std::to_wstring(after.top) + L")");
     Check(L"拖动不改变窗口尺寸", (after.right - after.left) == (before.right - before.left) &&
           (after.bottom - after.top) == (before.bottom - before.top), L"");
-    Check(L"布局锚点跟着窗口走", widget.layout().icon.left == after.left &&
-          widget.layout().icon.top == after.top, L"");
+    // B4k：锚点跟随位移（窗口矩形 ≠ 锚点 —— 标签外扩），锚点 == 布局 icon（收起态块）
+    const POINT anchorAfter = widget.anchorForTest();
+    Check(L"布局锚点跟着拖动走 (+120,+60)",
+          (anchorAfter.x - anchorBefore.x) == 120 && (anchorAfter.y - anchorBefore.y) == 60 &&
+              widget.layout().icon.left == anchorAfter.x &&
+              widget.layout().icon.top == anchorAfter.y,
+          L"anchorBefore=(" + std::to_wstring(anchorBefore.x) + L"," +
+              std::to_wstring(anchorBefore.y) + L") anchorAfter=(" +
+              std::to_wstring(anchorAfter.x) + L"," + std::to_wstring(anchorAfter.y) +
+              L") icon=" + RectStr(widget.layout().icon));
 
     // ② 展开态拖动：面板跟着一起走，且仍完整可见（避让仍生效）
     widget.SetExpanded(true);
@@ -949,13 +1022,20 @@ int RunTestWidget(const std::wstring& outDir) {
       };
 
       // ① 吸附前：把挂件摆回拖动中的自由位置（走产品路径 DragBy）
-      widget.DragBy(POINT{duringDrag.x - widget.rect().left, duringDrag.y - widget.rect().top});
+      // B4k：位移基准 = 锚点（标签使 win.left ≠ anchor.left）
+      {
+        const POINT a = widget.anchorForTest();
+        widget.DragBy(POINT{duringDrag.x - a.x, duringDrag.y - a.y});
+      }
       std::vector<unsigned char> b1; int w1 = 0, h1 = 0;
       const bool ok1 = grabWithNudge(duringDrag, &b1, &w1, &h1);
 
       // ② 吸附后：走产品吸附路径（与松手完全一致）
       const POINT snapped = widget.SnapForTest(duringDrag);
-      widget.DragBy(POINT{snapped.x - widget.rect().left, snapped.y - widget.rect().top});
+      {
+        const POINT a = widget.anchorForTest();
+        widget.DragBy(POINT{snapped.x - a.x, snapped.y - a.y});
+      }
       std::vector<unsigned char> b2; int w2 = 0, h2 = 0;
       const bool ok2 = grabWithNudge(snapped, &b2, &w2, &h2);
 
@@ -994,16 +1074,24 @@ int RunTestWidget(const std::wstring& outDir) {
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
 
     RECT wa = mf::WorkAreaForPoint(POINT{0, 0});
-    // B4j：与产品同一口径 —— 收起态真实边长
+    // B4j：与产品同一口径 —— 收起态真实边长（B4k：指**吸附格口**，锚点基准）
     const int iconPx = widget.CollapsedSizeForTest(nullptr, nullptr);
+    // B4k：DragBy 的位移基准是**锚点**（lastPos_），不是窗口矩形 ——
+    //   标签使 win.left ≠ anchor.left（标签带比块宽，居中外扩），用窗口矩形换算
+    //   位移会把锚点多推 (win.w - block)/2（实测：贴右锚点 1800 ≠ 期望 1796）。
+    auto anchorNow = [&]() -> POINT { return widget.anchorForTest(); };
+    auto dragAnchorTo = [&](int tx, int ty) {
+      const POINT a = anchorNow();
+      widget.DragBy(POINT{tx - a.x, ty - a.y});
+    };
 
     // ① 拖到**工作区底部**：锚点贴底 → 下方空间必然不足 → 必须翻转为向上
     {
       const int tx = wa.left + 200;
       const int ty = wa.bottom - iconPx - 4;      // 贴底（留 4px）
       // 直接搬到目标锚点（用 DragBy 的同一路径：改 lastPos_ + RelayoutAndRedraw）
-      RECT cur = widget.rect();
-      widget.DragBy(POINT{tx - cur.left, ty - cur.top});
+      // B4k：位移基准 = 锚点（见上方 dragAnchorTo 说明）
+      dragAnchorTo(tx, ty);
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       const auto& lay = widget.layout();
@@ -1033,8 +1121,7 @@ int RunTestWidget(const std::wstring& outDir) {
     {
       const int tx = wa.left + 200;
       const int ty = wa.top + 8;
-      RECT cur = widget.rect();
-      widget.DragBy(POINT{tx - cur.left, ty - cur.top});
+      dragAnchorTo(tx, ty);
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       const auto& lay = widget.layout();
@@ -1053,8 +1140,7 @@ int RunTestWidget(const std::wstring& outDir) {
     {
       const int tx = wa.right - iconPx - 4;
       const int ty = wa.top + 200;
-      RECT cur = widget.rect();
-      widget.DragBy(POINT{tx - cur.left, ty - cur.top});
+      dragAnchorTo(tx, ty);
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       const auto& lay = widget.layout();
@@ -1076,21 +1162,27 @@ int RunTestWidget(const std::wstring& outDir) {
       RECT workNow = mf::WorkAreaForPoint(POINT{0, 0});
       // 朝"右下方远远超出"拖：锚点应被夹到 工作区右下角 - 图标尺寸
       widget.DragBy(POINT{9999, 9999});
-      const RECT r = widget.rect();
-      Check(L"拖出右下边界被夹住（图标完整可见）",
-            r.right <= workNow.right && r.bottom <= workNow.bottom,
-            L"win=" + RectStr(r) + L" work=" + RectStr(workNow));
-      // 精确到像素：右上限 = 工作区右缘 - 图标宽（本机 1920-120=1800）
-      Check(L"右下夹取精确贴边（右缘 == 工作区右缘）",
-            r.right == workNow.right && r.bottom == workNow.bottom,
-            L"win.right=" + std::to_wstring(r.right) + L" work.right=" +
-                std::to_wstring(workNow.right));
+      // B4k：夹取语义是**锚点**（格口）贴边；窗口矩形含标签外扩，右缘 ≠ 工作区右缘
+      const POINT a = widget.anchorForTest();
+      const int iconQ = widget.CollapsedSizeForTest(nullptr, nullptr);
+      Check(L"拖出右下边界被夹住（锚点完整可见）",
+            a.x >= workNow.left && a.y >= workNow.top &&
+                a.x + iconQ <= workNow.right && a.y + iconQ <= workNow.bottom,
+            L"anchor=(" + std::to_wstring(a.x) + L"," + std::to_wstring(a.y) + L")+" +
+                std::to_wstring(iconQ) + L" work=" + RectStr(workNow));
+      // 精确到像素：锚点右上限 = 工作区右缘 - 格口边长
+      Check(L"右下夹取精确贴边（锚点右/下缘 == 工作区右/下缘）",
+            a.x + iconQ == workNow.right && a.y + iconQ == workNow.bottom,
+            L"anchor.right=" + std::to_wstring(a.x + iconQ) + L" work.right=" +
+                std::to_wstring(workNow.right) + L" anchor.bottom=" +
+                std::to_wstring(a.y + iconQ) + L" work.bottom=" +
+                std::to_wstring(workNow.bottom));
       // 朝"左上方远远超出"拖
       widget.DragBy(POINT{-9999, -9999});
-      const RECT rLT = widget.rect();
-      Check(L"拖出左上边界被夹住",
-            rLT.left >= workNow.left && rLT.top >= workNow.top,
-            L"win=" + RectStr(rLT) + L" work=" + RectStr(workNow));
+      const POINT aLT = widget.anchorForTest();
+      Check(L"拖出左上边界被夹住（锚点）",
+            aLT.x >= workNow.left && aLT.y >= workNow.top,
+            L"anchor=(" + std::to_wstring(aLT.x) + L"," + std::to_wstring(aLT.y) + L")");
       // 夹住之后展开：面板必须完整可见（这是"边界概念"的最终目的）
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
@@ -1103,9 +1195,11 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
     }
 
-    // 复位到中部，避免影响后面的定序截图
-    widget.DragBy(POINT{wa.left + 200 - widget.rect().left,
-                        wa.top + 200 - widget.rect().top});
+    // 复位到中部，避免影响后面的定序截图（B4k：基准 = 锚点）
+    {
+      const POINT a = widget.anchorForTest();
+      widget.DragBy(POINT{wa.left + 200 - a.x, wa.top + 200 - a.y});
+    }
     widget.SetExpanded(false);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
   }
@@ -1187,7 +1281,10 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       const int tx = wa0.left + 200;
       const int ty = wa0.top + 200;
-      widget.DragBy(POINT{tx - widget.rect().left, ty - widget.rect().top});
+      {
+        const POINT a = widget.anchorForTest();
+        widget.DragBy(POINT{tx - a.x, ty - a.y});
+      }
       widget.SetExpandDir(mf::ExpandDir::Right);   // ← 必须真的设置，否则断言恒假
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
@@ -1350,8 +1447,11 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
     }
 
-    // 复位到中部（后续定序截图依赖坐标）
-    widget.DragBy(POINT{wa0.left + 200 - widget.rect().left, wa0.top + 200 - widget.rect().top});
+    // 复位到中部（后续定序截图依赖坐标）（B4k：基准 = 锚点）
+    {
+      const POINT a = widget.anchorForTest();
+      widget.DragBy(POINT{wa0.left + 200 - a.x, wa0.top + 200 - a.y});
+    }
     widget.SetExpanded(false);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
   }

@@ -40,8 +40,10 @@ struct RenderItem {
 struct RenderInput {
   LayoutResult layout{};                 // 矩形全部来自 LayoutEngine（物理像素）
   std::vector<RenderItem> items{};       // 与 layout.cells[0..itemsOnPage) 一一对应
-  bool collapsed = false;                // 收起态：只画 96×96 图标块
+  bool collapsed = false;                // 收起态：只画收起块（B4k：块 + 底部标签）
   UINT dpi = 96;
+  // ---- B4k（D23）：收起态标签（空 = 不画；矩形来自 layout.labelRect）----
+  std::wstring label{};
   int hoverIndex = -1;                   // 预留（B7b 悬停）；本切片忽略
   // ---- B4 切片 4：动画 ----
   // expandProgress：1 = 完全展开；0..1 = 展开动画中（透明度 0→1、缩放 0.92→1）。
@@ -90,6 +92,8 @@ class Renderer {
   static constexpr int kEmptyDashWDip = 192;
   static constexpr int kEmptyDashHDip = 92;
   static constexpr int kEmptyDashRadiusDip = 18;
+  // B4k：收起态标签字号（LayoutEngine::kLabelFontDip 同步，改一处必须两处）
+  static constexpr int kLabelFontDip = 12;
 
  private:
   struct Impl;

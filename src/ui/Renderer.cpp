@@ -58,6 +58,7 @@ struct Renderer::Impl {
   ComPtr<IDWriteTextFormat> nameFormat;
   ComPtr<IDWriteTextFormat> emptyFormat;
   ComPtr<IDWriteTextFormat> badgeFormat;
+  ComPtr<IDWriteTextFormat> labelFormat;   // B4k：收起态标签（块下自定义名）
   std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> iconCache;
   int cachedFormatScale = -1;   // 字号随 DPI 变 → 缩放档变化时重建 TextFormat
 
@@ -148,6 +149,7 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     impl_->nameFormat.Reset();
     impl_->emptyFormat.Reset();
     impl_->badgeFormat.Reset();
+    impl_->labelFormat.Reset();
     impl_->cachedFormatScale = scaleKey;
   }
   if (!impl_->EnsureFormat(&impl_->nameFormat, L"Segoe UI Variable Text", kNameFontDip * scale,
@@ -155,6 +157,8 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
       !impl_->EnsureFormat(&impl_->emptyFormat, L"Segoe UI Variable Text", 11.0f * scale,
                            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER) ||
       !impl_->EnsureFormat(&impl_->badgeFormat, L"Segoe UI Variable Text", 10.0f * scale,
+                           DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER) ||
+      !impl_->EnsureFormat(&impl_->labelFormat, L"Segoe UI Variable Text", kLabelFontDip * scale,
                            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) {
     Log::Error(L"Renderer: CreateTextFormat 失败");
     return false;
@@ -394,7 +398,13 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     //     微图标 24 = 块/4；间距 4 = 块/24；内边距 8 = 块/12。
     //   这样 96/120/144 任何格口下 3×24+2×4+2×8 = 块宽 的配平关系恒成立。
     const RECT iconRect = in.layout.icon;
-    const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, kCollapsedRadiusDip * scale);
+    // ---- B4k 修正（用户实测"怎么变圆形了"）----
+    //   圆角半径改为**随块宽比例**（块/4）：96 DIP 块时 = 24 DIP（与旧契约逐值一致）；
+    //   48 DIP 块时 = 12 DIP。原实现固定 24 DIP，块缩到 48 后半径 = 半边长 → 视觉变圆。
+    //   现在无论块多大都是与原来同比例的**圆角方形**。
+    const float tileWpx = (float)(iconRect.right - iconRect.left);
+    const float collapsedRadius = tileWpx / 4.0f;
+    const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, collapsedRadius);
     {
       D2D1_GRADIENT_STOP stops[2]{};
       stops[0].position = 0.0f;
@@ -417,11 +427,10 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     brush->SetColor(Rgba(255, 255, 255, 0.34f));
     rt->DrawRoundedRectangle(tile, brush.Get(), 1.0f);
 
-    const float tileW = (float)(iconRect.right - iconRect.left);
     const float tileH = (float)(iconRect.bottom - iconRect.top);
-    const float micro = tileW / 4.0f;
-    const float mgap = tileW / 24.0f;
-    const float mpad = tileW / 12.0f;
+    const float micro = tileWpx / 4.0f;
+    const float mgap = tileWpx / 24.0f;
+    const float mpad = tileWpx / 12.0f;
     const int n = (int)in.items.size();
     for (int i = 0; i < 9 && i < n; ++i) {
       const int col = i % 3, row = i / 3;
@@ -452,6 +461,28 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
       rt->DrawText(t, 2, impl_->badgeFormat.Get(),
                    RectF(bx - br, by - br + 0.5f * scale, bx + br, by + br + 0.5f * scale),
                    brush.Get());
+    }
+
+    // ---- B4k：收起态标签（块下自定义名，观感对齐桌面图标标签）----
+    //   白字 + 深色 1px 投影（桌面图标标签 = 白字黑影，深浅壁纸都可读）；
+    //   矩形来自 LayoutEngine（labelRect，块下方居中），标签区**不参与命中**（仅显示）。
+    if (in.label.empty()) {
+      // 无标签：不画（渲染器不负责命中语义，空串 = 关闭标签）
+    } else {
+      const float lx = (float)(in.layout.labelRect.left - origin.left);
+      const float ly = (float)(in.layout.labelRect.top - origin.top);
+      const float lw = (float)(in.layout.labelRect.right - in.layout.labelRect.left);
+      const float lh = (float)(in.layout.labelRect.bottom - in.layout.labelRect.top);
+      // 1px 深色投影（offset 1px×scale，全向近似 = 画 4 次偏移）——与桌面标签同思路
+      brush->SetColor(Rgba(0, 0, 0, 0.85f));
+      const float o = 1.0f * scale;
+      const D2D1_RECT_F shadowBox{lx - o, ly - o, lx + lw + o, ly + lh + o};
+      rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
+                   shadowBox, brush.Get());
+      // 主字（白，不透明）
+      brush->SetColor(Rgba(255, 255, 255, 1.0f));
+      rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
+                   RectF(lx, ly, lx + lw, ly + lh), brush.Get());
     }
   }
 

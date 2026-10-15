@@ -20,6 +20,9 @@ struct MiniConfig {
   int schema = 2;
   std::wstring id = L"g-01";
   std::wstring name = L"程序文件夹";
+  // B4k（D23）：收起态块底部标签（用户可自定义；空 = 不显示标签）。
+  //   默认「文件夹」——与用户截图观感一致（块下有名字）。--label=xxx 可覆盖。
+  std::wstring label = L"文件夹";
   std::wstring lastMonitor;                       // \\.\DISPLAY1
   std::vector<std::pair<std::wstring, Position>> positions;  // (monitor-id, pos)
 };

@@ -120,6 +120,9 @@ bool ConfigStore::Load(std::wstring* err) {
   }
   if (const auto* id = f->Find("id"); id && id->IsString()) cfg.id = mf::json::ToWide(id->AsString());
   if (const auto* nm = f->Find("name"); nm && nm->IsString()) cfg.name = mf::json::ToWide(nm->AsString());
+  // B4k：label 字段（缺失 = 保持默认「文件夹」；显式空串 = 关闭标签）
+  if (const auto* lb = f->Find("label"); lb && lb->IsString())
+    cfg.label = mf::json::ToWide(lb->AsString());
   if (const auto* lm = f->Find("lastMonitor"); lm && lm->IsString())
     cfg.lastMonitor = mf::json::ToWide(lm->AsString());
 
@@ -181,6 +184,7 @@ bool ConfigStore::Save(std::wstring* err) const {
   mf::json::Object folder;
   folder["id"] = mf::json::Value(mf::json::ToUtf8(cfg.id));
   folder["name"] = mf::json::Value(mf::json::ToUtf8(cfg.name));
+  folder["label"] = mf::json::Value(mf::json::ToUtf8(cfg.label));   // B4k
   folder["lastMonitor"] = mf::json::Value(mf::json::ToUtf8(cfg.lastMonitor));
   folder["positions"] = mf::json::Value(std::move(positions));
 
@@ -257,6 +261,7 @@ bool ConfigStore::SaveAtomic(std::wstring* err) const {
   mf::json::Object folder;
   folder["id"] = mf::json::Value(mf::json::ToUtf8(cfg.id));
   folder["name"] = mf::json::Value(mf::json::ToUtf8(cfg.name));
+  folder["label"] = mf::json::Value(mf::json::ToUtf8(cfg.label));   // B4k
   folder["lastMonitor"] = mf::json::Value(mf::json::ToUtf8(cfg.lastMonitor));
   folder["positions"] = mf::json::Value(std::move(positions));
 

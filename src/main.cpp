@@ -72,7 +72,8 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-int RunApp(bool trialMode = false) {
+int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
+           bool hasLabelArg = false) {
   HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // 单实例：第二个实例把指令转给首实例后自己退出
@@ -145,6 +146,19 @@ int RunApp(bool trialMode = false) {
     }
     widget.SetItems(std::move(items));
     widget.SetGrid(mf::GridSpec{3, 3});
+    // B4k（D23）：收起态标签 —— 配置 label 字段（默认「文件夹」）；--label=xxx 一键改名并落盘。
+    //   改名为什么写盘：用户用 --label 就是要持久改名，"改了但重启就丢"等于没改；
+    //   仅当显式传了 --label 才写（普通启动不落盘，维持 B1 的"启动不写配置"纪律）。
+    if (hasLabelArg) {
+      widget.SetLabel(labelArg);
+      store.cfg.label = labelArg;
+      if (allowSave) {
+        if (!store.SaveAtomic(&err)) mf::Log::Error(L"label 落盘失败: " + err);
+      }
+      mf::Log::Info(L"--label 已生效并落盘: \"" + labelArg + L"\"");
+    } else {
+      widget.SetLabel(store.cfg.label);
+    }
     widget.RelayoutAndRedraw();
 
     // --trial（B4 停等点试用模式）：**默认展开**，并把操作说明写进日志/stdout。
@@ -291,11 +305,13 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --test-render-break     与上者同跑，但故意反向圆角期望（门禁 0：证明渲染断言会红）");
     mf::Log::Info(L"  --test-widget=<目录>     真窗口集成自证：收起/展开/命中表四态/零重绘/翻页收窄（B4）");
     mf::Log::Info(L"  --trial                 B4 停等点试用模式：默认展开 + 打印操作说明");
+    mf::Log::Info(L"  --label=<名字>           B4k：设置收起态底部标签并持久化（空 = 隐藏标签）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");
   } else {
-    rc = RunApp(trialMode);
+    // B4k：--label 由 wWinMain 解析后传入（RunApp 拿不到 cl）
+    rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"));
   }
 
   mf::Log::Shutdown();

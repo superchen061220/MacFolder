@@ -24,10 +24,12 @@ namespace mf {
 
 class FolderWindow {
  public:
-  // 收起态边长的**回退值**（96×96 DIP）。真实值来自桌面格口查询（B4j，用户需求）：
-  //   QueryWidgetIconSizePx() —— 查询失败/测试注入时才是这个数。
-  //   ⚠ 契约变更（2026-10-15，用户确认方案 A）：UI-v3 §6「收起 96×96」→
-  //     「默认 96 DIP，实际跟随桌面图标格口（LVM_GETITEMSPACING min(cx,cy)）」。
+  // ---- B4k（D23 · 2026-10-15，用户截图诉求）收起态尺寸语义（取代 B4j 的"格口=块"）----
+  //   · **块**（用户看得见的圆角玻璃块）= 桌面图标**图形**尺寸：注册表 IconSize
+  //     （16/32/48/96 px@96dpi），失败回退 48 DIP —— QueryDesktopIconGraphicSizePx。
+  //   · **锚点/吸附格** = 桌面格口 min(cx,cy)（B4i/B4j 语义，吸附步长不变）。
+  //   · 块下方显示**标签**（config.label，默认「文件夹」），仅显示、不参与命中。
+  //   kDipSize 仍作 B4j 格口查询的回退常量（D22 决策保留）。
   static constexpr int kDipSize = 96;
 
   // 图标解析器：条目路径 → 本地 PNG 路径（空串 = 取不到，渲染器画"缺图标"占位）
@@ -41,6 +43,10 @@ class FolderWindow {
 
   bool Create(HINSTANCE hInst, int x, int y);
   void Destroy();
+
+  // B4k：设置/更新收起态标签（空 = 不显示）。更新后立即重排重绘。
+  void SetLabel(const std::wstring& label);
+  const std::wstring& label() const { return label_; }
 
   HWND hwnd() const { return hwnd_; }
   bool visible() const { return show_; }
@@ -148,15 +154,24 @@ class FolderWindow {
   // 当前布局（探针断言用）
   const LayoutResult& layout() const { return layout_; }
 
-  // ---- B4j：挂件收起态边长（物理像素）----
+  // ---- B4j：挂件收起态**格口**边长（物理像素）—— 现为吸附基准（B4k 起不再是块尺寸）----
   // 真源 = QueryWidgetIconSizePx（桌面格口，用户方案 A）。缓存成员：
   //   · collapsedPx_ —— 当前生效值（DPI/屏幕变更时随 ApplyDpiForWindow 重查）；
   //   · collapsedFromShell_ —— 是否真来自 Shell（false = 回退 96 DIP，日志已记）。
-  // 供探针断言"初始大小 = 桌面图标大小"时对照。
+  // 供探针断言"吸附格 == 格口查询值"。
   int CollapsedSizeForTest(int* px, bool* fromShell) const {
     if (px) *px = collapsedPx_;
     if (fromShell) *fromShell = collapsedFromShell_;
     return collapsedPx_;
+  }
+
+  // ---- B4k：收起态**块**（图形）边长（物理像素）—— 用户看得见的圆角块尺寸 ----
+  // 真源 = QueryDesktopIconGraphicSizePx（注册表 IconSize；失败回退 48 DIP）。
+  // 供探针断言"块 == 桌面图标图形"。
+  int BlockSizeForTest(int* px, bool* fromRegistry) const {
+    if (px) *px = blockPx_;
+    if (fromRegistry) *fromRegistry = blockFromRegistry_;
+    return blockPx_;
   }
 
  private:
@@ -178,9 +193,17 @@ class FolderWindow {
   mutable int collapsedPx_ = 0;          // 0 = 尚未查询（Create/ApplyDpi 会填）
   mutable bool collapsedFromShell_ = false;
 
-  // 收起态边长（px）：缓存缺失时**当场查询一次**。
-  //   所有"收起态 = 多大"的判断都走这里，绝不直接用 DipToPx(kDipSize,…)（那是回退值口径）。
+  // ---- B4k：收起态**块**（图形）边长缓存；真源见 BlockSizeForTest 注释 ----
+  mutable int blockPx_ = 0;              // 0 = 尚未查询（Create/ApplyDpi 会填）
+  mutable bool blockFromRegistry_ = false;
+
+  // 收起态**格口**边长（px）：吸附基准。缓存缺失时当场查询一次。
   int CollapsedPx() const;
+  // 收起态**块**（图形）边长（px）。同上，惰性查询。
+  int BlockPx() const;
+
+  // ---- B4k：收起态标签（块下自定义名；空 = 不显示）----
+  std::wstring label_ = L"文件夹";
 
   // ---- B4 切片 3 状态 ----
   Renderer renderer_;
