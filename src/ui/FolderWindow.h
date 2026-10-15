@@ -59,15 +59,9 @@ class FolderWindow {
   void SetIconResolver(IconResolver r) { iconResolver_ = std::move(r); }
   void SetGrid(GridSpec g);
   void SetItems(std::vector<Item> items);
-  // 展开方向（设计-v4 §3 默认 down，D1）。此前 FolderWindow 把它硬编码成 Down，
-  //   于是 `right` 这条契约在**产品路径上根本不可达**（只有 LayoutEngine 单测覆盖到）。
-  //   ⚠ 2026-10-15（D28）：**默认已由 Down 改为 Right**（用户指令「不要再向下展开了」）。
-  //   ⚠⚠ 默认值以**具名常量**暴露：探针里需要"与产品默认同向"地渲染（如生长定序帧）。
-  //     此前探针沿用"上一步遗留的方向"，结果渲出 Down 的帧而产品默认是 Right
-  //     ⇒ **夹具与产品分叉**（KI-088/KI-102/KI-113 同族）。
-  static constexpr ExpandDir kDefaultExpandDir = ExpandDir::Right;
-  void SetExpandDir(ExpandDir d);
-  ExpandDir expandDir() const { return expandDir_; }
+  // ⚠ 2026-10-15（D29）：**展开方向概念已整体删除** —— 面板不再"朝某一侧展开"，
+  //   而是以块中心为中心**对称放大**（用户口径：像手机打开 App 那样）。
+  //   随之删除：`ExpandDir` / `SetExpandDir` / `kDefaultExpandDir` / `--expand` CLI。
   bool SetExpanded(bool on);   // 返回"状态是否改变"（false = 已是该状态）
   void ToggleExpand() { SetExpanded(!expanded_); }
   bool expanded() const { return expanded_; }
@@ -285,12 +279,8 @@ class FolderWindow {
   } drag_;
 
   GridSpec grid_{3, 3};
-  // ⚠ 2026-10-15 默认方向变更（用户指令「不要再向下展开了」⇒ D28）：
-  //   旧默认 Down（设计 §3 / D1）；挂件常驻屏幕**左上角**时，"向下"会让面板整体铺在下方。
-  //   现默认 **Right**（面板在块右侧）。可用 `--expand=down|right` 覆盖。
-  //   ⚠ "向上 / 向左"**未实现**（LayoutEngine 只支持 down/right 两向 + 各自翻转），
-  //     若用户要的是"向上"，那是新功能（需扩避让矩阵），不在本次范围。
-  ExpandDir expandDir_ = kDefaultExpandDir;
+  // （2026-10-15 D29：原 `ExpandDir expandDir_` 已删除 —— 面板改为以块中心对称放大，
+  //   不再有展开方向。）
   std::vector<Item> items_;
   std::vector<RenderItem> renderItems_;   // 图标已解析（SetItems 时一次做完，帧内不解析）
   IconResolver iconResolver_;

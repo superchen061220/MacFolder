@@ -257,12 +257,13 @@ InputRouter · `tools/bench.ps1` · 挂件本体拖动 · 展开方向自动翻�
 **② 内容随窗口缩放**（块与面板两趟**共用同一足迹**的 fill 变换 ⇒ 整体放大、无重影）
 **③ 与 Windows 设置解耦**（本动画完全自研，不再拿 `SPI_GETCLIENTAREAANIMATION` 当硬闸门；
 默认自己播，`--no-anim` 显式关闭）
-**④ 展开方向默认改为「右」**（用户「不要再向下展开了」；`--expand=down|right` 可覆盖，
-⚠ 只支持这两向 —— "向上/向左"未实现；见 **D28**）。
-实测：真机裸启动窗口 `120×85 → … → 535×420`（右向，11 个尺寸、9 个中间尺寸，终值=§6 公式值）；
-两端帧与收起态/展开态基线 **sha256 逐字节相同**；断言 `--test-widget` **173** / `--test-render` **90** /
-`--test-layout` **41** 全绿；**双向证明** 2 组（窗口生长、动画默认口径）均两端成立。
-决策见 [decisions-v3 D26/D27/D28](docs/decisions-v3.md)，缺陷与教训见 [known-issues §25–§29](docs/known-issues.md)。
+**④ 展开形态改为「以图标中心对称放大」**（用户：「像手机打开软件那样自然的放大过渡，
+而不是像某一侧展开」⇒ 落位不再分下/右，`ExpandDir`/翻转/避让**整体删除**；见 **D29**）。
+⚠ 挂件贴屏幕角落时居中会被 clamp 推开，退化为"从角落向外长大"（需移到离边较远处才是完整效果）。
+实测：真机裸启动窗口 `120×85 → … → 405×420`（对称放大，11 个尺寸、9 个中间尺寸，终值=面板尺寸）；
+两端帧与收起态/展开态基线 **sha256 逐字节相同**；断言 `--test-widget` **165** / `--test-render` **90** /
+`--test-layout` **51** 全绿；**双向证明** 2 组（窗口生长、动画默认口径）均两端成立。
+决策见 [decisions-v3 D26/D27/D28/D29](docs/decisions-v3.md)，缺陷与教训见 [known-issues §25–§31](docs/known-issues.md)。
 定序序列图：[ANIM-scale-strip-20261015.png](docs/evidence/ANIM-scale-strip-20261015.png) ·
 [ANIM-right-strip-20261015.png](docs/evidence/ANIM-right-strip-20261015.png)。
 ⚠ 本主题经 **4 次口径修正**（各自缩放→取景框揭示→共用足迹缩放→方向改右），每次机器断言都全绿、

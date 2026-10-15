@@ -17,8 +17,6 @@
 
 namespace mf {
 
-enum class ExpandDir { Down, Right };
-
 struct GridSpec {
   int cols = 3;
   int rows = 3;
@@ -39,7 +37,7 @@ struct LayoutInput {
   //   graphicPx：块边长（物理像素）。0 = 未提供 → 块 == anchor（旧行为，探针/老调用兼容）。
   //   label：收起态标签文案；空 = 无标签（收起包围盒 = 块，与旧契约一致）。
   //   collapsed：**状态提示**。true 时 out.icon = 块、out.widget = 块 ∪ 标签；
-  //     false（展开/纯计算）时 out.icon = anchor、out.widget = anchor ∪ 面板（原语义）。
+  //     false（展开/纯计算）时 out.icon = anchor、out.widget = 面板（见下）。
   //     （B4k 第一轮实测教训：重算若无条件执行，展开态包围盒被缩成块∪标签，
   //       --test-widget 展开态 11 条断言当场报红。）
   int graphicPx = 0;
@@ -47,12 +45,12 @@ struct LayoutInput {
   bool collapsed = false;
   RECT workArea{};        // 物理像素：**所属显示器的工作区**（含任务栏扣减）
   UINT dpi = 96;
-  ExpandDir dir = ExpandDir::Down;
+  // ⚠ 2026-10-15（D29）：**已删除 `ExpandDir dir`**。
+  //   面板不再"朝某一侧展开"，而是**以块的中心为中心**对称张开（用户口径：
+  //   "像手机打开软件那样自然的放大过渡，而不是像某一侧展开"）。
+  //   随之作废的还有方向翻转（FlipKind）与"避开图标"的推挤（NudgeKind）——
+  //   面板按设计**就是**盖住图标原位的，不需要避让。
 };
-
-// 避让动作的可读记录（进证据，便于"结论可被复核"）
-enum class FlipKind { None, DownToUp, RightAlign };
-enum class NudgeKind { None, AwayFromIcon, BlockedByWorkArea };
 
 struct LayoutResult {
   bool ok = false;
@@ -86,15 +84,11 @@ struct LayoutResult {
 
   GridSpec gridUsed{};
   bool empty = false;
-  ExpandDir dirRequested = ExpandDir::Down;
-  FlipKind flip = FlipKind::None;
-  NudgeKind nudge = NudgeKind::None;
-  double nudgeDip = 0.0;
-  const wchar_t* flipReason = L"";
+  // ⚠ 2026-10-15（D29）：`dirRequested` / `flip` / `nudge` / `flipReason` 已**整体删除** ——
+  //   面板改为以块中心为中心（对称放大），不再有"朝某一侧展开 / 翻转 / 避开图标"这些概念。
+  //   保留 `coversIcon`（恒为 true 的语义已由"面板含图标"取代，见下）与四边 clamp 标记。
   bool clampedL = false, clampedT = false, clampedR = false, clampedB = false;
-  // 规则④：翻转/避让后**面板是否仍覆盖图标所在格**（"必要时整体偏移 8 DIP"）
-  bool coversIcon = false;
-  bool fullyVisible = false;   // 面板完整落在工作区内（规则①②的判定列）
+  bool fullyVisible = false;   // 面板完整落在工作区内（clamp 的判定列）
 
   int perPage = 0;
   int pageCount = 0;

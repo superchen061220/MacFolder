@@ -210,12 +210,6 @@ void FolderWindow::SetGrid(GridSpec g) {
   RelayoutAndRedraw();
 }
 
-void FolderWindow::SetExpandDir(ExpandDir d) {
-  if (expandDir_ == d) return;
-  expandDir_ = d;
-  RelayoutAndRedraw();
-}
-
 // 按「拖动中 或 激活兜底」收敛鼠标捕获 —— **唯一**的 SetCapture 实现。
 // 为什么必须集中：SetCapture 是**每线程唯一**的系统资源，两处各写一份会互相踩
 //   （实测首版就是这么坏掉的）：
@@ -534,7 +528,6 @@ void FolderWindow::RelayoutAndRedraw() {
   in.collapsed = !expanded_;
   in.workArea = mf::WorkAreaForPoint(anchorPos);
   in.dpi = dpi_;
-  in.dir = expandDir_;
 
   LayoutResult lay = LayoutEngine::Compute(in);
   if (!lay.ok) {
@@ -575,12 +568,13 @@ void FolderWindow::RelayoutAndRedraw() {
     //   缺了 workArea 这一项，上一轮排查"拖到底部不翻转"时只能靠推断（现在一眼可见）。
     wchar_t d[420]{};
     _snwprintf_s(d, _TRUNCATE,
-                 L"FolderWindow: relayout dpi=%u work=(%d,%d)-(%d,%d) win=(%d,%d)-(%d,%d) anchor=(%d,%d)-(%d,%d) 目标包围盒=%dx%d expanded=%d items=%d panel=(%d,%d)-(%d,%d) flip=%d",
+                 L"FolderWindow: relayout dpi=%u work=(%d,%d)-(%d,%d) win=(%d,%d)-(%d,%d) anchor=(%d,%d)-(%d,%d) 目标包围盒=%dx%d expanded=%d items=%d panel=(%d,%d)-(%d,%d) clamp(LTRB)=%d%d%d%d",
                  dpi_, in.workArea.left, in.workArea.top, in.workArea.right, in.workArea.bottom,
                  w.left, w.top, w.right, w.bottom,
                  in.anchor.left, in.anchor.top, in.anchor.right, in.anchor.bottom,
                  bw, bh, expanded_ ? 1 : 0, (int)items_.size(),
-                 lay.panel.left, lay.panel.top, lay.panel.right, lay.panel.bottom, (int)lay.flip);
+                 lay.panel.left, lay.panel.top, lay.panel.right, lay.panel.bottom,
+                 lay.clampedL ? 1 : 0, lay.clampedT ? 1 : 0, lay.clampedR ? 1 : 0, lay.clampedB ? 1 : 0);
     mf::Log::Info(d);
   }
   // 位置用**并集包围盒**（不是锚点）—— 理由见上。

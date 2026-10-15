@@ -131,80 +131,39 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
     return out;   // 非法网格：调用方应回落到 3×3（不猜）
   }
   out.gridUsed = GridSpec{cols, rows};
-  out.dirRequested = in.dir;
 
   const double panelWd = PanelWidthDip(cols);
   const double panelHd = PanelHeightDip(rows);
-  const double icon = (double)kIconDip;
-  const double gap = (double)kAnchorGapDip;
-
-  // ---- ① 候选矩形（未避让）----
-  double pl, pt;
-  if (in.dir == ExpandDir::Down) {
-    pl = (double)in.anchor.left;
-    pt = (double)in.anchor.top + Scale(icon + gap, in.dpi);
-  } else {
-    pl = (double)in.anchor.left + Scale(icon + gap, in.dpi);
-    pt = (double)in.anchor.top;
-  }
-
-  // ---- ② 方向翻转（UI-v3 §6：下方剩余 < 面板高 + 16 → 向上；右侧不足 → 右对齐）----
   const double pw = Scale(panelWd, in.dpi);
   const double ph = Scale(panelHd, in.dpi);
-  if (in.dir == ExpandDir::Down) {
-    const double below = (double)in.workArea.bottom - (pt + ph);
-    if (below < Scale((double)kFlipGapDip, in.dpi)) {
-      pt = (double)in.anchor.top - Scale(gap, in.dpi) - ph;
-      out.flip = FlipKind::DownToUp;
-      out.flipReason = L"下方剩余空间 < 面板高 + 16";
-    }
-  } else {
-    const double right = (double)in.workArea.right - (pl + pw);
-    if (right < Scale((double)kFlipGapDip, in.dpi)) {
-      pl = (double)in.anchor.left + Scale(icon, in.dpi) - pw;   // 右对齐
-      out.flip = FlipKind::RightAlign;
-      out.flipReason = L"右侧剩余空间 < 面板宽 + 16 → 右对齐";
-    }
-  }
 
-  // ---- ③ 四边 / 工作区 clamp（含任务栏：workArea 已是工作区，规则②）----
+  // ---- ① 候选矩形：**以"块"的中心为中心**（2026-10-15 · D29 · 用户口径）----
+  // 用户原话：「要的是像手机打开软件那样自然的放大过渡，而不是像某一侧展开，
+  //           之前的展开逻辑可以废弃了」。
+  // ⇒ 面板不再放在图标的"下方 / 右侧"，而是**以图标为中心四边对称张开**：
+  //   这就是手机"点图标 → App 放大铺开"的形态（缩放原点 = 图标中心，无位移）。
+  //
+  // 原点取**收起态"块"矩形的中心**（`out.collapsedIconRect`），不是锚点格中心：
+  //   块在格口内是"水平居中 + 上留白 kCollapsedTopPadDip"，块中心比格口中心高约 22px；
+  //   用户点的是**看得见的块**，缩放原点必须与它一致，否则放大时会看到内容整体下移。
+  //
+  // 随之作废：方向选择、上下翻转、左右对齐、以及"避开图标所在格"的推挤 ——
+  //   面板按设计**就是**盖住图标原位的（对称放大的必然结果），不需要避让。
+  const double ocx = (out.collapsedIconRect.left + out.collapsedIconRect.right) / 2.0;
+  const double ocy = (out.collapsedIconRect.top + out.collapsedIconRect.bottom) / 2.0;
+  double pl = ocx - pw / 2.0;
+  double pt = ocy - ph / 2.0;
+
+  // ---- ② 四边 / 工作区 clamp（含任务栏：workArea 已是工作区）----
   // 先右/下再左/上：面板比工作区还大时，「左上优先」不会被后一轮抵消。
+  // ⚠ 贴边时 clamp 会让"中心"偏离图标（即用户已确认接受的 B′ 退化形态：
+  //   左下角的挂件会表现为"从角落向外长大"）。
   if (pl + pw > (double)in.workArea.right) { pl -= (pl + pw) - (double)in.workArea.right; out.clampedR = true; }
   if (pt + ph > (double)in.workArea.bottom) { pt -= (pt + ph) - (double)in.workArea.bottom; out.clampedB = true; }
   if (pl < (double)in.workArea.left) { pl = (double)in.workArea.left; out.clampedL = true; }
   if (pt < (double)in.workArea.top) { pt = (double)in.workArea.top; out.clampedT = true; }
 
-  // ---- ④ 与图标不重叠（"必要时整体偏移 8 DIP"）----
-  // 远离图标的方向由「实际生长方向」决定（翻转后语义相反），不是由请求方向决定。
   RectD panel{pl, pt, pl + pw, pt + ph};
-  RectD iconRect{(double)in.anchor.left, (double)in.anchor.top,
-                 (double)in.anchor.right, (double)in.anchor.bottom};
-  if (Intersects(panel, iconRect)) {
-    const bool horizontal = (in.dir == ExpandDir::Right);
-    // 未翻转 → 面板在图标的下/右 → 远离 = +轴；翻转后（上/右对齐）→ 远离 = −轴
-    const double sign = (out.flip == FlipKind::None) ? 1.0 : -1.0;
-    double moved = 0.0;
-    const double step = Scale((double)kNudgeStepDip, in.dpi);
-    // 先试整 8 DIP；若仍相交，则继续按 4 DIP 步进（上限 96 DIP），直到不相交或顶到工作区边界。
-    double guard = 0.0;
-    while (Intersects(panel, iconRect) && guard <= Scale(96.0, in.dpi)) {
-      double d = (guard == 0.0) ? step : Scale(4.0, in.dpi);
-      if (horizontal) {
-        double nl = panel.l + sign * d;
-        if (nl < (double)in.workArea.left || (nl + pw) > (double)in.workArea.right) { out.nudge = NudgeKind::BlockedByWorkArea; break; }
-        panel.l = nl; panel.r = nl + pw;
-      } else {
-        double nt = panel.t + sign * d;
-        if (nt < (double)in.workArea.top || (nt + ph) > (double)in.workArea.bottom) { out.nudge = NudgeKind::BlockedByWorkArea; break; }
-        panel.t = nt; panel.b = nt + ph;
-      }
-      moved += d;
-      guard += d;
-    }
-    out.nudgeDip = moved / (double)in.dpi * 96.0;
-    if (out.nudge != NudgeKind::BlockedByWorkArea) out.nudge = NudgeKind::AwayFromIcon;
-  }
-  out.coversIcon = Intersects(panel, iconRect);
 
   out.panelDip = RectD{panel.l / (double)in.dpi * 96.0, panel.t / (double)in.dpi * 96.0,
                        panel.r / (double)in.dpi * 96.0, panel.b / (double)in.dpi * 96.0};
@@ -212,11 +171,12 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.fullyVisible = (out.panel.left >= in.workArea.left) && (out.panel.top >= in.workArea.top) &&
                      (out.panel.right <= in.workArea.right) && (out.panel.bottom <= in.workArea.bottom);
 
-  // ---- 包围盒（UI-v3 §6）：展开 = 锚点格 ∪ 面板 ----
-  // 实现一律取「图标格 ∪ 面板」——它在未避让时**恒等于** UI-v3 §6 的公式
-  // （向下 3×3：max(324,96)=324 宽 × 96+8+336=440 高），而翻转/避让后仍然正确。
-  // 探针里对公式值做等式断言，保证实现没有偏离契约。
+  // ---- 包围盒：展开 = 「图标格 ∪ 面板」----
+  // 对称放大下面板**总是**含住图标格（面板以块中心为中心、且远大于块），
+  //   故并集恒等于面板矩形本身 —— 这里仍写并集，是为了对"面板小于格口"的极端网格保持稳健。
   {
+    RectD iconRect{(double)in.anchor.left, (double)in.anchor.top,
+                   (double)in.anchor.right, (double)in.anchor.bottom};
     RectD u = iconRect;
     u.l = std::min(u.l, panel.l); u.t = std::min(u.t, panel.t);
     u.r = std::max(u.r, panel.r); u.b = std::max(u.b, panel.b);

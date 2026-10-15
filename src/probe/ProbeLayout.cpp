@@ -49,23 +49,7 @@ std::wstring RectStr(const RECT& r) {
   return b;
 }
 
-std::wstring DirStr(ExpandDir d) { return d == ExpandDir::Down ? L"down" : L"right"; }
 
-std::wstring FlipStr(FlipKind f) {
-  switch (f) {
-    case FlipKind::DownToUp: return L"下→上翻转";
-    case FlipKind::RightAlign: return L"右对齐";
-    default: return L"无";
-  }
-}
-
-std::wstring NudgeStr(NudgeKind n) {
-  switch (n) {
-    case NudgeKind::AwayFromIcon: return L"远离图标偏移";
-    case NudgeKind::BlockedByWorkArea: return L"想偏移但顶到工作区边界";
-    default: return L"无";
-  }
-}
 
 RECT MakeRect(int l, int t, int w, int h) {
   RECT r{};
@@ -136,7 +120,6 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
     in.anchor = anchorCenter;
     in.workArea = work;
     in.dpi = dpi96;
-    in.dir = ExpandDir::Down;
     LayoutResult r = LayoutEngine::Compute(in);
     // 门禁 0：破坏模式下把第一条的期望宽度改错 1 DIP —— 判定表**必须**因此报红
     const int expW = (injectBreak && gi == 0) ? c.expW + 1 : c.expW;
@@ -165,22 +148,39 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
           L"pageCount=" + std::to_wstring(r.pageCount));
   }
   {
-    // 包围盒公式（UI-v3 §6）——未翻转/未 clamp 时必须与并集实现逐值相等
+    // 包围盒（2026-10-15 · D29 · 居中放大）：面板以块中心为中心且远大于图标格
+    //   ⇒ **展开包围盒 == 面板本身**（324x336 DIP）。
+    //   ⚠ 旧的两条公式 —— 向下 `max(面板宽,96) × (96+8+面板高)` = 324x440、
+    //     向右 `(96+8+面板宽) × max(96,面板高)` = 428x336 —— 属"朝某一侧展开"，
+    //     已随方向概念整体作废（用户：「不是像某一侧展开」）。
     LayoutInput in;
     in.grid = GridSpec{3, 3};
     in.itemCount = 9;
     in.anchor = anchorCenter;
     in.workArea = work;
     in.dpi = dpi96;
-    in.dir = ExpandDir::Down;
     LayoutResult d = LayoutEngine::Compute(in);
-    Check(L"向下包围盒 324x440(=96+8+336)", (int)d.widgetDip.W() == 324 && (int)d.widgetDip.H() == 440,
+    Check(L"居中放大包围盒 == 面板 324x336（不含 96+8 的偏移带）",
+          (int)d.widgetDip.W() == 324 && (int)d.widgetDip.H() == 336,
           L"实测=" + std::to_wstring((int)d.widgetDip.W()) + L"x" + std::to_wstring((int)d.widgetDip.H()));
-    in.dir = ExpandDir::Right;
-    LayoutResult rt = LayoutEngine::Compute(in);
-    Check(L"向右包围盒 428x336(=96+8+324 / max(96,336))",
-          (int)rt.widgetDip.W() == 428 && (int)rt.widgetDip.H() == 336,
-          L"实测=" + std::to_wstring((int)rt.widgetDip.W()) + L"x" + std::to_wstring((int)rt.widgetDip.H()));
+    Check(L"居中放大：包围盒 == 面板矩形（逐值）",
+          d.widget.left == d.panel.left && d.widget.top == d.panel.top &&
+              d.widget.right == d.panel.right && d.widget.bottom == d.panel.bottom,
+          L"widget=" + RectStr(d.widget) + L" panel=" + RectStr(d.panel));
+    // 换网格也必须遵守同一条：包围盒 == 面板
+    {
+      LayoutInput in4;
+      in4.grid = GridSpec{5, 4};
+      in4.itemCount = 20;
+      in4.anchor = anchorCenter;
+      in4.workArea = work;
+      in4.dpi = dpi96;
+      LayoutResult d4 = LayoutEngine::Compute(in4);
+      Check(L"居中放大：5x4 网格同样 包围盒 == 面板",
+            d4.widget.left == d4.panel.left && d4.widget.top == d4.panel.top &&
+                d4.widget.right == d4.panel.right && d4.widget.bottom == d4.panel.bottom,
+            L"widget=" + RectStr(d4.widget) + L" panel=" + RectStr(d4.panel));
+    }
   }
 
   // ================= ② 分页（验收 3 的后半） =================
@@ -238,74 +238,89 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
               std::to_wstring(d.expH));
   }
 
-  // ================= ④ 翻转判据的边界（差 1 像素必须改变结论） =================
-  Row(L"\n## ④ 翻转边界（下方空间 == 面板高+16 → 不翻转；少 1px → 翻转）");
+  // ================= ④ 居中放大：面板以"块"中心为中心（D29） =================
+  // 用户口径（2026-10-15）：「像手机打开软件那样自然的放大过渡，而不是像某一侧展开」
+  //   ⇒ 面板**以块的中心为中心**四边对称张开；方向/翻转/避让概念整体作废。
+  // 本节的判据全部围绕"对称"这一条，且**两端可反证**（破坏居中后必须报红）。
+  Row(L"\n## ④ 居中放大（面板中心 == 块中心；贴边才 clamp）");
   {
-    // 向下：空间 = work.bottom - (anchor.top + (96+8))；判据 = 空间 < 面板高(336) + 16 = 352
-    const int need = 336 + 16;
-    for (int slack = 0; slack <= 1; ++slack) {
+    const int dpi = dpi96;
+    const RECT work = MakeRect(0, 0, 1920, 1040);
+    // ① 空间充足（锚点在正中）⇒ 面板中心必须**逐值等于**块中心
+    {
       LayoutInput in;
       in.grid = GridSpec{3, 3};
       in.itemCount = 9;
-      in.dpi = dpi96;
-      const int anchorTop = 100;
-      const int workBottom = anchorTop + 104 + need - slack;   // slack=0 → 恰好够；slack=1 → 少 1px
-      in.anchor = MakeRect(800, anchorTop, 96, 96);
-      in.workArea = MakeRect(0, 0, 1920, workBottom);
+      in.dpi = dpi;
+      in.workArea = work;
+      in.graphicPx = 48;
+      in.label = L"文件夹";
+      in.anchor = MakeRect(800, 400, 96, 96);
       LayoutResult r = LayoutEngine::Compute(in);
-      if (slack == 0) {
-        Check(L"空间恰好 352 → 不翻转", r.flip == FlipKind::None, L"flip=" + FlipStr(r.flip) +
-              L" panel=" + RectStr(r.panel));
-      } else {
-        Check(L"空间 351（少 1px）→ 翻转为向上", r.flip == FlipKind::DownToUp,
-              L"flip=" + FlipStr(r.flip) + L" panel=" + RectStr(r.panel));
-      }
+      const double bcx = (r.collapsedIconRect.left + r.collapsedIconRect.right) / 2.0;
+      const double bcy = (r.collapsedIconRect.top + r.collapsedIconRect.bottom) / 2.0;
+      const double pcx = (r.panel.left + r.panel.right) / 2.0;
+      const double pcy = (r.panel.top + r.panel.bottom) / 2.0;
+      Check(L"居中放大：面板中心 == 块中心（X，±1px）", std::abs(pcx - bcx) <= 1.0,
+            L"块中心x=" + std::to_wstring((int)bcx) + L" 面板中心x=" + std::to_wstring((int)pcx));
+      Check(L"居中放大：面板中心 == 块中心（Y，±1px）", std::abs(pcy - bcy) <= 1.0,
+            L"块中心y=" + std::to_wstring((int)bcy) + L" 面板中心y=" + std::to_wstring((int)pcy));
+      Check(L"居中放大：未触边 ⇒ 无 clamp 标记",
+            !r.clampedL && !r.clampedT && !r.clampedR && !r.clampedB,
+            L"clamp(LTRB)=" + std::wstring(r.clampedL ? L"1" : L"0") +
+                (r.clampedT ? L"1" : L"0") + (r.clampedR ? L"1" : L"0") + (r.clampedB ? L"1" : L"0"));
+      Check(L"居中放大：面板完整可见", r.fullyVisible, L"panel=" + RectStr(r.panel));
+      // 对称性：四边到块中心等距（左右等距、上下等距）
+      Check(L"居中放大：左右留白相等（对称）",
+            std::abs((bcx - r.panel.left) - (r.panel.right - bcx)) <= 1.0,
+            L"左=" + std::to_wstring((int)(bcx - r.panel.left)) + L" 右=" +
+                std::to_wstring((int)(r.panel.right - bcx)));
+      Check(L"居中放大：上下留白相等（对称）",
+            std::abs((bcy - r.panel.top) - (r.panel.bottom - bcy)) <= 1.0,
+            L"上=" + std::to_wstring((int)(bcy - r.panel.top)) + L" 下=" +
+                std::to_wstring((int)(r.panel.bottom - bcy)));
     }
-  }
-
-  // ================= ⑤ 避让矩阵（验收 6 / A18） =================
-  Row(L"\n## ⑤ 边缘避让矩阵（四边 × 两方向 × 三网格；合成 1920x1040 工作区）");
-  {
-    struct AnchorCase { const wchar_t* name; int x, y; };
-    const AnchorCase acs[] = {
-        {L"左上角", 0, 0},
-        {L"右下角", 1920 - 96, 1040 - 96},
-        {L"右边缘中部", 1920 - 96, 400},
-        {L"底边缘中部", 800, 1040 - 96},
-        {L"正中", 800, 400},
-    };
-    const GridSpec grids[] = {GridSpec{3, 3}, GridSpec{4, 4}, GridSpec{5, 4}};
-    int cases = 0, invisible = 0, covering = 0;
-    for (const auto& a : acs) {
-      for (int g = 0; g < 3; ++g) {
-        for (int dirI = 0; dirI < 2; ++dirI) {
-          LayoutInput in;
-          in.grid = grids[g];
-          in.itemCount = grids[g].cols * grids[g].rows;
-          in.anchor = MakeRect(a.x, a.y, 96, 96);
-          in.workArea = work;
-          in.dpi = dpi96;
-          in.dir = (dirI == 0) ? ExpandDir::Down : ExpandDir::Right;
-          LayoutResult r = LayoutEngine::Compute(in);
-          ++cases;
-          if (!r.fullyVisible) ++invisible;
-          if (r.coversIcon) ++covering;
-          wchar_t nm[128];
-          swprintf_s(nm, L"%s %dx%d %s", a.name, grids[g].cols, grids[g].rows, DirStr(in.dir).c_str());
-          Row(std::wstring(L"     ") + nm + L" → panel=" + RectStr(r.panel) +
-              L" flip=" + FlipStr(r.flip) + L" clamp(LTRB)=" +
-              (r.clampedL ? L"1" : L"0") + (r.clampedT ? L"1" : L"0") +
-              (r.clampedR ? L"1" : L"0") + (r.clampedB ? L"1" : L"0") +
-              L" nudge=" + NudgeStr(r.nudge) + L"(" + std::to_wstring((int)r.nudgeDip) + L"dip)" +
-              L" coversIcon=" + (r.coversIcon ? L"1" : L"0") +
-              L" fullyVisible=" + (r.fullyVisible ? L"1" : L"0"));
-        }
+    // ② 贴四角 ⇒ 必然 clamp，且**仍完整可见**（B′：用户已确认接受角落退化）
+    {
+      const wchar_t* nm[] = {L"左上角", L"右上角", L"左下角", L"右下角"};
+      const int ax[] = {0, work.right - 96, 0, work.right - 96};
+      const int ay[] = {0, 0, work.bottom - 96, work.bottom - 96};
+      int bad = 0, noClamp = 0;
+      for (int i = 0; i < 4; ++i) {
+        LayoutInput in;
+        in.grid = GridSpec{3, 3};
+        in.itemCount = 9;
+        in.dpi = dpi;
+        in.workArea = work;
+        in.graphicPx = 48;
+        in.label = L"文件夹";
+        in.anchor = MakeRect(ax[i], ay[i], 96, 96);
+        LayoutResult r = LayoutEngine::Compute(in);
+        if (!r.fullyVisible) ++bad;
+        const bool anyClamp = r.clampedL || r.clampedT || r.clampedR || r.clampedB;
+        if (!anyClamp) ++noClamp;
+        Check((std::wstring(L"贴") + nm[i] + L"：面板仍完整可见（clamp 生效）").c_str(), r.fullyVisible,
+              L"panel=" + RectStr(r.panel) + L" work=" + RectStr(work));
       }
+      Check(L"贴四角：全部完整可见", bad == 0, L"越界=" + std::to_wstring(bad));
+      Check(L"贴四角：都触发了 clamp（居中必然被边界推开）", noClamp == 0,
+            L"未 clamp 的用例=" + std::to_wstring(noClamp));
     }
-    Check(L"矩阵全部用例：面板完整可见（规则①②）", invisible == 0,
-          L"用例=" + std::to_wstring(cases) + L" 越界=" + std::to_wstring(invisible));
-    Check(L"矩阵全部用例：不覆盖图标格（规则④）", covering == 0,
-          L"用例=" + std::to_wstring(cases) + L" 遮挡=" + std::to_wstring(covering));
+    // ③ 居中放大的包围盒：面板远大于图标格 ⇒ widget == panel
+    {
+      LayoutInput in;
+      in.grid = GridSpec{3, 3};
+      in.itemCount = 9;
+      in.dpi = dpi;
+      in.workArea = work;
+      in.graphicPx = 48;
+      in.anchor = MakeRect(800, 400, 96, 96);
+      LayoutResult r = LayoutEngine::Compute(in);
+      Check(L"居中放大：展开包围盒 == 面板（面板含住图标格）",
+            r.widget.left == r.panel.left && r.widget.top == r.panel.top &&
+                r.widget.right == r.panel.right && r.widget.bottom == r.panel.bottom,
+            L"widget=" + RectStr(r.widget) + L" panel=" + RectStr(r.panel));
+    }
   }
 
   // ================= ⑥ 真机工作区与任务栏（规则②） =================
@@ -346,20 +361,17 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
       const int ys[] = {w.top, w.bottom - 96, (w.top + w.bottom) / 2};
       for (int xi = 0; xi < 3; ++xi) {
         for (int yi = 0; yi < 3; ++yi) {
-          for (int dirI = 0; dirI < 2; ++dirI) {
             LayoutInput in;
             in.grid = GridSpec{5, 4};
             in.itemCount = 20;
             in.workArea = w;
             in.dpi = dpi96;
             in.anchor = MakeRect(xs[xi], ys[yi], 96, 96);
-            in.dir = (dirI == 0) ? ExpandDir::Down : ExpandDir::Right;
             LayoutResult r = LayoutEngine::Compute(in);
             if (!r.fullyVisible) ++bad;
           }
         }
-      }
-      Check(L"真机工作区 3x3 锚点 × 2 方向：全部完整可见", bad == 0, L"越界=" + std::to_wstring(bad));
+      Check(L"真机工作区 3x3 锚点（居中放大）：全部完整可见", bad == 0, L"越界=" + std::to_wstring(bad));
     }
   }
 

@@ -282,7 +282,7 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
                          ScaleDipLocal(96, c.dpi));
     li.workArea = MakeRect(0, 0, ScaleDipLocal(1920, c.dpi), ScaleDipLocal(1080, c.dpi));
     li.dpi = c.dpi;
-    li.dir = ExpandDir::Down;
+    // （2026-10-15 D29：`li.dir` 已删除 —— 面板改为以块中心对称放大，无方向概念）
     LayoutResult lay = LayoutEngine::Compute(li);
     if (!lay.ok) {
       Check(L"layout 有效", false, L"ok=false");
