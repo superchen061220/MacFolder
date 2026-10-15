@@ -422,6 +422,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   // ⚠ fill 参数提到**函数作用域**（原来 scoped 在 if 里）：形变期"收起趟"要复用
   //   **面板的变换**去画同一个容器，并在画完后把本趟自己的变换恢复回来（KI-124）。
   D2D1::Matrix3x2F fillXf = D2D1::Matrix3x2F::Identity();
+  D2D1::Matrix3x2F contentXf = D2D1::Matrix3x2F::Identity();   // 内容用（可能与 fill 不同，见下）
   if (hasFill) {
     const D2D1_RECT_F f = ToLocal(in.morphFillFrom, origin);
     const float fw = f.right - f.left;
@@ -430,6 +431,22 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
     fillXf = D2D1::Matrix3x2F::Translation(-f.left, -f.top) * D2D1::Matrix3x2F::Scale(fx, fy);
     rt->SetTransform(fillXf);
+    // ---- 内容缩放模型（KI-128）----
+    //   容器**永远**用 fillXf（逐轴铺满窗口 —— 这是 KI-124 的硬要求），
+    //   只有**内容**可以改成等比：取小（contain，内缩）或取大（cover，裁切），并**居中**。
+    //   为什么这样就顺：两趟改用同一个"取小/取大"策略后，内容在屏上的尺度会自动对齐
+    //   （实测 p=25%：块趟 15px×1.59=23.9px、面板趟 60px×0.40=24.1px ⇒ 比 0.99），
+    //   而现状是各按自己的源矩形逐轴放大 ⇒ 两趟既不同尺寸、又各自被拉伸（+27% vs −15%）。
+    contentXf = fillXf;
+    if (in.morphScale != RenderInput::MorphScale::Fill && fw > 0.0f && fh > 0.0f) {
+      const float s = (in.morphScale == RenderInput::MorphScale::Contain)
+                          ? (fx < fy ? fx : fy)      // contain：装得下
+                          : (fx > fy ? fx : fy);     // cover  ：铺满（超出被裁）
+      const float sw = fw * s, sh = fh * s;
+      const float ox = ((float)w - sw) * 0.5f - f.left * s;
+      const float oy = ((float)h - sh) * 0.5f - f.top * s;
+      contentXf = D2D1::Matrix3x2F::Translation(ox, oy) * D2D1::Matrix3x2F::Scale(s, s);
+    }
   } else if (animating && !in.collapsed && !hasViewport) {
     // 旧路径（无窗口生长时的"内容缩放"）：保留向后兼容，探针 --test-expand 仍走它。
     const D2D1_RECT_F p = ToLocal(in.layout.panel, origin);
@@ -486,7 +503,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
 
   if (!in.collapsed) {
     // ================= 面板 =================
-    drawPanelContainer(curXf);
+    drawPanelContainer(curXf);   // 容器：始终用"逐轴铺满"的变换（KI-124 要求铺满窗口）
+    // 内容（条目）改用 contentXf：Fill 时与上面相同；Contain/Cover 时是等比+居中（KI-128）
+    rt->SetTransform(hasFill ? contentXf : curXf);
 
     // ================= 条目 =================
     const float iconPx = kIconDip * scale;
@@ -629,7 +648,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const D2D1::Matrix3x2F px =
           D2D1::Matrix3x2F::Translation(-pl.left, -pl.top) * D2D1::Matrix3x2F::Scale(kx, ky);
       drawPanelContainer(px);
-      rt->SetTransform(fillXf);   // 恢复本趟（块）自己的变换 —— 下面还要画微预览内容
+      rt->SetTransform(contentXf);   // 内容（微预览）用 contentXf；Fill 时 == fillXf（KI-128）
     } else if (!in.morphSuppressContainer) {
       {
         D2D1_GRADIENT_STOP stops[2]{};
@@ -662,6 +681,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                      collapsedRadius * (fillXf._22 < 0 ? -fillXf._22 : fillXf._22));
     }
 
+    // 内容（3×3 微预览 + 标签）用 contentXf：Fill 时 == fillXf（与改动前逐字节一致），
+    //   Contain/Cover 时是等比+居中的变换（KI-128）。
+    rt->SetTransform(hasFill ? contentXf : fillXf);
     const float tileH = (float)(iconRect.bottom - iconRect.top);
     const float micro = tileWpx / 4.0f;
     const float mgap = tileWpx / 24.0f;

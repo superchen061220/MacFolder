@@ -733,6 +733,7 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = expandProgress;
+  in.morphScale = morphScaleForTest_;   // 探针可切"内容缩放模型"（KI-128 对照用；产品默认 Fill）
   // ---- 2026-10-15：与 UpdateLayeredContent **同一条路径** ----
   // 定序截图必须走与产品相同的"窗口生长"逻辑，否则探针出的图是旧行为，
   //   与用户实际看到的不一致 —— 这正是本项目反复出现的"夹具与被测对象分叉"
@@ -757,6 +758,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
+  in.morphScale = morphScaleForTest_;   // 同上（产品默认 Fill；探针可切 Contain/Cover 出对照帧）
 
   // ---- 2026-10-15：窗口生长 —— 渲染原点 = **当前窗口矩形**，并告知形变起点 ----
   // 位图尺寸必须与当帧窗口尺寸一致，否则 ULW 会把它拉伸/裁切（观感是"内容跳变"）。

@@ -2019,6 +2019,43 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"形变全程内容量只增不减（不出现「先塌陷再弹回」）", dips == 0,
             L"出现回落的帧数=" + std::to_wstring(dips) + L"/" + std::to_wstring(frames));
     }
+
+    // ---- (g) KI-128 对照：形变期**内容缩放模型**三选一，用真实渲染器出帧供人工复核 ----
+    // 用户实测反馈「过渡过程中会出现抽动还有压缩」，并推测是"放大后与网格不匹配"。
+    // 真机几何实测（tools/recheck/mock-morph-scale-models.py 的几何诊断）：现状是**逐轴铺满**，
+    //   块趟在 p=25% 被纵向拉伸 +25%、面板趟被压扁 −15%，两趟同时可见 ⇒ "抖 + 挤"。
+    // 本段把三种模型各渲一组真实帧（Fill=产品现状 / Contain=等比取小 / Cover=等比取大），
+    //   落到 out 目录供拼图对照 —— **产品默认仍是 Fill**，这里只是出对照件（不改行为）。
+    {
+      struct ModeCase { const wchar_t* tag; mf::RenderInput::MorphScale mode; };
+      const ModeCase modes[] = {
+          {L"fill", mf::RenderInput::MorphScale::Fill},
+          {L"contain", mf::RenderInput::MorphScale::Contain},
+          {L"cover", mf::RenderInput::MorphScale::Cover},
+      };
+      const double mps[] = {0.10, 0.15, 0.20, 0.25, 0.30};
+      widget.SetGrowAnimForTest(true);
+      std::wstring sum;
+      for (const ModeCase& mc : modes) {
+        widget.SetMorphScaleForTest(mc.mode);
+        for (double p : mps) {
+          RenderSurface f;
+          if (!widget.RenderToSurface(p, &f)) continue;
+          wchar_t nm[80]{};
+          swprintf_s(nm, L"morphscale-%s-p%03d.png", mc.tag, (int)(p * 100 + 0.5));
+          Renderer::SavePng(dir + L"\\" + nm, f);
+          if (p == 0.25) {
+            long long op = 0;
+            for (size_t i = 3; i < f.bgra.size(); i += 4) { if (f.bgra[i] > 8) ++op; }
+            sum += std::wstring(mc.tag) + L"@" + std::to_wstring(f.w) + L"x" + std::to_wstring(f.h) +
+                   L"(op=" + std::to_wstring(op) + L") ";
+          }
+        }
+      }
+      widget.SetMorphScaleForTest(mf::RenderInput::MorphScale::Fill);   // 复原产品默认
+      widget.SetGrowAnimForTest(false);
+      Row(L"     KI-128 三模型对照帧已落盘（morphscale-*.png）· p=25% 实测：" + sum);
+    }
   }
 
   // ================= ⑦c 收起动画：窗口必须**逐帧缩回**（回归守卫） =================

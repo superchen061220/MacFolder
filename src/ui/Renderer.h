@@ -84,6 +84,16 @@ struct RenderInput {
   //   既不会出现"两条不同半径的轮廓"（KI-116 的病），也不会出现"无容器空白帧"（KI-124 的病）。
   //   实测依据见 tools/recheck/anim-gate-proof.ps1 与该轮复检报告。
   bool morphContainerAsPanel = false;
+  // morphScale：形变期**内容**的缩放模型（KI-128 候选；**不影响容器** —— 容器始终铺满窗口，见 KI-124）。
+  //   起因（用户实测）：「过渡过程中会出现抽动还有压缩」。真机几何实测：现状是**逐轴铺满**，
+  //   块趟在 p=25% 被纵向拉伸 **+25%**、面板趟被压扁 **−15%**，两趟同时可见 ⇒ 看着就是"抖+挤"。
+  //   · Fill（默认，= 现状）：fx = W/srcW, fy = H/srcH（非等比）
+  //   · Contain：等比取**小**倍率（内容不裁切，容器边缘露出玻璃）
+  //   · Cover  ：等比取**大**倍率（内容铺满，超出部分裁掉）
+  //   ⚠ 三方都必须在**两端**退化为恒等（p=0 窗口==收起包围盒、p=1 窗口==面板）—— 否则端点帧
+  //     就不再与静止态逐字节相同（探针有硬断言）。
+  enum class MorphScale { Fill, Contain, Cover };
+  MorphScale morphScale = MorphScale::Fill;
 };
 
 struct RenderSurface {

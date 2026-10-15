@@ -156,6 +156,10 @@ class FolderWindow {
   //   直接转给 Renderer 的审计（记录点在真正绘制容器的调用处，不是另算一份）。
   int morphContainerDrawsForTest() const { return renderer_.morphContainerDrawsForTest(); }
   bool morphContainerGeomEqualForTest() const { return renderer_.morphContainerGeomEqualForTest(); }
+  // 供探针（KI-128）：切换形变期**内容**的缩放模型，出"现状 / 等比内缩 / 等比裁切"三组真实帧做对照。
+  //   产品默认 = Fill（= 逐轴铺满，与改动前逐字节一致）；这个钩子只被 --test-widget 使用。
+  void SetMorphScaleForTest(RenderInput::MorphScale m) { morphScaleForTest_ = m; }
+  RenderInput::MorphScale morphScaleForTest() const { return morphScaleForTest_; }
 
   // ---- 测试钩子：强制进入 / 退出"捕获兜底"模式（仅供探针）----
   // 为什么需要它：兜底路径**只在真实激活被系统拒绝时**才生效（后台进程/前台锁）。
@@ -271,6 +275,8 @@ class FolderWindow {
   bool dwmFlushDisabled_ = false;
   // 探针用：强制 RenderToSurface 走"窗口生长"路径（见 SetGrowAnimForTest 注释）
   bool growAnimForTest_ = false;
+  // 探针用：形变期内容缩放模型（产品默认 Fill = 现状；KI-128 对照用）
+  RenderInput::MorphScale morphScaleForTest_ = RenderInput::MorphScale::Fill;
   int focusedCell_ = -1;
   int lastActivated_ = -1;
   // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）
