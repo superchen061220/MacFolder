@@ -2052,7 +2052,7 @@ int RunTestWidget(const std::wstring& outDir) {
           }
         }
       }
-      widget.SetMorphScaleForTest(mf::RenderInput::MorphScale::Fill);   // 复原产品默认
+      widget.SetMorphScaleForTest(mf::RenderInput::MorphScale::Contain);   // 复原产品默认（KI-128 后为 Contain）
       widget.SetGrowAnimForTest(false);
       Row(L"     KI-128 三模型对照帧已落盘（morphscale-*.png）· p=25% 实测：" + sum);
     }

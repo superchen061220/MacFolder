@@ -275,8 +275,8 @@ class FolderWindow {
   bool dwmFlushDisabled_ = false;
   // 探针用：强制 RenderToSurface 走"窗口生长"路径（见 SetGrowAnimForTest 注释）
   bool growAnimForTest_ = false;
-  // 探针用：形变期内容缩放模型（产品默认 Fill = 现状；KI-128 对照用）
-  RenderInput::MorphScale morphScaleForTest_ = RenderInput::MorphScale::Fill;
+  // 形变期内容缩放模型。默认值 = **产品默认**（KI-128 后为 Contain）；探针只把它当"三模型对照"的开关。
+  RenderInput::MorphScale morphScaleForTest_ = RenderInput::MorphScale::Contain;
   int focusedCell_ = -1;
   int lastActivated_ = -1;
   // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）

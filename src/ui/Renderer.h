@@ -93,7 +93,13 @@ struct RenderInput {
   //   ⚠ 三方都必须在**两端**退化为恒等（p=0 窗口==收起包围盒、p=1 窗口==面板）—— 否则端点帧
   //     就不再与静止态逐字节相同（探针有硬断言）。
   enum class MorphScale { Fill, Contain, Cover };
-  MorphScale morphScale = MorphScale::Fill;
+  // ⚠ 2026-10-15（KI-128）**产品默认已翻为 Contain**：用户实测「过渡过程中会出现抽动还有压缩」，
+  //   真机几何实测现状 Fill 会让块趟纵向拉伸 +25%、面板趟压扁 −15%，两趟内容尺寸比 0.84。
+  //   Contain = 等比取小（内容不裁切、不形变；两趟尺寸比自动对齐到 ≈1.0）；
+  //   代价 = 形变期内容等比内缩，容器边缘露出一点玻璃（容器本身不受影响，仍铺满窗口）。
+  //   Cover 实测**会裁掉内容**（顶部条目被切）⇒ 不采用。对照件见
+  //   docs/evidence/B7c-morph-scale-models-20261015.png（三模型 × 5 进度，真实渲染帧）。
+  MorphScale morphScale = MorphScale::Contain;
 };
 
 struct RenderSurface {
