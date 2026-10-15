@@ -15,7 +15,7 @@
 | [MacFolder-UI样式与交互-v8.md](MacFolder-UI样式与交互-v8.md) | **UI 规格唯一真源**：液态玻璃物理参数、三条硬规则、设置面板三组、条目菜单与状态反馈、展开形态（D26–D29）、**过渡时长与曲线（D30）**、**形变期内容模型（D31）**、**面板尺寸/格距 = 桌面网格步长（D32：§6 分轴公式与尺寸表、§7 形变终点 = 真实桌面格位）** | **v8（现行）** |
 | [MacFolder-工作流程与批次计划-v8.md](MacFolder-工作流程与批次计划-v8.md) | **施工流程 + 时间盒唯一真源**：门禁 0 / 五条门禁、证据规范、R0–R6 整改轮、B0–B8 施工批（含 **B4i / B6b / B7c**）、验收矩阵、参与点、**时间盒算法** | **v8（现行）** |
 | [decisions-v3.md](decisions-v3.md) | **决策表 D1–D32**（每条含定稿结论、备选代价、影响批次） | **v3（现行）** |
-| [known-issues.md](known-issues.md) | **缺陷登记 KI-001…KI-133** + 状态更新规则 | 逐条维护 |
+| [known-issues.md](known-issues.md) | **缺陷登记 KI-001…KI-134** + 状态更新规则 | 逐条维护 |
 
 > **一句话优先级**：**设计 + UI 定"做成什么样"，批次计划定"怎么做、多少工时"，decisions 定"当初为什么这么定"。**
 > 数字冲突时：**时间盒一律以批次计划 v8 §B.1 为准**（FD-23 教训）。
@@ -84,7 +84,7 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `B4-widget-out` | 真窗口集成报告 + 展开定序截图 |
 | `B4-selftest-out` | B4 自检套件的原始输出（含门禁 0 双向证明） |
 | `B4-bench-out` | 帧时/CPU/工作集采样 |
-| `ANIM-*` | **展开动画轮（2026-10-15）**：`ANIM-grow-real-*`（真机窗口生长）· `ANIM-scale-gate-*`（三支门禁逐轮）· `ANIM-recheck-gate-proof-*` / `ANIM-recheck-report-*`（**独立复检双向证明与报告**）· `ANIM-zoom-models-compare-*.png`（改码前的形态确认图）· **D32 三件**：`B7c-desktop-grid-align-mock-*.png`（改码前对照件，用户据此回"按 A 做"）· `B7c-D32-grid-overlay-*.png`（真渲染帧叠桌面格线）· `ANIM-d32-grid-step-proof-*.log`（**门禁 0：公式层/接线层两类破坏双向证明**） |
+| `ANIM-*` | **展开动画轮（2026-10-15）**：`ANIM-grow-real-*`（真机窗口生长）· `ANIM-scale-gate-*`（三支门禁逐轮）· `ANIM-recheck-gate-proof-*` / `ANIM-recheck-report-*`（**独立复检双向证明与报告**）· `ANIM-zoom-models-compare-*.png`（改码前的形态确认图）· **D32 三件**：`B7c-desktop-grid-align-mock-*.png`（改码前对照件，用户据此回"按 A 做"）· `B7c-D32-grid-overlay-*.png`（真渲染帧叠桌面格线）· `ANIM-d32-grid-step-proof-*.log`（**门禁 0：公式层/接线层两类破坏双向证明**）· `B7c-D32-real-machine-*.log`（真机口径核对：读产品日志里的真实 Shell 查询） |
 | `shots` | B1 验收截图（部分因环境限制如实 SKIP） |
 
 > **`*-break-out` 不是废料**：它们是**门禁 0 的证据本体**（证明夹具真能报红），**不得删除**。

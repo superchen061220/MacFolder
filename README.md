@@ -241,6 +241,7 @@ pwsh -NoProfile -File tools\prove-env-check-can-fail.ps1   # 门禁 0（env-chec
 **门禁 0 双向证明**（新增 `tools/recheck/prove-d32-grid-step.ps1`，**两类**破坏：公式层 + **接线层** ——
 实测接线断掉时 `--test-layout` 仍全绿，正是"两类断言各管一段、缺一不可"的证据）。
 决策 [D32](docs/decisions-v3.md) · 缺陷 **KI-131/132/133** · 契约 UI 升 **v8**（§6 分轴公式与尺寸表 + §7 形变终点）。
+**真机口径核对**（读产品运行日志里的真实查询）：日志实测 `px=95x128 baseDpi=120 … fromShell=1` ⇒ 与文档逐值一致；探针注入值 == 真机值 ⇒ 夹具保真（脚本 `tools/recheck/verify-d32-real-machine.ps1`，**性质说明见 KI-134**：这是产品报的数，不是第三方独立量测）。
 ⚠ **与确认 mock 的一处差异（如实登记）**：mock 的接口只有一个 pitch 参数，只能按**正方形**格步喂（示意 325×424）；
 实机两轴 95×128 ⇒ 真面板 **325×452**（高 28px）。轴对齐要求纵向必须用 128，故取 128。
 ⚠ **旧 UI 规格 v7 与 v6 是否删除，待你一句话**。
