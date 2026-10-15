@@ -414,6 +414,20 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
 //   于是四条边**都在动**、容器围绕自身缓缓涨开（而不是绕一个固定角旋转式打开）。
 //   几何上必须让中心漂移：面板按契约位于块的右下方，若中心钉死在块中心，
 //   终态窗口就无法与"锚点∪面板"的包围盒重合（会露不出面板）。
+// ⚠⚠ 2026-10-15 口径修正之二（用户上报「内部缩放和外框缩放不同步」）：
+//   **外框必须等比缩放**，不能两轴各自插值。
+//   根因（实测，见 --test-widget 的"⑦e 形变期内外缩放同步"）：
+//     · 旧实现 `w = w0 + (w1−w0)·p`、`h = h0 + (h1−h0)·p` ⇒ 外框**宽高比一路在变**
+//       （收起 120×85 = 1.41 → 展开 325×325 = 1.00）；
+//     · 而内容（块趟/面板趟）是**等比 contain** 映射到窗口里 ⇒ 内容尺度被窗口的**窄边**卡住，
+//       当窗口某一边先长到位、另一边还没长够时，内容就"跟不上"外框。
+//     · 实测偏差**全程 17–22%**（内容一致落后外框；p=25% 时最大 22%）。
+//   修法：外框按**单一缩放因子**等比插值 ——
+//     `s = min(w0/w1, h0/h1) + (1 − min(w0/w1, h0/h1)) · p`，`w = w1·s`、`h = h1·s`。
+//     ⇒ 外框在整段动画里与终态**保持同一宽高比**，于是 contain 恰好铺满窗口（不再被某一轴卡住），
+//       **内容与外框同步增长**（同一 s）。两端保真不变：p=0 给 `w1·min(w0/w1,h0/h1)`（与旧实现
+//       在"较长的那一轴"上相等）、p=1 精确给 `to`。
+//     中心仍从起点中心平移到终点中心（"缓缓铺开"的口径不变，只改尺寸的插值方式）。
 RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   if (p <= 0.0) return from;
   if (p >= 1.0) return to;
@@ -421,12 +435,16 @@ RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   const double h0 = (double)(from.bottom - from.top);
   const double w1 = (double)(to.right - to.left);
   const double h1 = (double)(to.bottom - to.top);
+  if (w0 <= 0 || h0 <= 0 || w1 <= 0 || h1 <= 0) return to;   // 异常兜底：不猜
   const double c0x = (from.left + from.right) / 2.0;
   const double c0y = (from.top + from.bottom) / 2.0;
   const double c1x = (to.left + to.right) / 2.0;
   const double c1y = (to.top + to.bottom) / 2.0;
-  const LONG w = (LONG)std::lround(w0 + (w1 - w0) * p);
-  const LONG h = (LONG)std::lround(h0 + (h1 - h0) * p);
+  // 等比：起点相对终态的**单一**缩放因子（两轴取小者 = contain 口径，与渲染器一致）
+  const double s0 = std::min(w0 / w1, h0 / h1);
+  const double s = s0 + (1.0 - s0) * p;
+  const LONG w = (LONG)std::lround(w1 * s);
+  const LONG h = (LONG)std::lround(h1 * s);
   const double cx = c0x + (c1x - c0x) * p;
   const double cy = c0y + (c1y - c0y) * p;
   RECT r{};
@@ -557,19 +575,19 @@ int FolderWindow::BlockPx() const {
   return px;
 }
 
-// ---- D32：面板内部格距（px）----
+// ---- D32：面板格边长（px，**方形**）----
 //   与吸附共用**同一个** DesktopGrid 查询（同一份进程内缓存 ⇒ 不增加跨进程调用）。
 //   只读、带超时、失败不重试 —— 全部约束沿用 DesktopGrid 的契约，这里不再重复实现。
-//   返回 false 的两种情形（都必须回退，不得静默当成"格步很小"）：
-//     · 查询失败（fromShell=false，step 已是回退常量 96 DIP）
-//     · 值非法（≤0）—— 桌面格比块还窄时"按格对齐"已不可能，交给引擎回退旧契约。
-bool FolderWindow::TileStepPx(int* cx, int* cy) const {
+//   返回 0 = "未采用格步"（引擎据此走旧契约回退），**不是**"格边长为 0"。
+//   ⚠ 为什么取 **min(stepX, stepY)**（用户 2026-10-15「让大框和小框一样是正方形的」）：
+//     · 桌面格步非方形（本机 95×128，纵向那 33px 是名称行空间）；要方形必须二选一。
+//     · 取 min ⇒ **横向仍逐像素对齐桌面列**；取 max 则横向比桌面列宽（3 列 384px > 桌面 3 格 285px）。
+//     · 与 `QueryWidgetIconSizePx` 的既有口径一致（挂件是正方块，取 min 保证不越过任何一格的边界）。
+int FolderWindow::TileStepPx() const {
   mf::GridStep step{};
   const bool ok = mf::QueryDesktopIconSpacing(dpi_, &step);
-  if (!ok || step.cx <= 0 || step.cy <= 0) return false;
-  if (cx) *cx = step.cx;
-  if (cy) *cy = step.cy;
-  return true;
+  if (!ok || step.cx <= 0 || step.cy <= 0) return 0;   // 失败/非法 ⇒ 0（不静默当成"很小的格"）
+  return (step.cx < step.cy) ? step.cx : step.cy;
 }
 
 void FolderWindow::RelayoutAndRedraw() {
@@ -601,14 +619,15 @@ void FolderWindow::RelayoutAndRedraw() {
   in.collapsed = !expanded_;
   in.workArea = mf::WorkAreaForPoint(anchorPos);
   in.dpi = dpi_;
-  // ---- D32：面板内部格距 = 桌面格步（px）；查询失败/非法 ⇒ 保持 0 ⇒ 引擎回退旧契约 ----
-  //   ⚠ 这里刻意**不做**"失败就用正方形/取整"之类的补救：对齐是这条改动的全部意义，
-  //     拿一个不是桌面格步的数去对齐只是自欺（观感仍是"对不上"），回退到旧契约至少自洽。
+  // ---- D32：面板格边长 = 桌面格步的**方形口径**（px）；失败/非法 ⇒ 保持 0 ⇒ 引擎回退旧契约 ----
+  //   ⚠ 这里刻意**不做**"失败就用 96/取整"之类的补救：回退到旧契约至少自洽（面板仍是个规整矩形），
+  //     而拿一个来路不明的数去"对齐"只是自欺（观感仍是"对不上"）。
+  //   ⚠ 方形口径下两轴同值 ⇒ tileStepX / tileStepY 都填同一个数（引擎另有 min 兜底，两处一致）。
   {
-    int stepX = 0, stepY = 0;
-    if (TileStepPx(&stepX, &stepY)) {
-      in.tileStepX = stepX;
-      in.tileStepY = stepY;
+    const int s = TileStepPx();
+    if (s > 0) {
+      in.tileStepX = s;
+      in.tileStepY = s;
     }
   }
 
@@ -916,12 +935,9 @@ void FolderWindow::GridStepForTest(int* cx, int* cy, bool* fromShell) const {
   if (fromShell) *fromShell = ok;
 }
 
-// ---- D32：面板格距（px）—— 与产品**同一条**取值路径（TileStepPx），见头文件 KI-102 注释 ----
-void FolderWindow::TileStepForTest(int* cx, int* cy) const {
-  int stepX = 0, stepY = 0;
-  const bool ok = TileStepPx(&stepX, &stepY);
-  if (cx) *cx = ok ? stepX : 0;   // 0 = 未采用（引擎走回退），不是"步长为 0"
-  if (cy) *cy = ok ? stepY : 0;
+// ---- D32：面板格边长（px，方形）—— 与产品**同一条**取值路径（TileStepPx），见头文件 KI-102 注释 ----
+void FolderWindow::TileStepForTest(int* px) const {
+  if (px) *px = TileStepPx();   // 0 = 未采用（引擎走回退），不是"格边长为 0"
 }
 
 void FolderWindow::SavePosition(ConfigStore* store) const {

@@ -197,10 +197,11 @@ class FolderWindow {
   // 当前生效的格步长（产品查询缓存的结果；失败时是回退值）
   void GridStepForTest(int* cx, int* cy, bool* fromShell) const;
 
-  // ---- D32：面板内部格距真源（`LayoutInput.tileStepX/Y` 的**同一个**取值路径）----
+  // ---- D32：面板格边长真源（`LayoutInput.tileStepX/Y` 的**同一个**取值路径）----
   //   为什么必须与产品同路径（KI-102 教训）：若这里直接返回缓存成员，而产品在别处读另一个源，
   //   那么"接线被改坏"时断言仍看到旧值 ⇒ 门禁假绿。这里刻意**调用产品用的同一个函数**。
-  void TileStepForTest(int* cx, int* cy) const;
+  //   返回 0 = 未采用格步（引擎走回退）。
+  void TileStepForTest(int* px) const;
 
   // 渲染帧计数 —— **静止时必须为 0**（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
@@ -259,11 +260,11 @@ class FolderWindow {
   // 收起态**块**（图形）边长（px）。同上，惰性查询。
   int BlockPx() const;
 
-  // ---- D32：面板内部格距（px）----
+  // ---- D32：面板格边长（px，**方形** = min(桌面格步)）----
   //   真源 = DesktopGrid::QueryDesktopIconSpacing（**与吸附同一个查询、同一份进程内缓存**，
-  //   所以不额外增加跨进程调用次数）。返回是否拿到**有效**格步；非法/失败时返回 false，
-  //   调用方（RelayoutAndRedraw）据此把 LayoutInput.tileStep 留 0 → 引擎走旧契约回退。
-  bool TileStepPx(int* cx, int* cy) const;
+  //   所以不额外增加跨进程调用次数）。返回 0 = 查询失败/非法 ⇒ 调用方（RelayoutAndRedraw）
+  //   把 LayoutInput.tileStep 留 0 ⇒ 引擎走旧契约回退。
+  int TileStepPx() const;
 
   // ---- B4k：收起态标签（块下自定义名；空 = 不显示）----
   std::wstring label_ = L"文件夹";

@@ -167,6 +167,15 @@ class Renderer {
   static constexpr int kCollapsedRadiusDip = 24;
   static constexpr int kNameFontDip = 11;
   static constexpr int kNameLineDip = 14;
+  // ---- D32 方形口径：条目名**最多能放几行**（1 = 只放一行，末尾省略号）----
+  //   为什么需要它：桌面纵向格步 128 里那 33px 就是**给名称行**的；方形口径把格高压到
+  //   `min(95,128) = 95` 之后，垂直预算 = 图标偏移 7 + 图标 60 + 间隙 5 + 名称两行 35 = 107 > 95
+  //   ⇒ **两行名称必然越过格底压到下一行**（实测：8/9 个格子各溢出 ~230 个文字像素，合计 1827）。
+  //   本函数按**真实格高**算能放几行：放得下 2 行仍画 2 行（非方形口径行为不变），放不下就 1 行。
+  //   参数：cellH = 格子高度（px）；iconPx = 图标边长（px）；scale = dpi/96。
+  //   ⚠ 不能用"绘制层裁剪"代替本函数：本渲染器实测 PushLayer 会让 DrawBitmap 零输出
+  //     （见 Renderer.cpp 里那条 2026-10-13 的实测注释），所以只能从**排版层面**限行数。
+  static int NameLineCapacity(int cellH, int iconPx, float scale);
   static constexpr int kIconDip = 48;
   static constexpr int kEmptyDashWDip = 192;
   static constexpr int kEmptyDashHDip = 92;

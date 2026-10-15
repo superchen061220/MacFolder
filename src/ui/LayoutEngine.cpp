@@ -53,27 +53,27 @@ int LayoutEngine::StepOffsetPx(int stepPx, int graphicPx) {
 //      （double 截断），本函数用 ScaleDip 会得到 ±1px 的差异 ⇒ 既有 DPI 断言当场报红。
 //      ⇒ 这里显式用 (int) 截断，让"未提供格步"的路径**逐值**等于旧实现。
 namespace {
-int PanelMarginPxAxis(int step, int graphicPx, UINT dpi) {
+int PanelMarginPx(int step, int graphicPx, UINT dpi) {
   const int g = (graphicPx > 0) ? graphicPx : LayoutEngine::ScaleDip(LayoutEngine::kIconDip / 2, dpi);
   const int padPxTrunc = (int)((double)LayoutEngine::kPadDip * (double)dpi / 96.0);  // 旧口径：截断
-  if (step <= 0) return padPxTrunc;   // 该轴无格步 ⇒ 该轴退回旧内边距
-  const int need = (step - g + 1) / 2;   // ⌈(step − 图形)/2⌉：图形在该格内居中所需的最小留白
+  if (step <= 0) return padPxTrunc;   // 无格步 ⇒ 退回旧内边距
+  const int need = (step - g + 1) / 2;   // ⌈(step − 图形)/2⌉：图形在格内居中所需的最小留白
   return (need > padPxTrunc) ? need : padPxTrunc;
 }
 }  // namespace
 
-int LayoutEngine::PanelWidthPx(int cols, int stepX, int stepY, int graphicPx, UINT dpi, int* outMarginPx) {
-  const int mx = PanelMarginPxAxis(stepX, graphicPx, dpi);
-  if (outMarginPx) *outMarginPx = mx;
-  if (stepX > 0) return 2 * mx + cols * stepX;
+int LayoutEngine::PanelWidthPx(int cols, int tileStep, int graphicPx, UINT dpi, int* outMarginPx) {
+  const int m = PanelMarginPx(tileStep, graphicPx, dpi);
+  if (outMarginPx) *outMarginPx = m;
+  if (tileStep > 0) return 2 * m + cols * tileStep;
   // 回退：旧契约（逐值不变）—— 2×16 + cols×92 + (cols−1)×8
   return ScaleDip(PanelWidthDip(cols), dpi);
 }
 
-int LayoutEngine::PanelHeightPx(int rows, int stepX, int stepY, int graphicPx, UINT dpi, int* outMarginPx) {
-  const int my = PanelMarginPxAxis(stepY, graphicPx, dpi);
-  if (outMarginPx) *outMarginPx = my;
-  if (stepY > 0) return 2 * my + rows * stepY;
+int LayoutEngine::PanelHeightPx(int rows, int tileStep, int graphicPx, UINT dpi, int* outMarginPx) {
+  const int m = PanelMarginPx(tileStep, graphicPx, dpi);
+  if (outMarginPx) *outMarginPx = m;
+  if (tileStep > 0) return 2 * m + rows * tileStep;
   // 回退：旧契约 —— 16 + rows×92 + (rows−1)×8 + 10 + 18
   return ScaleDip(PanelHeightDip(rows), dpi);
 }
@@ -187,14 +187,19 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.gridUsed = GridSpec{cols, rows};
 
   // ---- 面板尺寸（D32：有桌面格步则按格步推导；无则逐值回退旧契约）----
-  //   ⚠ 空态（2×1 格）也走同一口径：格步有效时空态面板同样"按桌面格"排布，
+  //   ⚠ 空态（2×1 格）也走同一口径：格步有效时空态面板同样按 **方形** 排布，
   //     否则"空态面板"与"有内容面板"会在同一台机器上得到两套格距。
   const int stepX = (in.tileStepX > 0) ? in.tileStepX : 0;
   const int stepY = (in.tileStepY > 0) ? in.tileStepY : 0;
+  // 方形口径：S = min(两轴桌面格步)（见头文件 D32 注释块：非方形格步必须二选一，取 min 保横向对齐）
+  int tileStepSq = 0;
+  if (stepX > 0 && stepY > 0) tileStepSq = (stepX < stepY) ? stepX : stepY;
+  else if (stepX > 0) tileStepSq = stepX;
+  else if (stepY > 0) tileStepSq = stepY;
   int cellMarginPx = ScaleDip(kPadDip, in.dpi);
   int cellMarginYPx = cellMarginPx;
-  const double pw = (double)PanelWidthPx(cols, stepX, stepY, in.graphicPx, in.dpi, &cellMarginPx);
-  const double ph = (double)PanelHeightPx(rows, stepX, stepY, in.graphicPx, in.dpi, &cellMarginYPx);
+  const double pw = (double)PanelWidthPx(cols, tileStepSq, in.graphicPx, in.dpi, &cellMarginPx);
+  const double ph = (double)PanelHeightPx(rows, tileStepSq, in.graphicPx, in.dpi, &cellMarginYPx);
   out.cellMarginPx = cellMarginPx;
   out.cellMarginYPx = cellMarginYPx;
 
@@ -261,22 +266,22 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.itemsOnPage = (out.pageCount == 0) ? 0
                                          : std::min(out.perPage, in.itemCount - out.page * out.perPage);
 
-  // ---- 格子排布（D32：节距 = 桌面格步；回退时 = 旧的 tile+gap）----
+  // ---- 格子排布（D32 方形口径：节距与格子边长 = 同一个 S；回退时 = 旧的 tile+gap / tile）----
   //   两种口径共用同一段代码，只有"步距"与"格子边长"两个量不同：
-  //     · 有格步：stepX/stepY（**逐像素等于桌面格线间距**），格子边长 = 格步（一格一个条目）
+  //     · 有格步：S = min(stepX, stepY)（**方形**，见上），格子 = S×S（一格一个条目）
   //     · 回退   ：tile+g（92 DIP + 8 gap），格子边长 = tile（旧行为，逐值不变）
-  //   起点一律 = panel + cellMarginPx（回退时 cellMarginPx == 16 DIP 的 px 值，与旧代码一致）。
-  const double stepXd = (stepX > 0) ? (double)stepX : Scale((double)kTileDip, in.dpi) + Scale((double)kGapDip, in.dpi);
-  const double stepYd = (stepY > 0) ? (double)stepY : Scale((double)kTileDip, in.dpi) + Scale((double)kGapDip, in.dpi);
-  const double cellW = (stepX > 0) ? (double)stepX : Scale((double)kTileDip, in.dpi);
-  const double cellH = (stepY > 0) ? (double)stepY : Scale((double)kTileDip, in.dpi);
+  //   起点一律 = panel + M（回退时 M == 16 DIP 的 px 值，与旧代码一致）。
+  const double fallbackPitch = Scale((double)kTileDip, in.dpi) + Scale((double)kGapDip, in.dpi);
+  const double fallbackTile = Scale((double)kTileDip, in.dpi);
+  const double pitch = (tileStepSq > 0) ? (double)tileStepSq : fallbackPitch;
+  const double cellSide = (tileStepSq > 0) ? (double)tileStepSq : fallbackTile;
   for (int i = 0; i < out.itemsOnPage && i < 20; ++i) {
     int c = i % cols, r = i / cols;
     RECT cell{};
-    cell.left = (LONG)std::floor(panel.l + cellMarginPx + c * stepXd + 0.5);
-    cell.top = (LONG)std::floor(panel.t + cellMarginYPx + r * stepYd + 0.5);
-    cell.right = cell.left + (LONG)cellW;
-    cell.bottom = cell.top + (LONG)cellH;
+    cell.left = (LONG)std::floor(panel.l + cellMarginPx + c * pitch + 0.5);
+    cell.top = (LONG)std::floor(panel.t + cellMarginYPx + r * pitch + 0.5);
+    cell.right = cell.left + (LONG)cellSide;
+    cell.bottom = cell.top + (LONG)cellSide;
     out.cells[i] = cell;
     out.cellCount = i + 1;
   }

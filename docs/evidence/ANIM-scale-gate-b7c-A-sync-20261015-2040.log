@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=b7c-A-sync at 2026-10-15 20:40:19 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 80C58EB835B02CA2959EB12CF7107D396A9AB350B266597492A01C513B678BC2
+
+--- test-widget: exit=2 checks=186 fail=1 非自证FAIL行=1 [RED]
+    FAIL 形变期内外缩放同步（P_icon 与 P_frame 逐帧一致，容差 ±0.06）  不同步帧数=12/12 最大偏差=17% @p=40%
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=64 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

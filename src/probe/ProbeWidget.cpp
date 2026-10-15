@@ -178,8 +178,9 @@ int RunTestWidget(const std::wstring& outDir) {
   // KI-105：探针格口 = 76 DIP(95px)，与真机同口径；D32 起**分轴**（收起居中用的是 X 轴格步，
   //   因为吸附格口 = min(stepX, stepY)，见 DesktopGrid::QueryWidgetIconSizePx）。
   const int px96 = kProbeGridPxX;
-  const int pxStepX = kProbeGridPxX;   // D32：面板横向节距（px）
-  const int pxStepY = kProbeGridPxY;   // D32：面板纵向节距（px）
+  const int pxStepX = kProbeGridPxX;   // D32：注入的桌面格步（px，横向）——真机同值 95
+  const int pxStepY = kProbeGridPxY;   // D32：注入的桌面格步（px，纵向）——真机同值 128
+  const int pxStepSq = (pxStepX < pxStepY) ? pxStepX : pxStepY;   // D32 方形口径：取 min（= 95）
   const int pxTile = mf::DipToPx(92, dpi);
   // ---- B4k：探针期望值（注入口径：格口 96 DIP / 块 48 DIP / 标签默认带）----
   const int pxBlock = mf::DipToPx(48, dpi);                 // 块边长（=桌面图形）
@@ -302,24 +303,22 @@ int RunTestWidget(const std::wstring& outDir) {
           L"实测=" + RectStr(r1) + L" widget=" + RectStr(l0.widget));
   }
   {
-    // ---- D32（2026-10-15 用户确认方案 A）：展开态尺寸 = 面板尺寸 = 2×格边距 + 3×格步 ----
+    // ---- D32（用户 2026-10-15「让大框和小框一样是正方形的」）：展开态尺寸 = 面板尺寸 ----
     //   为什么期望值在这里**手写算式**而不是调 PanelWidthPx()：若夹具调用被测函数算期望，
     //   那条断言就是同义反复（函数改了、期望跟着改，永远绿）。这里按契约独立算一遍：
-    //     格边距 = max(16 DIP→px(截断), ⌈(格步 − 图形)/2⌉)   —— 分轴
-    //     面板宽 = 2×Mx + 3×stepX   面板高 = 2×My + 3×stepY
+    //     S = min(注入的桌面格步两轴)          —— 方形口径（大框、小框、格子都是正方形）
+    //     M = max(16 DIP→px(截断), ⌈(S − 图形)/2⌉)
+    //     面板宽 = 面板高 = 2M + 3S
     const int padPx = (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0);   // 逐值同引擎口径
-    auto marginOf = [&](int step) {
-      const int need = (step - pxBlock + 1) / 2;
-      return (need > padPx) ? need : padPx;
-    };
-    const int expMx = marginOf(pxStepX), expMy = marginOf(pxStepY);
-    const int fW = 2 * expMx + 3 * pxStepX;
-    const int fH = 2 * expMy + 3 * pxStepY;
-    Check(L"展开态窗口尺寸 == 面板尺寸（D32：2×格边距 + 3×格步）",
+    const int need = (pxStepSq - pxBlock + 1) / 2;
+    const int expM = (need > padPx) ? need : padPx;
+    const int fW = 2 * expM + 3 * pxStepSq;
+    const int fH = fW;   // 方形：两轴同一份 M 与同一个 S
+    Check(L"展开态窗口尺寸 == 面板尺寸（D32 方形口径：2×留白 + 3×格边长，面板为正方形）",
           (r1.right - r1.left) == fW && (r1.bottom - r1.top) == fH,
           L"实测=" + RectStr(r1) + L" 期望=" + std::to_wstring(fW) + L"x" + std::to_wstring(fH) +
-              L"（格步=" + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) +
-              L" 边距=" + std::to_wstring(expMx) + L"x" + std::to_wstring(expMy) + L"）");
+              L"（注入桌面格步=" + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) +
+              L" → 方形格边长=" + std::to_wstring(pxStepSq) + L" 留白=" + std::to_wstring(expM) + L"）");
   }
   // ⚠ 窗口位置必须**等于并集包围盒**（不是锚点）：渲染器的画面原点就是 layout.widget，
   //   二者不一致会导致整张图平移 —— 用户截图实证的"向上翻转后面板只剩一行可见"就是这个。
@@ -347,29 +346,38 @@ int RunTestWidget(const std::wstring& outDir) {
   Check(L"layout.perPage = 9", widget.layout().perPage == 9, L"perPage=" + std::to_wstring(widget.layout().perPage));
   Check(L"layout.itemsOnPage = 9", widget.layout().itemsOnPage == 9,
         L"itemsOnPage=" + std::to_wstring(widget.layout().itemsOnPage));
-  // ---- D32：**接线断言**（本轮的判据核心）----
-  //   为什么必须有这一条：上面"尺寸 == 2M + 3×格步"验的是**公式**，而这次的失败模式是
+  // ---- D32：**接线断言 + 方形不变量**（本轮的判据核心）----
+  //   为什么必须有这一条：上面"尺寸 == 2M + 3×S"验的是**公式**，而这次的失败模式是
   //   "格步根本没接进 LayoutInput"（引擎收到 0 → 走回退 → 面板仍是 324×336，而上面那条
   //   只要期望也算成回退值就会**照样绿**）。⇒ 这里直接量"被测量的本身"：
-  //     ① 面板格距（cells 的相邻中心距）**逐像素等于**桌面格步；
-  //     ② 且它**不等于**旧契约的 100 DIP pitch（否则说明还在走回退）。
+  //     ① 面板格距（cells 的相邻间距）**逐像素等于**格边长；
+  //     ② 且它**不等于**旧契约的 100 DIP pitch（否则说明还在走回退）；
+  //     ③ **方形不变量**：横向节距 == 纵向节距、左右留白 == 上下留白、面板宽 == 面板高
+  //        （用户 2026-10-15「让大框和小框一样是正方形的」）。
   //   输入取 TileStepForTest()（与产品同路径），不清缓存、不重新查询 —— 照 KI-102。
   {
     const auto& L = widget.layout();
-    int tsx = 0, tsy = 0;
-    widget.TileStepForTest(&tsx, &tsy);
+    int s = 0;
+    widget.TileStepForTest(&s);
     const int pitchX = (L.cellCount >= 2) ? (int)(L.cells[1].left - L.cells[0].left) : -1;
     const int pitchY = (L.cellCount >= 4) ? (int)(L.cells[3].top - L.cells[0].top) : -1;
     const int oldPitch = mf::DipToPx(mf::LayoutEngine::kTileDip + mf::LayoutEngine::kGapDip, dpi);
-    Check(L"面板格距 == 桌面格步（横向，逐像素）", tsx > 0 && pitchX == tsx,
-          L"pitchX=" + std::to_wstring(pitchX) + L" 桌面格步X=" + std::to_wstring(tsx));
-    Check(L"面板格距 == 桌面格步（纵向，逐像素）", tsy > 0 && pitchY == tsy,
-          L"pitchY=" + std::to_wstring(pitchY) + L" 桌面格步Y=" + std::to_wstring(tsy));
-    Check(L"面板格距 != 旧契约 pitch（证明没有悄悄走回退）",
-          pitchX != oldPitch || pitchY != oldPitch,
+    Check(L"面板格距 == 格边长（横向，逐像素）", s > 0 && pitchX == s,
+          L"pitchX=" + std::to_wstring(pitchX) + L" 格边长=" + std::to_wstring(s));
+    // ⚠ 方形口径：探针注入的是**非方形**桌面格步（95×128 = 真机同值）⇒ 引擎必须取 min 得 95，
+    //   故纵向节距也必须是 95（**不是** 128）。这条正是"忘了取 min"的判别点。
+    Check(L"面板格距 == 格边长（纵向，逐像素；方形口径取 min ⇒ 不是 128）", s > 0 && pitchY == s,
+          L"pitchY=" + std::to_wstring(pitchY) + L" 格边长=" + std::to_wstring(s) +
+              L"（注入的桌面格步是 " + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) + L"）");
+    Check(L"面板格距 != 旧契约 pitch（证明没有悄悄走回退）", pitchX != oldPitch || pitchY != oldPitch,
           L"pitch=" + std::to_wstring(pitchX) + L"x" + std::to_wstring(pitchY) +
               L" 旧 pitch=" + std::to_wstring(oldPitch));
-    // 格子带在面板内居中（同一份边距 ⇒ 左右/上下留白相等）。这是 D32 的可断言不变量。
+    Check(L"格子是正方形（横向节距 == 纵向节距）", pitchX > 0 && pitchX == pitchY,
+          L"pitchX=" + std::to_wstring(pitchX) + L" pitchY=" + std::to_wstring(pitchY));
+    Check(L"格子本身是正方形（格宽 == 格高）",
+          (L.cells[0].right - L.cells[0].left) == (L.cells[0].bottom - L.cells[0].top),
+          L"cell0=" + RectStr(L.cells[0]));
+    // 格子带在面板内居中（同一份 M ⇒ 左右/上下留白各自相等）
     const RECT p = L.panel;
     const int leftGap = L.cells[0].left - p.left;
     const int rightGap = p.right - L.cells[2].right;
@@ -379,15 +387,21 @@ int RunTestWidget(const std::wstring& outDir) {
           L"左=" + std::to_wstring(leftGap) + L" 右=" + std::to_wstring(rightGap));
     Check(L"格子带在面板内居中（上下留白相等）", colTop == colBot,
           L"上=" + std::to_wstring(colTop) + L" 下=" + std::to_wstring(colBot));
-    Check(L"格边距 == 头文件口径 max(16DIP, ⌈(格步−图形)/2⌉)",
-          L.cellMarginPx == ((pxStepX - pxBlock + 1) / 2 > (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)
-                                 ? (pxStepX - pxBlock + 1) / 2
-                                 : (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)) &&
-              L.cellMarginYPx >= L.cellMarginPx,
-          L"实报 Mx=" + std::to_wstring(L.cellMarginPx) + L" My=" + std::to_wstring(L.cellMarginYPx));
-    Row(L"     格距接线：桌面格步=" + std::to_wstring(tsx) + L"x" + std::to_wstring(tsy) +
-        L" 面板格距=" + std::to_wstring(pitchX) + L"x" + std::to_wstring(pitchY) +
-        L" 边距=" + std::to_wstring(L.cellMarginPx) + L"x" + std::to_wstring(L.cellMarginYPx));
+    Check(L"四边留白两轴相等（上下 == 左右；用户「保持上下和左右距离相等」）",
+          L.cellMarginPx == L.cellMarginYPx && leftGap == colTop,
+          L"Mx=" + std::to_wstring(L.cellMarginPx) + L" My=" + std::to_wstring(L.cellMarginYPx) +
+              L" 左留白=" + std::to_wstring(leftGap) + L" 上留白=" + std::to_wstring(colTop));
+    Check(L"面板是正方形（大框：面板宽 == 面板高；用户「让大框…是正方形的」）",
+          (p.right - p.left) == (p.bottom - p.top),
+          L"panel=" + RectStr(p));
+    Check(L"格边距 == max(16DIP, ⌈(格边长−图形)/2⌉)",
+          L.cellMarginPx == ((s - pxBlock + 1) / 2 > (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)
+                                 ? (s - pxBlock + 1) / 2
+                                 : (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)),
+          L"实报 M=" + std::to_wstring(L.cellMarginPx) + L" S=" + std::to_wstring(s));
+    Row(L"     格距接线：注入桌面格步=" + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) +
+        L" → 方形格边长=" + std::to_wstring(s) + L" 面板格距=" + std::to_wstring(pitchX) + L"x" +
+        std::to_wstring(pitchY) + L" 四边留白=" + std::to_wstring(L.cellMarginPx));
   }
   // ================= ③ 命中表四态 =================
   Row(L"\n## 命中表（设计-v4 §7.6）");
@@ -1499,16 +1513,13 @@ int RunTestWidget(const std::wstring& outDir) {
             (r33.right - r33.left) == (l33.widget.right - l33.widget.left) &&
                 (r33.bottom - r33.top) == (l33.widget.bottom - l33.widget.top),
             L"win=" + RectStr(r33) + L" widget=" + RectStr(l33.widget));
-      // D32 起："面板宽 = 324 DIP"这条固定契约已由"按桌面格步推导"取代 ⇒ 期望值改为按格步算
-      //   （算式与 ① 节同一份口径；这里只验"SetGrid 后确实重排到了新的 3×3 尺寸"）。
+      // D32 方形口径：面板 = 2M + 3S 的正方形；这里只验"SetGrid 后确实重排到了新的 3×3 尺寸"。
       const int padPxG = (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0);
-      auto mg = [&](int step) {
-        const int need = (step - pxBlock + 1) / 2;
-        return (need > padPxG) ? need : padPxG;
-      };
-      const int expW33 = 2 * mg(pxStepX) + 3 * pxStepX;
-      const int expH33 = 2 * mg(pxStepY) + 3 * pxStepY;
-      Check(L"SetGrid(3x3) 立即重排：面板 = 2×格边距 + 3×格步（D32）",
+      const int needG = (pxStepSq - pxBlock + 1) / 2;
+      const int mg = (needG > padPxG) ? needG : padPxG;
+      const int expW33 = 2 * mg + 3 * pxStepSq;
+      const int expH33 = expW33;
+      Check(L"SetGrid(3x3) 立即重排：面板 = 2×留白 + 3×格边长（D32 方形）",
             (l33.panel.right - l33.panel.left) == expW33 &&
                 (l33.panel.bottom - l33.panel.top) == expH33,
             L"panel=" + RectStr(l33.panel) + L" 期望=" + std::to_wstring(expW33) + L"x" +
@@ -2147,6 +2158,203 @@ int RunTestWidget(const std::wstring& outDir) {
       widget.SetGrowAnimForTest(false);
       Check(L"KI-128 B 对照帧全部落盘（morphsingle-on/off 各 6 张）", written == 12,
             L"written=" + std::to_wstring(written));
+    }
+  }
+
+  // ================= ⑦d D32 方形口径：长名称**不得越出格子底边**（判断性断言）=================
+  //  为什么必须验这一条（方形口径的真实代价，本轮实测抓出）：
+  //    · 桌面纵向格步 128 里那 33px 就是**给名称行**的；改方形后格高 = min(95,128) = 95，
+  //      而"图标偏移 7 + 图标 60 + 间隙 5 + 名称两行 35" = 107 > 95
+  //      ⇒ 用**两行**名字时**必然越过格底、压到下一行**（修复前实测：8/9 个格子各溢出约 230
+  //        个文字像素、合计 1827）。
+  //    · 修法（Renderer::NameLineCapacity）：按**真实格高**算能放几行 —— 方形格只放得下 1 行，
+  //      于是名称降为单行末尾省略号；格高足够（非方形口径）时仍是 2 行，行为不变。
+  //  判据：**超长名字**下，每个格子"格底以下 10px"带内的文字像素必须为 0。
+  //  ⚠ 用超长名字是刻意的：只用短名会得出"没问题"的假结论（弱夹具测不到被测风险 —— KI-105 同族）。
+  //  双向证明：把 NameLineCapacity 的返回硬写成 2（即回到"总是两行"）⇒ 本条必须报红。
+  Row(L"\n## D32 方形口径：长名称不越出格底（单行省略号）");
+  {
+    {
+      std::vector<mf::FolderWindow::Item> longItems;
+      for (const auto& s : srcs) {
+        mf::FolderWindow::Item it;
+        it.name = L"这是一个非常非常长的文件夹名字用于两行截断";
+        it.entryPath = s.p;
+        it.missing = (std::wstring(s.p).find(L"\\no\\such\\") != std::wstring::npos);
+        longItems.push_back(it);
+      }
+      widget.SetItems(std::move(longItems));
+    }
+    widget.SetGrid(mf::GridSpec{3, 3});
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    RenderSurface surf;
+    bool rendered = widget.RenderToSurface(1.0, &surf);
+    Check(L"长名称帧渲染成功（判据有效）", rendered, L"");
+    if (rendered) {
+      const auto& L = widget.layout();
+      const int band = 10;   // 检查"格底以下 10px"这条带
+      int bleed = 0;
+      std::wstring per;
+      for (int i = 0; i < L.cellCount && i < 9; ++i) {
+        const RECT c = L.cells[i];
+        const int x0 = c.left - L.widget.left, x1 = c.right - L.widget.left;
+        const int y0 = c.bottom - L.widget.top, y1 = y0 + band;
+        int n = 0;
+        for (int y = (y0 < 0 ? 0 : y0); y < y1 && y < surf.h; ++y) {
+          for (int x = (x0 < 0 ? 0 : x0); x < x1 && x < surf.w; ++x) {
+            const uint8_t* px = surf.Px(x, y);
+            // "文字像素"判据：不透明且**足够亮**（白字），避开玻璃底色与其渐变
+            if (px[3] > 150 && px[0] > 200 && px[1] > 200 && px[2] > 200) ++n;
+          }
+        }
+        bleed += n;
+        per += L"#" + std::to_wstring(i) + L"=" + std::to_wstring(n) + L" ";
+      }
+      Check(L"长名称不越出格底（格底以下 10px 无文字像素）", bleed == 0,
+            L"合计=" + std::to_wstring(bleed) + L"（格高=" +
+                std::to_wstring(L.cells[0].bottom - L.cells[0].top) + L"px 逐格: " + per + L"）");
+    }
+    // 复位：换回探针原本的条目（否则后续段落的前置条件被本段污染）
+    {
+      std::vector<mf::FolderWindow::Item> back;
+      for (const auto& s : srcs) {
+        mf::FolderWindow::Item it;
+        it.name = s.n;
+        it.entryPath = s.p;
+        it.missing = (std::wstring(s.p).find(L"\\no\\such\\") != std::wstring::npos);
+        back.push_back(it);
+      }
+      widget.SetItems(std::move(back));
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+  }
+
+  // ================= ⑦e 形变期：**外框缩放**与**内部内容缩放**是否同步 =================
+  //  用户上报（2026-10-15）：「发现一个内部缩放和外框缩放不同步的问题」。
+  //  判据（都在同一帧的画面上量，不读布局数值）：
+  //    · 外框 = alpha>20 像素的包围盒（边长比 → P_frame）
+  //    · 内部 = 相邻两个图标中心的**间距**比（等比缩放的纯几何量 → P_icon；
+  //      不用"图标宽度"是因为半透明边缘会让阈值化尺寸系统性偏小）
+  //  同步的定义：逐帧 P_frame ≈ P_icon（容差 0.06）。若某一段 P_frame 一路领先，
+  //    观感就是"外框先涨开、里面的图标慢半拍"——正是用户看到的现象。
+  //  ⚠ 采样到 p=0.60（不是 0.30）：块趟权重为 0 之后"容器怎么画"没区别，但**缩放同步**在
+  //    整段形变期都可见，采样范围必须覆盖到终态附近才能定位"不同步发生在哪一段"。
+  Row(L"\n## ⑦e 形变期内外缩放同步（外框 vs 内容）");
+  {
+    widget.SetGrid(mf::GridSpec{3, 3});
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    widget.SetGrowAnimForTest(true);
+
+    auto frameBB = [](const RenderSurface& s, int* w, int* h) {
+      int l = s.w, t = s.h, r = -1, b = -1;
+      for (int y = 0; y < s.h; ++y) {
+        for (int x = 0; x < s.w; ++x) {
+          if (s.bgra[(size_t)((size_t)y * (size_t)s.w + (size_t)x) * 4 + 3] > 20) {
+            if (x < l) l = x; if (x > r) r = x;
+            if (y < t) t = y; if (y > b) b = y;
+          }
+        }
+      }
+      *w = (r >= l) ? (r - l + 1) : 0;
+      *h = (b >= t) ? (b - t + 1) : 0;
+    };
+    // 图标横向中心（用**饱和像素**列投影取带；取前两带中心距 = 图标间距）
+    auto iconPitch = [](const RenderSurface& s) -> double {
+      std::vector<int> col((size_t)s.w, 0);
+      for (int y = 0; y < s.h; ++y) {
+        for (int x = 0; x < s.w; ++x) {
+          const uint8_t* p = s.Px(x, y);
+          const int mx = std::max({(int)p[0], (int)p[1], (int)p[2]});
+          const int mn = std::min({(int)p[0], (int)p[1], (int)p[2]});
+          if (p[3] > 40 && mx - mn > 40) col[(size_t)x]++;
+        }
+      }
+      std::vector<double> centers;
+      int st = -1;
+      for (int x = 0; x <= s.w; ++x) {
+        const bool on = (x < s.w) && col[(size_t)x] >= 3;
+        if (on && st < 0) st = x;
+        if (!on && st >= 0) { centers.push_back((st + x - 1) / 2.0); st = -1; }
+      }
+      if (centers.size() < 2) return -1.0;
+      return centers[1] - centers[0];
+    };
+
+    // 先量终态（p=1.0）做基准
+    double pitchEnd = -1.0;
+    int fwEnd = 0, fhEnd = 0;
+    {
+      RenderSurface f;
+      if (widget.RenderToSurface(1.0, &f)) {
+        frameBB(f, &fwEnd, &fhEnd);
+        pitchEnd = iconPitch(f);
+      }
+    }
+    Row(L"     终态基准：外框 " + std::to_wstring(fwEnd) + L"x" + std::to_wstring(fhEnd) +
+        L"px，图标间距 " + std::to_wstring((int)(pitchEnd + 0.5)) + L"px");
+
+    // ---- 归因用：把**渲染器那一侧**的尺度算式重算一遍（与 Renderer.cpp 的 contentXf 同式）----
+    //   为什么要这一段：上面的 P_icon/P_frame 只能说明"不同步"，不能说明"哪一侧不对"。
+    //   ⚠⚠ 首版这里踩了**夹具失真**（当场自纠）：P_frame 取的是"实测外框 / 终态外框"，而
+    //      外框来自**动画器实时驱动**的窗口尺寸，内容却由 `RenderToSurface(p)` 的**覆盖进度**驱动
+    //      —— 两者是**不同来源的进度**（各差几帧），于是"不同步"里混进了夹具的分叉。
+    //   ⇒ 现在改成**同一来源**：内容用覆盖进度 p，外框也用 p 按 `GrowRect` 的**等比口径**
+    //      推算（`s = s0 + (1−s0)·p`，s0 = min(w0/w1,h0/h1)），再与真渲染画面量到的外框对照。
+    //      这样"实测外框 ≈ 推算外框"本身就是一条**接线断言**（证明画面确实按 p 驱动）。
+    Row(L"     归因：外框按 GrowRect 等比口径由同一 p 推算（w1·s，s = s0+(1−s0)p）；"
+        L"理论间距 = 95×min(w/fw,h/fh) 与量到的间距对照");
+
+    int desync = 0, sampled = 0;
+    double worst = 0.0;
+    double worstP = -1.0;
+    std::wstring trace;
+    // ⚠⚠ 夹具失真自纠（本轮实测抓出）：`Animator::progress()` 返回的是**已经过缓动**的进度
+    //   （Animator.cpp: `const double p = Ease(t); progress_ = p;`），而 `RenderToSurface(p)` 把
+    //   p **原样**交给内容缩放。首版直接传 0.05/0.10/… ⇒ 内容拿到**原始**进度、外框拿到的是
+    //   **实时缓动**进度，两者差着半条曲线 —— 于是量出来的 17% 里混进了夹具自己的分叉。
+    //   ⇒ 这里把采样值先过一遍**同一条展开曲线**，再同时用于"渲染内容"与"推算外框"。
+    for (int pc = 5; pc <= 60; pc += 5) {
+      const double raw = pc / 100.0;
+      const double p = mf::Animator::EaseWith(raw, 0.4, 0.0, 0.2, 1.0);   // = Expand 曲线
+      RenderSurface f;
+      if (!widget.RenderToSurface(p, &f)) continue;
+      int fw = 0, fh = 0;
+      frameBB(f, &fw, &fh);
+      const double pitch = iconPitch(f);
+      if (pitch <= 0.0 || pitchEnd <= 0.0 || fwEnd <= 0) continue;   // 量不到就不猜（不计入）
+      ++sampled;
+      const double pf = fw / (double)fwEnd;
+      const double pi = pitch / pitchEnd;
+      const double d = pi - pf;
+      // 外框的**推算值**（同一 p、GrowRect 等比口径）：s0 = min(w0/w1, h0/h1)
+      const RECT rc = widget.rect();
+      const RECT re = widget.layout().widget;
+      const double w0 = (double)(rc.right - rc.left);
+      const double h0 = (double)(rc.bottom - rc.top);
+      const double w1 = (double)(re.right - re.left);
+      const double h1 = (double)(re.bottom - re.top);
+      const double s0 = (w0 > 0 && h0 > 0 && w1 > 0 && h1 > 0) ? std::min(w0 / w1, h0 / h1) : 1.0;
+      const double sTh = s0 + (1.0 - s0) * p;
+      const double theoryFrame = w1 * sTh;
+      if (std::abs(d) > worst) { worst = std::abs(d); worstP = p; }
+      if (std::abs(d) > 0.06) ++desync;
+      trace += L"p" + std::to_wstring(pc) + L"%[框" + std::to_wstring(fw) + L"x" + std::to_wstring(fh) +
+               L" 推算框=" + std::to_wstring((int)(theoryFrame + 0.5)) +
+               L" Pf=" + std::to_wstring((int)(pf * 100 + 0.5)) + L"% 间距=" +
+               std::to_wstring((int)(pitch + 0.5)) + L" Pi=" + std::to_wstring((int)(pi * 100 + 0.5)) +
+               L"% Δ=" + std::to_wstring((int)(d * 100 + (d < 0 ? -0.5 : 0.5))) + L"%] ";
+    }
+    widget.SetGrowAnimForTest(false);
+    Row(L"     " + trace);
+    if (sampled < 4) {
+      Row(L"     [SKIP] 有效采样不足（" + std::to_wstring(sampled) + L" 帧），本条不构成结论");
+    } else {
+      Check(L"形变期内外缩放同步（P_icon 与 P_frame 逐帧一致，容差 ±0.06）", desync == 0,
+            L"不同步帧数=" + std::to_wstring(desync) + L"/" + std::to_wstring(sampled) +
+                L" 最大偏差=" + std::to_wstring((int)(worst * 100 + 0.5)) + L"% @p=" +
+                std::to_wstring((int)(worstP * 100 + 0.5)) + L"%");
     }
   }
 

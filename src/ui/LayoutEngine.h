@@ -93,13 +93,14 @@ struct LayoutResult {
   RECT collapsedIconRect{};
   RECT collapsedLabelRect{};
 
-  // ---- D32：本次布局用的**面板内边距**（px，物理像素；**分轴**）----
-  //   为什么必须报出来：`cells[]` 的排布起点 = panel.left + cellMarginPx / panel.top + cellMarginYPx
-  //   （**不是** 16 DIP）。夹具要断言"格距 == 桌面格步"就需要这个起点；若夹具自己重推一遍公式，
+  // ---- D32：本次布局用的**面板内边距**（px，物理像素；**方形口径下两轴同值**）----
+  //   为什么必须报出来：`cells[]` 的排布起点 = panel.left + cellMarginPx（**不是** 16 DIP）。
+  //   夹具要断言"格距 == 格边长"就需要这个起点；若夹具自己重推一遍公式，
   //   那条断言就是同义反复（照 KI-102 教训：判定表的输入必须是**被测量**，不能是被测代码的同款算式）。
-  //   分轴的理由见 LayoutEngine.cpp 的 PanelMarginPxAxis：桌面格步 X≠Y，强行统一会造出假边距。
+  //   ⚠ 两个字段都保留（方形口径下值恒相等）：探针同时断言"上下留白 == 左右留白"这条**方形不变量**，
+  //     若只留一个字段，那条断言就退化成"自己等于自己"。
   int cellMarginPx = 0;    // 左右留白
-  int cellMarginYPx = 0;   // 上下留白
+  int cellMarginYPx = 0;   // 上下留白（方形口径下 == cellMarginPx）
 
   GridSpec gridUsed{};
   bool empty = false;
@@ -133,28 +134,32 @@ class LayoutEngine {
   static int PanelWidthDip(int cols) { return cols * 92 + (cols - 1) * 8 + 2 * 16; }
   static int PanelHeightDip(int rows) { return 16 + rows * 92 + (rows - 1) * 8 + 10 + 18; }
 
-  // ---- D32（2026-10-15 用户确认「方案 A」）：面板尺寸 = 2×格边距 + 列数×格步 ----
+  // ---- D32（2026-10-15 用户确认「方案 A」→ 同日改**方形口径**）：面板 = 2M + 列数×S ----
   //
-  // 为什么是这个式子（由外到内三圈，每一圈都有实测依据）：
-  //   ① **最外一圈 = 格边距 M**：格子的中心即"桌面格中心"，故从面板边到首格边必须是 M px，
-  //      面板宽 = 2M + cols×stepX。M 取值见下。
-  //   ② **M = max(16 DIP, ⌈(step − 图形)/2⌉)**：
-  //      · 16 DIP 是原内边距（UI-v3 §6 的 `2×16`，不能缩，否则玻璃留白消失）；
-  //      · ⌈(step − graphic)/2⌉ 是"图形在桌面格内居中"所需的留白 —— 少了它图形会被面板边裁掉。
-  //      两者取大：细格步下由前者主导（面板不会贴着图标），宽格步下由后者主导（不裁图标）。
-  //   ③ **行与行之间没有额外 gap** —— 纵向节距必须逐像素等于 stepY，多一个 gap 就对不上桌面行。
-  //      旧契约的"圆点带 18 DIP"已并入 My（上下各一份）⇒ 格子带在面板内**垂直居中**。
-  //   ④ **边距分轴**（Mx 管左右、My 管上下），不为"公式好看"取两轴最大值：
-  //      桌面格步本来就不等（本机 95×128：纵向那 33px 是给名称行的）。
-  //      若统一取大值，横向会多出 (128−95)/2 ≈ 16px 假边距 —— 观感是"面板变宽、图标反而没对齐"。
+  // ⚠ **方形口径（用户 2026-10-15：「让大框和小框一样是正方形的」/「保持方形」；
+  //    形状仍是**圆角矩形**，圆角半径不变）**：
+  //    展开后的**面板（大框）**与收起态的**块（小框）**都要是正方形 —— 圆角照样是圆角。
+  //    格子当然也是正方形（S×S）。**为什么必须二选一**：桌面格步 `95×128` **本身不是方形**
+  //    （纵向那 33px 是**名称行**的空间）：
+  //      · S = min = 95（**本实现**）：**横向逐像素对齐桌面列**；纵向间距比桌面行紧（行不再对齐）。
+  //      · S = max = 128：纵向对齐，但横向比桌面列宽 —— 3 列 384px > 桌面 3 格 285px。
+  //    取 min 沿用 `DesktopGrid::QueryWidgetIconSizePx` 的既有口径（挂件是正方块，
+  //    "取 min 保证不越过任何一格的边界"）。
+  //    ⚠ 块（小框）本来就方：边长 = `QueryWidgetIconGraphicSizePx`（单一 px 值）；本函数只负责大框也方。
   //
-  // 实测（本机 120dpi，格步 = 95×128，图形 = 60，16 DIP = 20px）：Mx = max(⌈35/2⌉, 20) = 20、
-  //   My = max(⌈68/2⌉, 20) = 34 ⇒ 面板 = (2×20 + 3×95) × (2×34 + 3×128) = **325 × 452 px**
-  //   （= 260×361 DIP）。未提供格步时逐值回退 **324×336 DIP**（旧契约；既有断言与失败路径靠它）。
-  static int PanelWidthPx(int cols, int stepX, int stepY, int graphicPx, UINT dpi,
-                          int* outMarginPx = nullptr);
-  static int PanelHeightPx(int rows, int stepX, int stepY, int graphicPx, UINT dpi,
-                           int* outMarginPx = nullptr);
+  // 为什么是这个式子（每一环都有依据）：
+  //   ① **M = max(16 DIP, ⌈(S − 图形)/2⌉)**：前者是原内边距（UI-v3 §6 的 `2×16`，不能缩，
+  //      否则玻璃留白消失）；后者是"图形在格内居中"所需的最小留白（少了它图形会被面板边裁掉）。
+  //   ② **高度上不再单独加圆点带**：方形口径下"上下留白 == 左右留白"是不变量，
+  //      额外来一条 18 DIP 会把格子带顶上去（圆点仍画在面板底部，面板高度足够容下）。
+  //   ③ 行/列之间**没有** gap：节距必须逐像素等于 S，多一个 gap 就不是方格了。
+  //
+  // 实测（本机 120dpi，桌面格步 95×128，图形 60px，16 DIP = 20px）：
+  //   S = min(95,128) = 95；M = max(20, ⌈(95−60)/2⌉) = max(20,18) = 20
+  //   ⇒ 面板 = 2×20 + 3×95 = **325 × 325 px**（= 260×260 DIP，**正方形**）；条目格 **95×95**（方形）
+  //   未提供格步时逐值回退 **324×336 DIP**（旧契约；既有断言与失败路径靠它）。
+  static int PanelWidthPx(int cols, int tileStep, int graphicPx, UINT dpi, int* outMarginPx = nullptr);
+  static int PanelHeightPx(int rows, int tileStep, int graphicPx, UINT dpi, int* outMarginPx = nullptr);
 
   // 图形（块）在某一步长内的**居中偏移**（px）。
   //   与既有 `(anchorPx − graphicPx)/2` 同一数学，只是把参考宽度从"格口"换成"格步"；

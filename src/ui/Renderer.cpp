@@ -134,6 +134,25 @@ void Renderer::AuditContainer(float l, float t, float r, float b, float rx, floa
   ++impl_->auditDraws;
 }
 
+// ---- D32 方形口径：条目名最多能放几行（1 = 单行末尾省略号）----
+//   判据是**真实格高**：图标顶偏移（kCollapsedTopPadDip）+ 图标高 + 图标到名称的间隙（4 DIP）
+//   之后剩下的高度里，能装下几个 `kNameLineDip` 行。
+//   实测依据（为什么必须有这条）：
+//     · 非方形口径格高 128px：剩余 ≈ 48px，两行（35px）放得下 ⇒ 返回 2，行为与改动前一致。
+//     · 方形口径格高 95px：剩余 ≈ 15px，两行放不下 ⇒ 返回 1（实测两行名字会溢出 ~230 像素/格）。
+//   ⚠ 上限恒为 2（D5 契约"最多 2 行"不放开）；下限 1（至少给一行，哪怕挤）。
+int Renderer::NameLineCapacity(int cellH, int iconPx, float scale) {
+  const float top = (float)LayoutEngine::kCollapsedTopPadDip * scale;   // 图标在格内的上留白
+  const float gap = 4.0f * scale;                                      // 图标底 → 名称顶
+  const float avail = (float)cellH - top - (float)iconPx - gap;
+  const float line = (float)kNameLineDip * scale;
+  if (line <= 0.0f) return 2;
+  int n = (int)(avail / line);
+  if (n > 2) n = 2;   // D5 上限
+  if (n < 1) n = 1;   // 至少一行
+  return n;
+}
+
 int Renderer::morphContainerDrawsForTest() const { return impl_ ? impl_->auditDraws : -1; }
 bool Renderer::morphContainerGeomEqualForTest() const { return impl_ ? impl_->auditEqual : false; }
 void Renderer::resetMorphAuditForTest() {
@@ -607,9 +626,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           const float nameX = x + sz * 0.5f - nameW * 0.5f;   // 名称居中于**插值后**的图标
           const float nameTop = y + sz + 4.0f * scale;
           ComPtr<IDWriteTextLayout> lay;
+          // 同常规路径：形变期的条目名也按格高定行数（方形口径下降为 1 行，不越出格底）
+          const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
           if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
                                                         impl_->nameFormat.Get(), nameW,
-                                                        kNameLineDip * 2.0f * scale, lay.GetAddressOf()))) {
+                                                        kNameLineDip * (float)nameLines * scale,
+                                                        lay.GetAddressOf()))) {
             ComPtr<IDWriteInlineObject> ell;
             if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
                                                                     ell.GetAddressOf()))) {
@@ -676,15 +698,19 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                      brush.Get());
       }
 
-      // 名称：11 DIP / 行高 14 / 最多 2 行 + 末尾截断（D5）
+      // 名称：11 DIP / 行高 14 / **行数按真实格高定**（D5 的"最多 2 行"仍是上限）+ 末尾截断
+      //   ⚠ D32 方形口径：格高被压到 min(95,128)=95 后放不下两行（预算 107 > 95；实测两行名字时
+      //     8/9 个格子各溢出约 230 个文字像素到格线以下）⇒ 这里按格高**降为 1 行**（末尾省略号），
+      //     名称因此不再越出格底、不压到下一行。非方形口径（格高足够）时仍按 2 行画，行为不变。
       if (!it.name.empty()) {
+        const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
         const float nameTop = iy + iconPx + 4.0f * scale;
         const float nameW = cellW - 8.0f * scale;
         const float nameX = cellX + 4.0f * scale;
         ComPtr<IDWriteTextLayout> layout;
         if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
                                                       impl_->nameFormat.Get(), nameW,
-                                                      kNameLineDip * 2.0f * scale,
+                                                      kNameLineDip * (float)nameLines * scale,
                                                       layout.GetAddressOf()))) {
           layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, kNameLineDip * scale,
                                  kNameLineDip * scale * 0.8f);
