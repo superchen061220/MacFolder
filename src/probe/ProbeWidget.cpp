@@ -2056,6 +2056,29 @@ int RunTestWidget(const std::wstring& outDir) {
       widget.SetGrowAnimForTest(false);
       Row(L"     KI-128 三模型对照帧已落盘（morphscale-*.png）· p=25% 实测：" + sum);
     }
+
+    // ---- (h) KI-128 B 对照：单一内容趟（on=产品默认）vs 旧两趟（off）----
+    // 目的：给"重影是否消失"留下**真实渲染**的目视证据（不是模拟）。
+    {
+      const bool flags[] = {true, false};
+      const double bps[] = {0.10, 0.15, 0.20, 0.25, 0.30, 0.50};
+      widget.SetGrowAnimForTest(true);
+      int written = 0;
+      for (bool on : flags) {
+        widget.SetMorphSingleContentForTest(on);
+        for (double p : bps) {
+          RenderSurface f;
+          if (!widget.RenderToSurface(p, &f)) continue;
+          wchar_t nm[80]{};
+          swprintf_s(nm, L"morphsingle-%s-p%03d.png", on ? L"on" : L"off", (int)(p * 100 + 0.5));
+          if (Renderer::SavePng(dir + L"\\" + nm, f)) ++written;
+        }
+      }
+      widget.SetMorphSingleContentForTest(true);   // 复原产品默认
+      widget.SetGrowAnimForTest(false);
+      Check(L"KI-128 B 对照帧全部落盘（morphsingle-on/off 各 6 张）", written == 12,
+            L"written=" + std::to_wstring(written));
+    }
   }
 
   // ================= ⑦c 收起动画：窗口必须**逐帧缩回**（回归守卫） =================

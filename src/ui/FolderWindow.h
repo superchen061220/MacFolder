@@ -160,6 +160,8 @@ class FolderWindow {
   //   产品默认 = Fill（= 逐轴铺满，与改动前逐字节一致）；这个钩子只被 --test-widget 使用。
   void SetMorphScaleForTest(RenderInput::MorphScale m) { morphScaleForTest_ = m; }
   RenderInput::MorphScale morphScaleForTest() const { return morphScaleForTest_; }
+  // 供探针（KI-128 B）：形变期是否走"单一内容趟"（产品默认 **开**）。关掉可出"旧两趟"对照帧。
+  void SetMorphSingleContentForTest(bool on) { morphSingleContentForTest_ = on; }
 
   // ---- 测试钩子：强制进入 / 退出"捕获兜底"模式（仅供探针）----
   // 为什么需要它：兜底路径**只在真实激活被系统拒绝时**才生效（后台进程/前台锁）。
@@ -277,6 +279,8 @@ class FolderWindow {
   bool growAnimForTest_ = false;
   // 形变期内容缩放模型。默认值 = **产品默认**（KI-128 后为 Contain）；探针只把它当"三模型对照"的开关。
   RenderInput::MorphScale morphScaleForTest_ = RenderInput::MorphScale::Contain;
+  // 形变期是否走"单一内容趟"（KI-128 B）。默认 = 产品默认 = 开；探针关掉可出对照帧。
+  bool morphSingleContentForTest_ = true;
   int focusedCell_ = -1;
   int lastActivated_ = -1;
   // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）

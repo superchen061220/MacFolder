@@ -228,6 +228,22 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   //     块那么大、面板矩形远在视口之外 ⇒ 定序帧 p=0 是一张**空白图**（PNG 仅 144 字节）。
   if (!hasVp || !hasBlk || p >= 0.999) return RenderPass(in, surface);
 
+  // ---- KI-128 B：形变期"单一内容趟" ----
+  // 为什么（用户实测「抽动还有压缩」的根治）：原实现是**两趟内容交叉淡变**（块趟的 3×3 微预览
+  //   ↔ 面板趟的带标签条目）。两趟是**不同布局**，即使等比对齐尺寸也会"重影"。
+  //   这里改成**只画一趟**：容器仍由面板几何独家提供（铺满窗口，KI-124），
+  //   内容按"微预览位 → 面板格位"**逐条目插值**（同一张图标位图 ⇒ 图标真的"飞"到网格位）。
+  //   ⚠ p ≤ 0.02 仍走原路径：那一帧（形变起点）必须与收起态**逐字节相同**，而它由收起趟
+  //     原样绘制（含标签）—— 交给这里的插值路径会重新实现一遍端点画面，风险更大。
+  if (in.morphSingleContent && p > 0.02) {
+    RenderInput s = in;
+    s.collapsed = false;
+    s.expandProgress = 1.0;              // 不在 RenderPass 里再施加旧的缩放/淡变
+    s.morphFillFrom = in.layout.panel;   // 容器用"面板 → 窗口"的铺满变换（KI-124）
+    s.morphT = p;                        // 插值进度（morphBlockRect 仍在，用作起点）
+    return RenderPass(s, surface);
+  }
+
   // ⚠ 2026-10-15（修"收回 bug"）：收起动画里 progress 0→1 是"大 → 小"，
   //   而下面两条曲线是按"小 → 大"定义的（块在前、面板在后）⇒ 必须**反过来查**，
   //   否则内容交接方向会与窗口生长方向相反（观感：面板先淡出、块后出现，很乱）。
@@ -511,6 +527,82 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float iconPx = kIconDip * scale;
     const float tileDip = (float)LayoutEngine::kTileDip * scale;
     const int n = (int)in.items.size();
+    // ---- KI-128 B：形变期走"单一内容趟"（下面的常规条目循环被跳过）----
+    // 逐条目把图标矩形从"微预览位"插值到"面板格位"，并让条目名在后段淡入。
+    //   坐标系：直接以**窗口坐标**作图（SetTransform(Identity)），两端点各自先经
+    //   "等比 contain"映射到窗口 —— 与 KI-128 的 Contain 同一策略，故全程无形变。
+    if (in.morphSingleContent && in.morphT > 0.0) {   // morphT>0 = 本趟确实是"形变单趟"（见 Renderer.h）
+      const double t = (in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT);
+      struct Map { float s, ox, oy; };
+      auto mkMap = [&](const RECT& src) -> Map {
+        const D2D1_RECT_F f = ToLocal(src, origin);
+        const float fw = f.right - f.left, fh = f.bottom - f.top;
+        const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
+        const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
+        const float s = (fx < fy) ? fx : fy;
+        Map m;
+        m.s = s;
+        m.ox = ((float)w - fw * s) * 0.5f - f.left * s;
+        m.oy = ((float)h - fh * s) * 0.5f - f.top * s;
+        return m;
+      };
+      const Map MA = mkMap(in.morphBlockRect);   // 起点：收起态包围盒 → 窗口
+      const Map MB = mkMap(in.layout.panel);     // 终点：面板 → 窗口
+      rt->SetTransform(D2D1::Matrix3x2F::Identity());
+      const RECT cIcon = in.layout.collapsedIconRect;
+      const float tileW = (float)(cIcon.right - cIcon.left);
+      const float tileH = (float)(cIcon.bottom - cIcon.top);
+      const float micro = tileW / 4.0f, mgap = tileW / 24.0f, mpad = tileW / 12.0f;
+      const float mSpan = 3.0f * micro + 2.0f * mgap;
+      // ⚠ iconPx / tileDip 复用上面已声明的同名变量（不要再声明一份 —— /W4 会报 C4456 遮蔽）
+      // 名称：**后段**淡入（t 0.70→0.92）。为什么不从头淡入：名称在起点态**不存在**，
+      //   过早出现会与"图标飞向网格位"抢注意力，且那时图标还小、字号不匹配。
+      const float na = (float)((t - 0.70) / 0.22);
+      const float nameAlpha = (na < 0.0f) ? 0.0f : ((na > 1.0f) ? 1.0f : na);
+      const int cnt = (in.layout.itemsOnPage > 0) ? in.layout.itemsOnPage : 9;
+      for (int i = 0; i < cnt && i < 9 && i < n; ++i) {
+        const int col = i % 3, row = i / 3;
+        const float alx = (float)(cIcon.left - origin.left) + mpad + col * (micro + mgap);
+        const float aly = (float)(cIcon.top - origin.top) + (tileH - mSpan) * 0.5f + row * (micro + mgap);
+        const float apx = MA.s * alx + MA.ox, apy = MA.s * aly + MA.oy;
+        const float asz = micro * MA.s;
+        const RECT cell = in.layout.cells[i];
+        const float blx = (float)(cell.left - origin.left) + (tileDip - iconPx) * 0.5f;
+        const float bly = (float)(cell.top - origin.top) + 6.0f * scale;
+        const float bpx = MB.s * blx + MB.ox, bpy = MB.s * bly + MB.oy;
+        const float bsz = iconPx * MB.s;
+        const float x = apx + (bpx - apx) * (float)t;
+        const float y = apy + (bpy - apy) * (float)t;
+        const float sz = asz + (bsz - asz) * (float)t;
+        const RenderItem& it = in.items[(size_t)i];
+        if (ComPtr<ID2D1Bitmap> bmp = getIcon(it.iconPng)) {
+          rt->DrawBitmap(bmp.Get(), RectF(x, y, x + sz, y + sz), it.missing ? 0.42f : 1.0f,
+                         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+        } else {
+          brush->SetColor(Rgba(255, 255, 255, 0.12f));
+          rt->FillRoundedRectangle(
+              D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
+        }
+        if (nameAlpha > 0.01f && !it.name.empty()) {
+          const float nameW = tileDip - 8.0f * scale;
+          const float nameX = x + sz * 0.5f - nameW * 0.5f;   // 名称居中于**插值后**的图标
+          const float nameTop = y + sz + 4.0f * scale;
+          ComPtr<IDWriteTextLayout> lay;
+          if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
+                                                        impl_->nameFormat.Get(), nameW,
+                                                        kNameLineDip * 2.0f * scale, lay.GetAddressOf()))) {
+            ComPtr<IDWriteInlineObject> ell;
+            if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
+                                                                    ell.GetAddressOf()))) {
+              DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+              lay->SetTrimming(&tr, ell.Get());
+            }
+            brush->SetColor(Rgba(255, 255, 255, nameAlpha * (it.missing ? 0.60f : 1.0f)));
+            rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), lay.Get(), brush.Get());
+          }
+        }
+      }
+    } else
     for (int i = 0; i < in.layout.itemsOnPage && i < n; ++i) {
       const RECT cell = in.layout.cells[i];
       const float cellX = (float)(cell.left - origin.left);

@@ -100,6 +100,19 @@ struct RenderInput {
   //   Cover 实测**会裁掉内容**（顶部条目被切）⇒ 不采用。对照件见
   //   docs/evidence/B7c-morph-scale-models-20261015.png（三模型 × 5 进度，真实渲染帧）。
   MorphScale morphScale = MorphScale::Contain;
+  // morphSingleContent（KI-128 B，**产品默认开**）：形变期**只画一趟内容**。
+  //   起因：交集区里两趟画的是**两种不同布局**（块趟 3×3 微预览 / 面板趟带标签条目），
+  //   即使等比对齐了尺寸，仍会"重影"。本开关让形变期改为一趟：
+  //   每个图标的矩形在"微预览位 → 面板格位"之间**逐条目插值**（同一张图标位图），
+  //   条目名在后段淡入；容器仍由面板几何独家提供（铺满窗口，KI-124）。
+  //   ⚠ p ≤ 0.02 不走这条路（那一帧必须与收起态**逐字节相同**）—— 见 Render() 的分派。
+  bool morphSingleContent = true;
+  // morphT：**内部字段**，单一内容趟用的插值进度（0→1）。由 Render() 在分派时写入。
+  //   ⚠ 它同时是"**本趟就是单一内容趟**"的标记：只有 Render() 的单一内容分支会把它写成 >0
+  //     （那条分支只在 p>0.02 的形变期进入）⇒ RenderPass 用它区分"形变单趟"与"静止态渲染"。
+  //     不加这个标记的话，静止态（morphSingleContent 默认为 true）会误走插值分支而**不画条目**
+  //     —— 门禁当场抓到（test-render 8 条 FAIL：首格图标颜色数=2、失效徽标像素=0）。
+  double morphT = 0.0;
 };
 
 struct RenderSurface {
