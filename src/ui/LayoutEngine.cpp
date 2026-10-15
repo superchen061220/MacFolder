@@ -31,6 +31,53 @@ bool Intersects(const RectD& a, const RectD& b) {
 
 }  // namespace
 
+// ---- D32：图形在某步长内的居中偏移（px）----
+int LayoutEngine::StepOffsetPx(int stepPx, int graphicPx) {
+  if (stepPx <= 0 || graphicPx <= 0) return -1;
+  const int off = (stepPx - graphicPx) / 2;
+  if (off < 0) return -1;   // 步长比图形还窄：调用方必须退回"锚点格居中"口径
+  return off;
+}
+
+// ---- D32：面板尺寸（px）= 2×格边距 + 列数×格步（+ 高度上的圆点带）----
+// 头文件已写全推导；这里只讲实现上的四个刻意选择：
+//   ① **边距分轴**（Mx 管左右、My 管上下），不为"看起来对称"而强行取同一个值。
+//      桌面格步本来就不等（本机 95×128：纵向那 33px 是留给名称行的）。若取两轴的最大值当统一边距，
+//      左右就会多出 (128−95)/2 ≈ 16px 的空白 —— 那是"为了让公式好看"而制造的偏差，不是桌面几何。
+//   ② 门槛比较用**同一 DPI 下的 px**：16 DIP 先换算成 px 再与 ⌈(step−图形)/2⌉ 取大，
+//      避免"DIP 比 px"这种跨单位比较（直接比 16 与 18 会得出错误的胜者）。
+//   ③ 圆点带 DIP **两侧都留**：面板顶部与底部各让出 18 DIP ⇒ 格子带在面板内**垂直居中**。
+//      只留在下方（旧契约的写法）会让格子带整体上移 18 DIP；旧契约能用是因为它本来就
+//      "不是按格对齐"的，D32 要求"格子带居中"这条可断言的不变量。
+//   ④ 回退路径的**边距口径 = 截断**（不是四舍五入）：旧代码写的是 `Scale(16.0, dpi)`
+//      （double 截断），本函数用 ScaleDip 会得到 ±1px 的差异 ⇒ 既有 DPI 断言当场报红。
+//      ⇒ 这里显式用 (int) 截断，让"未提供格步"的路径**逐值**等于旧实现。
+namespace {
+int PanelMarginPxAxis(int step, int graphicPx, UINT dpi) {
+  const int g = (graphicPx > 0) ? graphicPx : LayoutEngine::ScaleDip(LayoutEngine::kIconDip / 2, dpi);
+  const int padPxTrunc = (int)((double)LayoutEngine::kPadDip * (double)dpi / 96.0);  // 旧口径：截断
+  if (step <= 0) return padPxTrunc;   // 该轴无格步 ⇒ 该轴退回旧内边距
+  const int need = (step - g + 1) / 2;   // ⌈(step − 图形)/2⌉：图形在该格内居中所需的最小留白
+  return (need > padPxTrunc) ? need : padPxTrunc;
+}
+}  // namespace
+
+int LayoutEngine::PanelWidthPx(int cols, int stepX, int stepY, int graphicPx, UINT dpi, int* outMarginPx) {
+  const int mx = PanelMarginPxAxis(stepX, graphicPx, dpi);
+  if (outMarginPx) *outMarginPx = mx;
+  if (stepX > 0) return 2 * mx + cols * stepX;
+  // 回退：旧契约（逐值不变）—— 2×16 + cols×92 + (cols−1)×8
+  return ScaleDip(PanelWidthDip(cols), dpi);
+}
+
+int LayoutEngine::PanelHeightPx(int rows, int stepX, int stepY, int graphicPx, UINT dpi, int* outMarginPx) {
+  const int my = PanelMarginPxAxis(stepY, graphicPx, dpi);
+  if (outMarginPx) *outMarginPx = my;
+  if (stepY > 0) return 2 * my + rows * stepY;
+  // 回退：旧契约 —— 16 + rows×92 + (rows−1)×8 + 10 + 18
+  return ScaleDip(PanelHeightDip(rows), dpi);
+}
+
 LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   LayoutResult out;
   out.icon.left = in.anchor.left;
@@ -67,7 +114,14 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   //   ⇒ 现在统一在下面算好 cBlock/cLabel，再按状态赋给 out.*（展开态语义一字不变）。
   RECT cBlock = out.icon;   // 默认 = anchor（无块信息时的旧行为）
   if (in.graphicPx > 0 && in.graphicPx < anchorPx) {
-    const int padX = (anchorPx - in.graphicPx) / 2;                    // 水平居中
+    // 水平留白 = 「块在其**格**内居中」。参考格宽取 `min(锚点格口, 桌面格步)`：
+    //   · 本机二者同值（格口 = min(步长) = 95px；见 DesktopGrid::QueryWidgetIconSizePx）
+    //     ⇒ 逐像素等于改动前，收起态观感不变；
+    //   · 探针/异常机器上二者不等时，取较小者才不会让块越出它实际占的那一格
+    //     （实测：探针注入格口 120 而桌面格 95 时，按格口居中会算成 +30，而真实桌面图标是 +17）。
+    int refPx = anchorPx;
+    if (in.tileStepX > 0 && in.tileStepX < refPx) refPx = in.tileStepX;
+    const int padX = (refPx - in.graphicPx) / 2;
     // ⚠ D24 实测教训：这里必须**显式四舍五入**。首版写 `const int padY = Scale(...)`，
     //   而文件内的 `Scale()` 返回 double（7.5），赋给 int 时 C++ 执行**截断**得 7，
     //   与库内其它落屏量（ToRect/ScaleDip 都是 floor(x+0.5)）**口径不一致**；
@@ -132,10 +186,17 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   }
   out.gridUsed = GridSpec{cols, rows};
 
-  const double panelWd = PanelWidthDip(cols);
-  const double panelHd = PanelHeightDip(rows);
-  const double pw = Scale(panelWd, in.dpi);
-  const double ph = Scale(panelHd, in.dpi);
+  // ---- 面板尺寸（D32：有桌面格步则按格步推导；无则逐值回退旧契约）----
+  //   ⚠ 空态（2×1 格）也走同一口径：格步有效时空态面板同样"按桌面格"排布，
+  //     否则"空态面板"与"有内容面板"会在同一台机器上得到两套格距。
+  const int stepX = (in.tileStepX > 0) ? in.tileStepX : 0;
+  const int stepY = (in.tileStepY > 0) ? in.tileStepY : 0;
+  int cellMarginPx = ScaleDip(kPadDip, in.dpi);
+  int cellMarginYPx = cellMarginPx;
+  const double pw = (double)PanelWidthPx(cols, stepX, stepY, in.graphicPx, in.dpi, &cellMarginPx);
+  const double ph = (double)PanelHeightPx(rows, stepX, stepY, in.graphicPx, in.dpi, &cellMarginYPx);
+  out.cellMarginPx = cellMarginPx;
+  out.cellMarginYPx = cellMarginYPx;
 
   // ---- ① 候选矩形：**以"块"的中心为中心**（2026-10-15 · D29 · 用户口径）----
   // 用户原话：「要的是像手机打开软件那样自然的放大过渡，而不是像某一侧展开，
@@ -200,17 +261,22 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.itemsOnPage = (out.pageCount == 0) ? 0
                                          : std::min(out.perPage, in.itemCount - out.page * out.perPage);
 
-  const double padX = Scale(16.0, in.dpi);
-  const double padT = Scale(16.0, in.dpi);
-  const double tile = Scale((double)kTileDip, in.dpi);
-  const double g = Scale((double)kGapDip, in.dpi);
+  // ---- 格子排布（D32：节距 = 桌面格步；回退时 = 旧的 tile+gap）----
+  //   两种口径共用同一段代码，只有"步距"与"格子边长"两个量不同：
+  //     · 有格步：stepX/stepY（**逐像素等于桌面格线间距**），格子边长 = 格步（一格一个条目）
+  //     · 回退   ：tile+g（92 DIP + 8 gap），格子边长 = tile（旧行为，逐值不变）
+  //   起点一律 = panel + cellMarginPx（回退时 cellMarginPx == 16 DIP 的 px 值，与旧代码一致）。
+  const double stepXd = (stepX > 0) ? (double)stepX : Scale((double)kTileDip, in.dpi) + Scale((double)kGapDip, in.dpi);
+  const double stepYd = (stepY > 0) ? (double)stepY : Scale((double)kTileDip, in.dpi) + Scale((double)kGapDip, in.dpi);
+  const double cellW = (stepX > 0) ? (double)stepX : Scale((double)kTileDip, in.dpi);
+  const double cellH = (stepY > 0) ? (double)stepY : Scale((double)kTileDip, in.dpi);
   for (int i = 0; i < out.itemsOnPage && i < 20; ++i) {
     int c = i % cols, r = i / cols;
     RECT cell{};
-    cell.left = (LONG)std::floor(panel.l + padX + c * (tile + g) + 0.5);
-    cell.top = (LONG)std::floor(panel.t + padT + r * (tile + g) + 0.5);
-    cell.right = cell.left + (LONG)tile;
-    cell.bottom = cell.top + (LONG)tile;
+    cell.left = (LONG)std::floor(panel.l + cellMarginPx + c * stepXd + 0.5);
+    cell.top = (LONG)std::floor(panel.t + cellMarginYPx + r * stepYd + 0.5);
+    cell.right = cell.left + (LONG)cellW;
+    cell.bottom = cell.top + (LONG)cellH;
     out.cells[i] = cell;
     out.cellCount = i + 1;
   }

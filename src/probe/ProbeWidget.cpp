@@ -4,7 +4,8 @@
 // 断言什么（全部**程序内驱动**，不注入键鼠）：
 //   ① 收起态窗口矩形 == 挂件格口（B4j：注入 96 步长 ⇒ == 96×96 DIP 缩放后，与旧契约一致）；
 //      窗口可见、有内容（UpdateLayeredWindow 成功过）
-//   ② 展开态窗口矩形 == 包围盒（3×3 → 324×440）；收起后**回到格口尺寸**
+//   ② 展开态窗口矩形 == 包围盒；D32 起包围盒 == 面板 == `2·M + 3×格步`（探针注入真机格步 95×128
+//      ⇒ 本机 325×452 px；未注入格步的老路径仍逐值回退 324×336 DIP）；收起后**回到格口尺寸**
 //   ③ 命中表四态：图标块 / 条目格 / 面板空白 / 窗口外（设计-v4 §7.6）
 //   ④ 窗口不被搬到 (0,0)（B1 复检 KI-055：pptDst 传 NULL）
 //   ⑤ 帧计数在展开/收起后增长、**静止后不再增长**（A3「零重绘」的最小可判定版本）
@@ -104,8 +105,16 @@ int RunTestWidget(const std::wstring& outDir) {
   //   ⇒ 探针格口改为 **76 DIP**（= 95px@120dpi，与真机同口径），让"格口 < 标签带宽"
   //     这一真实几何被覆盖。**夹具必须复现真机几何，否则断言测的是假场景。**
   const UINT dpiProbe = mf::SystemDpi();
-  const int kProbeGridPx = mf::GridDipToPx(76, dpiProbe);   // 76 DIP @120dpi = 95px（真机格口）
-  mf::SetDesktopGridForTest(kProbeGridPx, kProbeGridPx, true);
+  // ⚠⚠ D32（2026-10-15）：注入值由"正方形"改为**真机的两个轴**（95×128）。
+  //   为什么必须改（同一族夹具失真，KI-105 的孪生）：
+  //     · 旧注入 95×95 让"格距对齐桌面格"这条改动的**纵向那一半完全没被测到** ——
+  //       而纵向正是 128≠95 的那一轴，`cellMarginYPx` 与"格高"都只在纵向分叉时才暴露；
+  //     · 更直接：真机纵向步长 128 是**含名称行**的，若夹具用 95，断言就永远看不到
+  //       "名称行有没有被下一行盖住"这类真实问题。
+  //   ⇒ 注入与真机逐值相同的 95×128（76 DIP / 102.4 DIP 经 GridDipToPx 换算）。
+  const int kProbeGridPxX = mf::GridDipToPx(76, dpiProbe);    // 76 DIP @120dpi = 95px（真机格口 X）
+  const int kProbeGridPxY = mf::GridDipToPx(102, dpiProbe);   // 102 DIP @120dpi ≈ 128px（真机格口 Y）
+  mf::SetDesktopGridForTest(kProbeGridPxX, kProbeGridPxY, true);
   mf::SetDesktopIconGraphicForTest(48);
   RECT work = mf::WorkAreaForPoint(POINT{0, 0});
   const int wantW = mf::DipToPx(96, mf::SystemDpi());
@@ -166,7 +175,11 @@ int RunTestWidget(const std::wstring& outDir) {
   widget.SetItems(std::move(items));
   widget.SetGrid(mf::GridSpec{3, 3});
 
-  const int px96 = kProbeGridPx;   // KI-105：探针格口 = 76 DIP(95px)，与真机同口径
+  // KI-105：探针格口 = 76 DIP(95px)，与真机同口径；D32 起**分轴**（收起居中用的是 X 轴格步，
+  //   因为吸附格口 = min(stepX, stepY)，见 DesktopGrid::QueryWidgetIconSizePx）。
+  const int px96 = kProbeGridPxX;
+  const int pxStepX = kProbeGridPxX;   // D32：面板横向节距（px）
+  const int pxStepY = kProbeGridPxY;   // D32：面板纵向节距（px）
   const int pxTile = mf::DipToPx(92, dpi);
   // ---- B4k：探针期望值（注入口径：格口 96 DIP / 块 48 DIP / 标签默认带）----
   const int pxBlock = mf::DipToPx(48, dpi);                 // 块边长（=桌面图形）
@@ -289,16 +302,24 @@ int RunTestWidget(const std::wstring& outDir) {
           L"实测=" + RectStr(r1) + L" widget=" + RectStr(l0.widget));
   }
   {
-    // 2026-10-15（D29）：展开态尺寸公式**随居中放大而变** —— 面板以块中心为中心，
-    //   故窗口 == 面板矩形本身（面板远大于图标格），尺寸 = 面板尺寸（324x336 DIP）。
-    //   旧公式（max(面板宽,96) × (96+8+面板高) 等）属于"朝下/朝右展开"，已作废。
-    const int pw = mf::LayoutEngine::PanelWidthDip(3);    // 324
-    const int ph = mf::LayoutEngine::PanelHeightDip(3);   // 336
-    const int fW = mf::DipToPx(pw, dpi);
-    const int fH = mf::DipToPx(ph, dpi);
-    Check(L"展开态窗口尺寸 == 面板尺寸（居中放大：面板含住图标格）",
+    // ---- D32（2026-10-15 用户确认方案 A）：展开态尺寸 = 面板尺寸 = 2×格边距 + 3×格步 ----
+    //   为什么期望值在这里**手写算式**而不是调 PanelWidthPx()：若夹具调用被测函数算期望，
+    //   那条断言就是同义反复（函数改了、期望跟着改，永远绿）。这里按契约独立算一遍：
+    //     格边距 = max(16 DIP→px(截断), ⌈(格步 − 图形)/2⌉)   —— 分轴
+    //     面板宽 = 2×Mx + 3×stepX   面板高 = 2×My + 3×stepY
+    const int padPx = (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0);   // 逐值同引擎口径
+    auto marginOf = [&](int step) {
+      const int need = (step - pxBlock + 1) / 2;
+      return (need > padPx) ? need : padPx;
+    };
+    const int expMx = marginOf(pxStepX), expMy = marginOf(pxStepY);
+    const int fW = 2 * expMx + 3 * pxStepX;
+    const int fH = 2 * expMy + 3 * pxStepY;
+    Check(L"展开态窗口尺寸 == 面板尺寸（D32：2×格边距 + 3×格步）",
           (r1.right - r1.left) == fW && (r1.bottom - r1.top) == fH,
-          L"实测=" + RectStr(r1) + L" 期望=" + std::to_wstring(fW) + L"x" + std::to_wstring(fH));
+          L"实测=" + RectStr(r1) + L" 期望=" + std::to_wstring(fW) + L"x" + std::to_wstring(fH) +
+              L"（格步=" + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) +
+              L" 边距=" + std::to_wstring(expMx) + L"x" + std::to_wstring(expMy) + L"）");
   }
   // ⚠ 窗口位置必须**等于并集包围盒**（不是锚点）：渲染器的画面原点就是 layout.widget，
   //   二者不一致会导致整张图平移 —— 用户截图实证的"向上翻转后面板只剩一行可见"就是这个。
@@ -326,11 +347,48 @@ int RunTestWidget(const std::wstring& outDir) {
   Check(L"layout.perPage = 9", widget.layout().perPage == 9, L"perPage=" + std::to_wstring(widget.layout().perPage));
   Check(L"layout.itemsOnPage = 9", widget.layout().itemsOnPage == 9,
         L"itemsOnPage=" + std::to_wstring(widget.layout().itemsOnPage));
-  Check(L"面板尺寸 324x336",
-        (widget.layout().panel.right - widget.layout().panel.left) == mf::DipToPx(324, dpi) &&
-            (widget.layout().panel.bottom - widget.layout().panel.top) == mf::DipToPx(336, dpi),
-        L"panel=" + RectStr(widget.layout().panel));
-
+  // ---- D32：**接线断言**（本轮的判据核心）----
+  //   为什么必须有这一条：上面"尺寸 == 2M + 3×格步"验的是**公式**，而这次的失败模式是
+  //   "格步根本没接进 LayoutInput"（引擎收到 0 → 走回退 → 面板仍是 324×336，而上面那条
+  //   只要期望也算成回退值就会**照样绿**）。⇒ 这里直接量"被测量的本身"：
+  //     ① 面板格距（cells 的相邻中心距）**逐像素等于**桌面格步；
+  //     ② 且它**不等于**旧契约的 100 DIP pitch（否则说明还在走回退）。
+  //   输入取 TileStepForTest()（与产品同路径），不清缓存、不重新查询 —— 照 KI-102。
+  {
+    const auto& L = widget.layout();
+    int tsx = 0, tsy = 0;
+    widget.TileStepForTest(&tsx, &tsy);
+    const int pitchX = (L.cellCount >= 2) ? (int)(L.cells[1].left - L.cells[0].left) : -1;
+    const int pitchY = (L.cellCount >= 4) ? (int)(L.cells[3].top - L.cells[0].top) : -1;
+    const int oldPitch = mf::DipToPx(mf::LayoutEngine::kTileDip + mf::LayoutEngine::kGapDip, dpi);
+    Check(L"面板格距 == 桌面格步（横向，逐像素）", tsx > 0 && pitchX == tsx,
+          L"pitchX=" + std::to_wstring(pitchX) + L" 桌面格步X=" + std::to_wstring(tsx));
+    Check(L"面板格距 == 桌面格步（纵向，逐像素）", tsy > 0 && pitchY == tsy,
+          L"pitchY=" + std::to_wstring(pitchY) + L" 桌面格步Y=" + std::to_wstring(tsy));
+    Check(L"面板格距 != 旧契约 pitch（证明没有悄悄走回退）",
+          pitchX != oldPitch || pitchY != oldPitch,
+          L"pitch=" + std::to_wstring(pitchX) + L"x" + std::to_wstring(pitchY) +
+              L" 旧 pitch=" + std::to_wstring(oldPitch));
+    // 格子带在面板内居中（同一份边距 ⇒ 左右/上下留白相等）。这是 D32 的可断言不变量。
+    const RECT p = L.panel;
+    const int leftGap = L.cells[0].left - p.left;
+    const int rightGap = p.right - L.cells[2].right;
+    const int colTop = L.cells[0].top - p.top;
+    const int colBot = p.bottom - L.cells[6].bottom;
+    Check(L"格子带在面板内居中（左右留白相等）", leftGap == rightGap,
+          L"左=" + std::to_wstring(leftGap) + L" 右=" + std::to_wstring(rightGap));
+    Check(L"格子带在面板内居中（上下留白相等）", colTop == colBot,
+          L"上=" + std::to_wstring(colTop) + L" 下=" + std::to_wstring(colBot));
+    Check(L"格边距 == 头文件口径 max(16DIP, ⌈(格步−图形)/2⌉)",
+          L.cellMarginPx == ((pxStepX - pxBlock + 1) / 2 > (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)
+                                 ? (pxStepX - pxBlock + 1) / 2
+                                 : (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)) &&
+              L.cellMarginYPx >= L.cellMarginPx,
+          L"实报 Mx=" + std::to_wstring(L.cellMarginPx) + L" My=" + std::to_wstring(L.cellMarginYPx));
+    Row(L"     格距接线：桌面格步=" + std::to_wstring(tsx) + L"x" + std::to_wstring(tsy) +
+        L" 面板格距=" + std::to_wstring(pitchX) + L"x" + std::to_wstring(pitchY) +
+        L" 边距=" + std::to_wstring(L.cellMarginPx) + L"x" + std::to_wstring(L.cellMarginYPx));
+  }
   // ================= ③ 命中表四态 =================
   Row(L"\n## 命中表（设计-v4 §7.6）");
   const RECT icon = widget.layout().icon;
@@ -1441,9 +1499,20 @@ int RunTestWidget(const std::wstring& outDir) {
             (r33.right - r33.left) == (l33.widget.right - l33.widget.left) &&
                 (r33.bottom - r33.top) == (l33.widget.bottom - l33.widget.top),
             L"win=" + RectStr(r33) + L" widget=" + RectStr(l33.widget));
-      Check(L"SetGrid(3x3) 立即重排：面板宽 = 324 DIP",
-            (l33.panel.right - l33.panel.left) == mf::DipToPx(324, dpi),
-            L"panel=" + RectStr(l33.panel));
+      // D32 起："面板宽 = 324 DIP"这条固定契约已由"按桌面格步推导"取代 ⇒ 期望值改为按格步算
+      //   （算式与 ① 节同一份口径；这里只验"SetGrid 后确实重排到了新的 3×3 尺寸"）。
+      const int padPxG = (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0);
+      auto mg = [&](int step) {
+        const int need = (step - pxBlock + 1) / 2;
+        return (need > padPxG) ? need : padPxG;
+      };
+      const int expW33 = 2 * mg(pxStepX) + 3 * pxStepX;
+      const int expH33 = 2 * mg(pxStepY) + 3 * pxStepY;
+      Check(L"SetGrid(3x3) 立即重排：面板 = 2×格边距 + 3×格步（D32）",
+            (l33.panel.right - l33.panel.left) == expW33 &&
+                (l33.panel.bottom - l33.panel.top) == expH33,
+            L"panel=" + RectStr(l33.panel) + L" 期望=" + std::to_wstring(expW33) + L"x" +
+                std::to_wstring(expH33));
       // 切到 4×4 必须真的变大（证明不是"没变所以没重排"这种假绿）
       widget.SetGrid(mf::GridSpec{4, 4});
       const RECT r44 = widget.rect();

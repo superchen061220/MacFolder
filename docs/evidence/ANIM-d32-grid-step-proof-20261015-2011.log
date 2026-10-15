@@ -1,0 +1,57 @@
+=== D32（面板格距 = 桌面网格步）双向证明 ===
+时间: 2026-10-15 20:10:17
+
+[控制组] 现状 —— 期望：三支门禁全绿
+  build rc=0
+  layout exit=0 非自证FAIL=0
+  widget exit=0 非自证FAIL=0
+  render exit=0 非自证FAIL=0
+  [OK] 控制组全绿
+
+[破坏 A] LayoutEngine::Compute 把格步清零（= 格距不再按桌面格）
+  锚点出现次数 = 1
+  已注入破坏 A
+  build rc=0
+  layout exit=2 非自证FAIL=6
+      FAIL D32 真机格步 95×128@120：面板 = 2×分轴边距 + 3×格步  实测=405x420 期望=325x452（Mx=20 My=20）
+      FAIL D32 边距分轴：Mx=20（由 16 DIP 主导）而 My=35（由格步主导）  Mx=20 期望=20 My=20 期望=34
+      FAIL D32 横向节距 == 桌面格步（逐像素）  pitchX=125 格步=95
+      FAIL D32 纵向节距 == 桌面格步（逐像素）  pitchY=125 格步=128
+      FAIL D32 格子带在面板内居中（上下）  上=20 下=35
+      FAIL D32 格子边长 == 格步（宽 × 高）  cell0=(865,448)-(980,563) 115x115
+  widget exit=2 非自证FAIL=6
+      FAIL 展开态窗口尺寸 == 面板尺寸（D32：2×格边距 + 3×格步）  实测=(35,84)-(440,504) 405x420 期望=325x452（格步=95x128 边距=20x34）
+      FAIL 面板格距 == 桌面格步（横向，逐像素）  pitchX=125 桌面格步X=95
+      FAIL 面板格距 == 桌面格步（纵向，逐像素）  pitchY=125 桌面格步Y=128
+      FAIL 面板格距 != 旧契约 pitch（证明没有悄悄走回退）  pitch=125x125 旧 pitch=125
+      FAIL 格子带在面板内居中（上下留白相等）  上=20 下=35
+      FAIL SetGrid(3x3) 立即重排：面板 = 2×格边距 + 3×格步（D32）  panel=(45,28)-(450,448) 405x420 期望=325x452
+  render exit=0 非自证FAIL=0
+  [OK] 破坏 A 被 --test-layout 抓到
+  还原 A：sha 一致 = True
+
+[破坏 B] FolderWindow::TileStepPx 恒返回 false（= 格步没接进 LayoutInput）
+  锚点出现次数 = 1
+  已注入破坏 B
+  build rc=0
+  layout exit=0 非自证FAIL=0
+  widget exit=2 非自证FAIL=6
+      FAIL 展开态窗口尺寸 == 面板尺寸（D32：2×格边距 + 3×格步）  实测=(35,84)-(440,504) 405x420 期望=325x452（格步=95x128 边距=20x34）
+      FAIL 面板格距 == 桌面格步（横向，逐像素）  pitchX=125 桌面格步X=0
+      FAIL 面板格距 == 桌面格步（纵向，逐像素）  pitchY=125 桌面格步Y=0
+      FAIL 面板格距 != 旧契约 pitch（证明没有悄悄走回退）  pitch=125x125 旧 pitch=125
+      FAIL 格子带在面板内居中（上下留白相等）  上=20 下=35
+      FAIL SetGrid(3x3) 立即重排：面板 = 2×格边距 + 3×格步（D32）  panel=(45,28)-(450,448) 405x420 期望=325x452
+  render exit=0 非自证FAIL=0
+  [OK] 破坏 B 被 --test-widget 接线断言抓到
+  附带证据：--test-layout 在破坏 B 下仍绿 = True（证明两类断言各管一段，不是重复的）
+  还原 B：sha 一致 = True
+
+[还原] 重建并复跑 —— 期望：三支门禁全绿
+  build rc=0
+  layout exit=0 非自证FAIL=0
+  widget exit=0 非自证FAIL=0
+  render exit=0 非自证FAIL=0
+  [ OK ] 还原后回绿
+
+=== PROOF: PASS（两类破坏都能红、还原能绿） ===

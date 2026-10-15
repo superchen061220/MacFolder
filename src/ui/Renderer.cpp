@@ -529,6 +529,22 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     // ================= 条目 =================
     const float iconPx = kIconDip * scale;
     const float tileDip = (float)LayoutEngine::kTileDip * scale;
+    // ---- D32：条目偏移必须用**真实格子**的尺寸，不能用固定 pitch ----
+    //   格距改为桌面格步后（本机 95×128），`kTileDip`（= 92 DIP 的 pitch）既不是格宽也不是格高：
+    //     用它算"图标在格内居中"会横向偏 (95−115)/2 = −10px；更糟的是它**碰巧**在旧口径下等于
+    //     格宽（旧格宽 == 旧 pitch == 115px），所以这个错误在改动前**看不见**（属 KI-115 同族：
+    //     夹具/实现里把两个恰好相等的量当成同一个量）。
+    //   ⇒ 改从 layout.cells[0] 现算格宽/格高；没有格子（空态/未上页）时回退旧 pitch。
+    const float cellW = (in.layout.cellCount > 0)
+                            ? (float)(in.layout.cells[0].right - in.layout.cells[0].left)
+                            : tileDip;
+    // 图标在格内的横向偏移：有格步时与引擎/桌面同款（StepOffsetPx，块居中于**格步**），
+    //   否则回退 (格宽 − 块)/2 的旧口径。纵向仍是"贴顶 + 6 DIP"（D24 实测桌面口径）。
+    //   ⚠ 这里传的是**物理像素**（cellW 与 iconPx 都已是 px）—— StepOffsetPx 的单位是 px，
+    //     引擎里那张表同样用 px（LayoutInput 的 anchor/graphicPx 都是 px）。
+    const int stepOffX = LayoutEngine::StepOffsetPx((int)cellW, (int)iconPx);
+    const float iconOffX = (stepOffX >= 0) ? (float)stepOffX : (cellW - iconPx) / 2.0f;
+    const float iconOffY = 6.0f * scale;
     const int n = (int)in.items.size();
     // ---- KI-128 B：形变期走"单一内容趟"（下面的常规条目循环被跳过）----
     // 逐条目把图标矩形从"微预览位"插值到"面板格位"，并让条目名在后段淡入。
@@ -570,8 +586,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         const float apx = MA.s * alx + MA.ox, apy = MA.s * aly + MA.oy;
         const float asz = micro * MA.s;
         const RECT cell = in.layout.cells[i];
-        const float blx = (float)(cell.left - origin.left) + (tileDip - iconPx) * 0.5f;
-        const float bly = (float)(cell.top - origin.top) + 6.0f * scale;
+        const float blx = (float)(cell.left - origin.left) + iconOffX;
+        const float bly = (float)(cell.top - origin.top) + iconOffY;
         const float bpx = MB.s * blx + MB.ox, bpy = MB.s * bly + MB.oy;
         const float bsz = iconPx * MB.s;
         const float x = apx + (bpx - apx) * (float)t;
@@ -587,7 +603,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
               D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
         }
         if (nameAlpha > 0.01f && !it.name.empty()) {
-          const float nameW = tileDip - 8.0f * scale;
+          const float nameW = cellW - 8.0f * scale;
           const float nameX = x + sz * 0.5f - nameW * 0.5f;   // 名称居中于**插值后**的图标
           const float nameTop = y + sz + 4.0f * scale;
           ComPtr<IDWriteTextLayout> lay;
@@ -612,8 +628,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const float cellY = (float)(cell.top - origin.top);
 
       const RenderItem& it = in.items[(size_t)i];
-      const float ix = cellX + (tileDip - iconPx) / 2.0f;
-      const float iy = cellY + 6.0f * scale;
+      const float ix = cellX + iconOffX;
+      const float iy = cellY + iconOffY;
       const float opacity = it.missing ? 0.42f : 1.0f;
       const D2D1_ROUNDED_RECT iconRR = D2D1::RoundedRect(
           RectF(ix, iy, ix + iconPx, iy + iconPx), kIconRadiusDip * scale, kIconRadiusDip * scale);
@@ -663,7 +679,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       // 名称：11 DIP / 行高 14 / 最多 2 行 + 末尾截断（D5）
       if (!it.name.empty()) {
         const float nameTop = iy + iconPx + 4.0f * scale;
-        const float nameW = tileDip - 8.0f * scale;
+        const float nameW = cellW - 8.0f * scale;
         const float nameX = cellX + 4.0f * scale;
         ComPtr<IDWriteTextLayout> layout;
         if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),

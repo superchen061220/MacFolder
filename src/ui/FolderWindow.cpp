@@ -557,6 +557,21 @@ int FolderWindow::BlockPx() const {
   return px;
 }
 
+// ---- D32：面板内部格距（px）----
+//   与吸附共用**同一个** DesktopGrid 查询（同一份进程内缓存 ⇒ 不增加跨进程调用）。
+//   只读、带超时、失败不重试 —— 全部约束沿用 DesktopGrid 的契约，这里不再重复实现。
+//   返回 false 的两种情形（都必须回退，不得静默当成"格步很小"）：
+//     · 查询失败（fromShell=false，step 已是回退常量 96 DIP）
+//     · 值非法（≤0）—— 桌面格比块还窄时"按格对齐"已不可能，交给引擎回退旧契约。
+bool FolderWindow::TileStepPx(int* cx, int* cy) const {
+  mf::GridStep step{};
+  const bool ok = mf::QueryDesktopIconSpacing(dpi_, &step);
+  if (!ok || step.cx <= 0 || step.cy <= 0) return false;
+  if (cx) *cx = step.cx;
+  if (cy) *cy = step.cy;
+  return true;
+}
+
 void FolderWindow::RelayoutAndRedraw() {
   if (!hwnd_) return;
   dpi_ = mf::DpiForWindow(hwnd_);
@@ -586,6 +601,16 @@ void FolderWindow::RelayoutAndRedraw() {
   in.collapsed = !expanded_;
   in.workArea = mf::WorkAreaForPoint(anchorPos);
   in.dpi = dpi_;
+  // ---- D32：面板内部格距 = 桌面格步（px）；查询失败/非法 ⇒ 保持 0 ⇒ 引擎回退旧契约 ----
+  //   ⚠ 这里刻意**不做**"失败就用正方形/取整"之类的补救：对齐是这条改动的全部意义，
+  //     拿一个不是桌面格步的数去对齐只是自欺（观感仍是"对不上"），回退到旧契约至少自洽。
+  {
+    int stepX = 0, stepY = 0;
+    if (TileStepPx(&stepX, &stepY)) {
+      in.tileStepX = stepX;
+      in.tileStepY = stepY;
+    }
+  }
 
   LayoutResult lay = LayoutEngine::Compute(in);
   if (!lay.ok) {
@@ -889,6 +914,14 @@ void FolderWindow::GridStepForTest(int* cx, int* cy, bool* fromShell) const {
   if (cx) *cx = step.cx;
   if (cy) *cy = step.cy;
   if (fromShell) *fromShell = ok;
+}
+
+// ---- D32：面板格距（px）—— 与产品**同一条**取值路径（TileStepPx），见头文件 KI-102 注释 ----
+void FolderWindow::TileStepForTest(int* cx, int* cy) const {
+  int stepX = 0, stepY = 0;
+  const bool ok = TileStepPx(&stepX, &stepY);
+  if (cx) *cx = ok ? stepX : 0;   // 0 = 未采用（引擎走回退），不是"步长为 0"
+  if (cy) *cy = ok ? stepY : 0;
 }
 
 void FolderWindow::SavePosition(ConfigStore* store) const {

@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=b7c-A-baseline at 2026-10-15 20:00:40 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = FBA69F9B7621F9489ACDD9608322F151BC3798D3C5F4036F814FD1DA267BF2CF
+
+--- test-widget: exit=2 checks=174 fail=1 非自证FAIL行=1 [RED]
+    FAIL 真实消息路径：小步不判拖动（阈值生效）  
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

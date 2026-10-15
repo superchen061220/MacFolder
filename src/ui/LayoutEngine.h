@@ -45,6 +45,17 @@ struct LayoutInput {
   bool collapsed = false;
   RECT workArea{};        // 物理像素：**所属显示器的工作区**（含任务栏扣减）
   UINT dpi = 96;
+  // ---- D32（2026-10-15 用户确认方案 A）：面板内部格距 = **桌面网格步长** ----
+  //   真源 = DesktopGrid（LVM_GETITEMSPACING，B4i 已在查）；单位**物理像素**（与 anchor 同口径）。
+  //   0 = 未提供 → 逐值回退旧契约（kTileDip 92 + kGapDip 8），保证：
+  //     · 所有既有断言（不传格步的调用）行为**一字不变**；
+  //     · 查询失败 / 桌面格比块还窄的退化路径不改行为。
+  //   ⚠ 只影响"面板内部的格距与面板尺寸"，**不动**收起态块在锚点格内的居中口径
+  //     （本机 anchor 格口本来就 = min(格步) = 95px，与格步同值，故收起态逐像素不变）。
+  //   为什么在引擎里加字段、而不是在调用方换算成尺寸：格距/尺寸/图标格内偏移是**同一组**几何，
+  //     拆到两处会分叉（B4k 首版就栽在"两处各算一遍"。）
+  int tileStepX = 0;      // 桌面格步（px）
+  int tileStepY = 0;      // 桌面格步（px）
   // ⚠ 2026-10-15（D29）：**已删除 `ExpandDir dir`**。
   //   面板不再"朝某一侧展开"，而是**以块的中心为中心**对称张开（用户口径：
   //   "像手机打开软件那样自然的放大过渡，而不是像某一侧展开"）。
@@ -82,6 +93,14 @@ struct LayoutResult {
   RECT collapsedIconRect{};
   RECT collapsedLabelRect{};
 
+  // ---- D32：本次布局用的**面板内边距**（px，物理像素；**分轴**）----
+  //   为什么必须报出来：`cells[]` 的排布起点 = panel.left + cellMarginPx / panel.top + cellMarginYPx
+  //   （**不是** 16 DIP）。夹具要断言"格距 == 桌面格步"就需要这个起点；若夹具自己重推一遍公式，
+  //   那条断言就是同义反复（照 KI-102 教训：判定表的输入必须是**被测量**，不能是被测代码的同款算式）。
+  //   分轴的理由见 LayoutEngine.cpp 的 PanelMarginPxAxis：桌面格步 X≠Y，强行统一会造出假边距。
+  int cellMarginPx = 0;    // 左右留白
+  int cellMarginYPx = 0;   // 上下留白
+
   GridSpec gridUsed{};
   bool empty = false;
   // ⚠ 2026-10-15（D29）：`dirRequested` / `flip` / `nudge` / `flipReason` 已**整体删除** ——
@@ -108,14 +127,49 @@ struct LayoutResult {
 
 class LayoutEngine {
  public:
-  // ---- 契约公式（UI-v3 §6）----
+  // ---- 契约公式（UI-v3 §6；**D32 之前**的 DAU 口径 = 固定格距）----
+  //   ⚠ D32 起，产品路径改为"面板尺寸由**桌面格步**推导"（PanelWidthPx/PanelHeightPx）；
+  //     这两个 DIP 函数**保留**为回退契约（未提供格步时逐值不变），既有断言继续用它们。
   static int PanelWidthDip(int cols) { return cols * 92 + (cols - 1) * 8 + 2 * 16; }
   static int PanelHeightDip(int rows) { return 16 + rows * 92 + (rows - 1) * 8 + 10 + 18; }
+
+  // ---- D32（2026-10-15 用户确认「方案 A」）：面板尺寸 = 2×格边距 + 列数×格步 ----
+  //
+  // 为什么是这个式子（由外到内三圈，每一圈都有实测依据）：
+  //   ① **最外一圈 = 格边距 M**：格子的中心即"桌面格中心"，故从面板边到首格边必须是 M px，
+  //      面板宽 = 2M + cols×stepX。M 取值见下。
+  //   ② **M = max(16 DIP, ⌈(step − 图形)/2⌉)**：
+  //      · 16 DIP 是原内边距（UI-v3 §6 的 `2×16`，不能缩，否则玻璃留白消失）；
+  //      · ⌈(step − graphic)/2⌉ 是"图形在桌面格内居中"所需的留白 —— 少了它图形会被面板边裁掉。
+  //      两者取大：细格步下由前者主导（面板不会贴着图标），宽格步下由后者主导（不裁图标）。
+  //   ③ **行与行之间没有额外 gap** —— 纵向节距必须逐像素等于 stepY，多一个 gap 就对不上桌面行。
+  //      旧契约的"圆点带 18 DIP"已并入 My（上下各一份）⇒ 格子带在面板内**垂直居中**。
+  //   ④ **边距分轴**（Mx 管左右、My 管上下），不为"公式好看"取两轴最大值：
+  //      桌面格步本来就不等（本机 95×128：纵向那 33px 是给名称行的）。
+  //      若统一取大值，横向会多出 (128−95)/2 ≈ 16px 假边距 —— 观感是"面板变宽、图标反而没对齐"。
+  //
+  // 实测（本机 120dpi，格步 = 95×128，图形 = 60，16 DIP = 20px）：Mx = max(⌈35/2⌉, 20) = 20、
+  //   My = max(⌈68/2⌉, 20) = 34 ⇒ 面板 = (2×20 + 3×95) × (2×34 + 3×128) = **325 × 452 px**
+  //   （= 260×361 DIP）。未提供格步时逐值回退 **324×336 DIP**（旧契约；既有断言与失败路径靠它）。
+  static int PanelWidthPx(int cols, int stepX, int stepY, int graphicPx, UINT dpi,
+                          int* outMarginPx = nullptr);
+  static int PanelHeightPx(int rows, int stepX, int stepY, int graphicPx, UINT dpi,
+                           int* outMarginPx = nullptr);
+
+  // 图形（块）在某一步长内的**居中偏移**（px）。
+  //   与既有 `(anchorPx − graphicPx)/2` 同一数学，只是把参考宽度从"格口"换成"格步"；
+  //   步长非法 / 比图形还窄 → 返回 -1（调用方应改用锚点格口径，即旧的 (anchor−graphic)/2）。
+  //   ⚠ 单独抽出来是为了让 **LayoutEngine 与 Renderer 用同一个函数**：
+  //     形变期"图标飞向网格位"的落点与静止态图标位置必须逐像素一致，两处各写一遍必然分叉
+  //     （KI-102 同族教训：不许在第二处重新推导同一几何）。
+  static int StepOffsetPx(int stepPx, int graphicPx);
+
   static constexpr int kEmptyCols = 2;      // 空态宽按 2 格
   static constexpr int kEmptyRows = 1;      // 空态高按 1 行
   static constexpr int kIconDip = 96;
   static constexpr int kTileDip = 92;
   static constexpr int kGapDip = 8;
+  static constexpr int kPadDip = 16;        // 面板内边距（UI-v3 §6 的 `2×16`）
   static constexpr int kAnchorGapDip = 8;   // 图标与面板之间的 8 DIP
   static constexpr int kFlipGapDip = 16;    // 翻转判据里的 "+16"
   static constexpr int kDotsSizeDip = 6;

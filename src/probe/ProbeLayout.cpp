@@ -238,6 +238,109 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
               std::to_wstring(d.expH));
   }
 
+  // ================= ③b D32：面板内部格距 = 桌面网格步长 =================
+  //  用户口径（2026-10-15，方案 A 已确认）：「展开后 9 个条目**各占一格真实桌面网格**」。
+  //  判据分三层，**每层都要能反证**（破坏任一层必须报红）：
+  //    ① 尺寸：面板 = 2×格边距 + 列数×格步（边距分轴，见下）
+  //    ② 节距：相邻格子中心距 **逐像素等于**桌面格步（这才是"对齐"的定义）
+  //    ③ 回退：不给格步时**逐值等于**旧契约 324×336（保证既有断言与失败路径不变）
+  //  ⚠ 本节的输入是**合成值**（96 dpi 下的整数格步），与真机 95×128 无关 —— 判定表要的是
+  //    "在任何机器上逐字可复现"。真机口径由 --test-widget 的接线断言覆盖。
+  Row(L"\n## ③b D32 面板格距 = 桌面格步（方案 A）");
+  {
+    // ① 分轴对称性：X/Y 格步不同时，两个轴的边距必须**各算各的**，绝不取同一个值。
+    //    为什么专门造这一条：桌面真机就是 95×128（纵向含名称行）。若实现把两轴边距统一成
+    //    较大的那个，横向就会多出 (128−95)/2 ≈ 16px 假边距 —— 观感是"面板变宽、图标没对齐"，
+    //    而这在只测正方形格步的夹具里**永远看不见**（KI-105 同族：夹具失真）。
+    {
+      const UINT dpi = 120;
+      const int stepX = 95, stepY = 128, g = 60;
+      LayoutInput in;
+      in.grid = GridSpec{3, 3};
+      in.itemCount = 9;
+      in.dpi = dpi;
+      in.workArea = MakeRect(0, 0, 2400, 1500);
+      in.graphicPx = g;
+      in.tileStepX = stepX;
+      in.tileStepY = stepY;
+      in.anchor = MakeRect(1000, 600, 95, 95);
+      LayoutResult r = LayoutEngine::Compute(in);
+      // 边距（独立算式，不调被测函数）：pad = 16 DIP × 120/96 = 20px（截断）
+      const int padPx = (int)((double)LayoutEngine::kPadDip * (double)dpi / 96.0);
+      const int needX = (stepX - g + 1) / 2;   // 18
+      const int needY = (stepY - g + 1) / 2;   // 35
+      const int expMx = (needX > padPx) ? needX : padPx;   // 20
+      const int expMy = (needY > padPx) ? needY : padPx;   // 34
+      const int expW = 2 * expMx + 3 * stepX;              // 325
+      const int expH = 2 * expMy + 3 * stepY;              // 454
+      Check(L"D32 真机格步 95×128@120：面板 = 2×分轴边距 + 3×格步",
+            r.ok && (r.panel.right - r.panel.left) == expW && (r.panel.bottom - r.panel.top) == expH,
+            L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
+                std::to_wstring(r.panel.bottom - r.panel.top) + L" 期望=" + std::to_wstring(expW) + L"x" +
+                std::to_wstring(expH) + L"（Mx=" + std::to_wstring(r.cellMarginPx) + L" My=" +
+                std::to_wstring(r.cellMarginYPx) + L"）");
+      Check(L"D32 边距分轴：Mx=20（由 16 DIP 主导）而 My=34（由格步主导）",
+            r.cellMarginPx == expMx && r.cellMarginYPx == expMy,
+            L"Mx=" + std::to_wstring(r.cellMarginPx) + L" 期望=" + std::to_wstring(expMx) + L" My=" +
+                std::to_wstring(r.cellMarginYPx) + L" 期望=" + std::to_wstring(expMy));
+      // ② 节距逐像素 == 格步（取**格子矩形边**算，不用中心 — 两者等价但边更直接）
+      const int pitchX = (int)(r.cells[1].left - r.cells[0].left);
+      const int pitchY = (int)(r.cells[3].top - r.cells[0].top);
+      Check(L"D32 横向节距 == 桌面格步（逐像素）", pitchX == stepX,
+            L"pitchX=" + std::to_wstring(pitchX) + L" 格步=" + std::to_wstring(stepX));
+      Check(L"D32 纵向节距 == 桌面格步（逐像素）", pitchY == stepY,
+            L"pitchY=" + std::to_wstring(pitchY) + L" 格步=" + std::to_wstring(stepY));
+      // 格子带居中（分轴边距 ⇒ 左右相等、上下相等）
+      Check(L"D32 格子带在面板内居中（左右）", (r.cells[0].left - r.panel.left) == (r.panel.right - r.cells[2].right),
+            L"左=" + std::to_wstring(r.cells[0].left - r.panel.left) + L" 右=" +
+                std::to_wstring(r.panel.right - r.cells[2].right));
+      Check(L"D32 格子带在面板内居中（上下）", (r.cells[0].top - r.panel.top) == (r.panel.bottom - r.cells[6].bottom),
+            L"上=" + std::to_wstring(r.cells[0].top - r.panel.top) + L" 下=" +
+                std::to_wstring(r.panel.bottom - r.cells[6].bottom));
+      // ③ 格子边长 == 格步（一个条目占满一格，不是旧口径的 92 DIP 方块）
+      Check(L"D32 格子边长 == 格步（宽 × 高）",
+            (r.cells[0].right - r.cells[0].left) == stepX &&
+                (r.cells[0].bottom - r.cells[0].top) == stepY,
+            L"cell0=" + RectStr(r.cells[0]));
+    }
+    // ③' 回退路径：不提供格步 ⇒ 逐值等于旧契约（既有断言与"查询失败"路径都靠它）
+    {
+      LayoutInput in;
+      in.grid = GridSpec{3, 3};
+      in.itemCount = 9;
+      in.dpi = 96;
+      in.workArea = MakeRect(0, 0, 1920, 1040);
+      in.anchor = MakeRect(800, 400, 96, 96);
+      LayoutResult r = LayoutEngine::Compute(in);
+      Check(L"D32 未给格步 ⇒ 面板逐值回退旧契约 324×336",
+            (r.panel.right - r.panel.left) == 324 && (r.panel.bottom - r.panel.top) == 336,
+            L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
+                std::to_wstring(r.panel.bottom - r.panel.top));
+      Check(L"D32 未给格步 ⇒ 格子节距仍是旧的 92+8 = 100",
+            (r.cells[1].left - r.cells[0].left) == 100 && (r.cells[3].top - r.cells[0].top) == 100,
+            L"pitch=" + std::to_wstring(r.cells[1].left - r.cells[0].left) + L"x" +
+                std::to_wstring(r.cells[3].top - r.cells[0].top));
+      Check(L"D32 未给格步 ⇒ 格子边长仍是旧的 92", (r.cells[0].right - r.cells[0].left) == 92,
+            L"cell0=" + RectStr(r.cells[0]));
+    }
+    // ④ 负向：格步**非法**（0/负）时不得当成"很小的格" —— 必须整条回退
+    {
+      LayoutInput in;
+      in.grid = GridSpec{3, 3};
+      in.itemCount = 9;
+      in.dpi = 96;
+      in.workArea = MakeRect(0, 0, 1920, 1040);
+      in.anchor = MakeRect(800, 400, 96, 96);
+      in.tileStepX = -5;   // 非法
+      in.tileStepY = 0;    // 非法
+      LayoutResult r = LayoutEngine::Compute(in);
+      Check(L"D32 非法格步 ⇒ 回退旧契约（不是把负格距当输入）",
+            (r.panel.right - r.panel.left) == 324 && (r.panel.bottom - r.panel.top) == 336,
+            L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
+                std::to_wstring(r.panel.bottom - r.panel.top));
+    }
+  }
+
   // ================= ④ 居中放大：面板以"块"中心为中心（D29） =================
   // 用户口径（2026-10-15）：「像手机打开软件那样自然的放大过渡，而不是像某一侧展开」
   //   ⇒ 面板**以块的中心为中心**四边对称张开；方向/翻转/避让概念整体作废。
