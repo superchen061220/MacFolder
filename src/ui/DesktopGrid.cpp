@@ -181,4 +181,28 @@ bool QueryDesktopIconSpacing(UINT dpi, GridStep* out) {
   return true;
 }
 
+// ---- B4j（用户需求）：挂件收起态尺寸 = 桌面图标格口 ----
+// 复用 QueryDesktopIconSpacing 的整条链路（发现/超时/缓存/DPI 归一/回退），
+//   取**横纵步长的较小者**做正方形边长：
+//   · 挂件是正方块，而格口横纵不等（本机 95×128 —— 纵向含名称行）；
+//   · 取 min 保证「与相邻两个方向的格线都对齐」且不越过任何一格的边界；
+//   · 不取 max：那会纵向越入下一格的名称行空间，视觉上"压住"下方图标。
+bool QueryWidgetIconSizePx(UINT dpi, int* outPx, bool* fromShell) {
+  GridStep step{};
+  const bool ok = QueryDesktopIconSpacing(dpi, &step);
+  int px = 0;
+  if (ok && step.cx > 0 && step.cy > 0) {
+    px = (step.cx <= step.cy) ? step.cx : step.cy;
+  } else {
+    // 回退 = 旧契约 96 DIP（FallbackStepForDpi 也是这个口径，但这里必须显式写，
+    //   因为 step 可能是"真查到但非法"的形态，不能直接信 step）
+    px = GridDipToPx(kFallbackStepDip, dpi);
+  }
+  if (outPx) *outPx = px;
+  if (fromShell) *fromShell = ok;
+  Log::Info(L"DesktopGrid: 挂件格口尺寸 px=" + std::to_wstring(px) +
+            L" fromShell=" + (ok ? L"1" : L"0") + L" (dpi=" + std::to_wstring(dpi) + L")");
+  return ok;
+}
+
 }  // namespace mf

@@ -169,6 +169,7 @@ if (Test-Path -LiteralPath $wrep) {
   Check '集成断言数 ≥ 35' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 35) $wsum.Value
   # ↑ 35 是历史下界（保守）；B4i 之后另有更贴近当前实测的下界（见下方 ≥120）
   Check '集成断言数 ≥ 120（B4i 接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 120) $wsum.Value
+  Check '集成断言数 ≥ 124（B4j 尺寸源接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 124) $wsum.Value
   Check '集成结论 pass' ($wt -match '结论: pass') ''
   foreach ($needle in @('收起态窗口 = 96 DIP', '展开态窗口 = 包围盒 324x440', '展开态锚点未动',
                         '命中：条目格', '命中：面板空白', '未命中：窗口外',
@@ -217,7 +218,13 @@ if (Test-Path -LiteralPath $wrep) {
                         '松手落点 == 产品吸附函数的结果（接线已接上）',
                         '吸附后图标仍完整可见（不越工作区）',
                         '吸附确实移动了位置（不是原样留在拖动落点）',
-                        '吸附幂等（已在格点上再吸附不动）')) {
+                        '吸附幂等（已在格点上再吸附不动）',
+                        # ↓ B4j（2026-10-15，用户需求"初始大小=桌面图标大小"）接线断言 ——
+                        #   96 注入下格口查询 == 96 DIP，故旧断言继续成立；这三条钉死
+                        #   "尺寸来源 = 格口查询"这条接线本身（防改回硬编码也测不出）。
+                        'B4j 收起态尺寸源（桌面格口接线）',
+                        '挂件收起态尺寸 == 格口查询值（接线已接上）',
+                        '尺寸来源标记 fromShell=1（不是回退常量巧合）')) {
     Check ("集成断言出现: " + $needle) ($wt -match [regex]::Escape($needle)) ''
   }
   $wFail = @($wt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })

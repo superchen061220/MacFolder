@@ -44,6 +44,14 @@ GridStep FallbackStepForDpi(UINT dpi);
 //   返回：true = fromShell 有效；false = 查询失败，out 已填回退值（调用方须照用并记日志）。
 bool QueryDesktopIconSpacing(UINT dpi, GridStep* out);
 
+// ---- B4j（用户需求）：挂件收起态尺寸 = 桌面图标**格口**尺寸 ----
+// 只读查询挂件收起态应有的边长（物理像素，按挂件所在屏 dpi 归一）。
+//   真源与 QueryDesktopIconSpacing 相同（LVM_GETITEMSPACING 的格口步长）：
+//   一个挂件恰好占一格桌面网格 —— 与吸附语义完全一致（用户方案 A，2026-10-15 确认）。
+//   查询失败时回退 96 DIP（与旧契约 UI-v3 §6「收起 96×96」一致），不静默：out.fromShell=false。
+//   纵向步长通常含"名称行"空间（实测本机 95×128），格口本来就比图形大 —— 这是刻意的。
+bool QueryWidgetIconSizePx(UINT dpi, int* outPx, bool* fromShell);
+
 // 缓存控制：桌面网格极少变，进程内缓存一次；DPI/显示器变更时调用方应 Invalidate。
 void InvalidateDesktopGridCache();
 

@@ -388,8 +388,11 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
                    RectF(dx, dy + 44.0f * scale, dx + dw, dy + 80.0f * scale), brush.Get());
     }
   } else {
-    // ================= 收起态：96×96 圆角块 + 3×3 内容微预览 =================
-    // UI-v3 §1：微预览 24 / 间距 4 / 内边距 8 → 3×24 + 2×4 + 2×8 = 96 ✓
+    // ================= 收起态：圆角块 + 3×3 内容微预览 =================
+    // B4j（2026-10-15，用户确认方案 A）：块边长 = 桌面图标格口（不再固定 96 DIP）。
+    //   微预览数值按**块宽的比例**缩放（96 DIP 时与 UI-v3 §1 逐值相等）：
+    //     微图标 24 = 块/4；间距 4 = 块/24；内边距 8 = 块/12。
+    //   这样 96/120/144 任何格口下 3×24+2×4+2×8 = 块宽 的配平关系恒成立。
     const RECT iconRect = in.layout.icon;
     const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, kCollapsedRadiusDip * scale);
     {
@@ -414,14 +417,18 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     brush->SetColor(Rgba(255, 255, 255, 0.34f));
     rt->DrawRoundedRectangle(tile, brush.Get(), 1.0f);
 
-    const float micro = 24.0f * scale;
-    const float mgap = 4.0f * scale;
-    const float mpad = 8.0f * scale;
+    const float tileW = (float)(iconRect.right - iconRect.left);
+    const float tileH = (float)(iconRect.bottom - iconRect.top);
+    const float micro = tileW / 4.0f;
+    const float mgap = tileW / 24.0f;
+    const float mpad = tileW / 12.0f;
     const int n = (int)in.items.size();
     for (int i = 0; i < 9 && i < n; ++i) {
       const int col = i % 3, row = i / 3;
       const float mx = (float)(iconRect.left - origin.left) + mpad + col * (micro + mgap);
-      const float my = (float)(iconRect.top - origin.top) + mpad + row * (micro + mgap);
+      // 纵向居中：格口横纵不等时（本机 95×128），微预览在块内垂直居中而不是顶置
+      const float my = (float)(iconRect.top - origin.top) +
+                       (tileH - (3.0f * micro + 2.0f * mgap)) / 2.0f + row * (micro + mgap);
       ComPtr<ID2D1Bitmap> bmp = getIcon(in.items[(size_t)i].iconPng);
       if (bmp) {
         rt->DrawBitmap(bmp.Get(), RectF(mx, my, mx + micro, my + micro), 1.0f,

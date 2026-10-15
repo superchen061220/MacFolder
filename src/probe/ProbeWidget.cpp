@@ -2,8 +2,9 @@
 // B4 切片 3 探针：`--test-widget=<目录>`
 //
 // 断言什么（全部**程序内驱动**，不注入键鼠）：
-//   ① 收起态窗口矩形 == 96×96（DPI 缩放后）；窗口可见、有内容（UpdateLayeredWindow 成功过）
-//   ② 展开态窗口矩形 == 包围盒（3×3 → 324×440）；收起后**回到 96×96**
+//   ① 收起态窗口矩形 == 挂件格口（B4j：注入 96 步长 ⇒ == 96×96 DIP 缩放后，与旧契约一致）；
+//      窗口可见、有内容（UpdateLayeredWindow 成功过）
+//   ② 展开态窗口矩形 == 包围盒（3×3 → 324×440）；收起后**回到格口尺寸**
 //   ③ 命中表四态：图标块 / 条目格 / 面板空白 / 窗口外（设计-v4 §7.6）
 //   ④ 窗口不被搬到 (0,0)（B1 复检 KI-055：pptDst 传 NULL）
 //   ⑤ 帧计数在展开/收起后增长、**静止后不再增长**（A3「零重绘」的最小可判定版本）
@@ -13,6 +14,8 @@
 //   ⑤-d **降级**：系统「显示动画」关闭 ⇒ 时长归零、直接落终态（UI-v4 §7）
 //   ⑤-e **DwmFlush 帧节奏对照**：有/无它两组实测（文档未保证它对 GDI/ULW 有效，故用数据说话）
 //   ⑥ 越界翻页被收窄（不越界访问格子）
+//   ⑦ B4j 接线：挂件收起态尺寸 == QueryWidgetIconSizePx 的查询值（注入 96 ⇒ 96 DIP；
+//      断言"尺寸源 = 格口查询"这一接线本身，防止将来改回硬编码也测不出）
 // 退出码：0 = 全过；2 = 有 FAIL。自带负向自证（故意错 → 必须报红）。
 
 #include <windows.h>
@@ -27,9 +30,11 @@
 #include "common/Dpi.h"
 #include "common/Log.h"
 #include "common/Util.h"
+#include "probe/DxgiCapture.h"
 #include "probe/Probes.h"
 #include "probe/ShotCapture.h"
 #include "shell/IconService.h"
+#include "ui/DesktopGrid.h"
 #include "ui/FolderWindow.h"
 
 namespace mf {
@@ -77,6 +82,16 @@ int RunTestWidget(const std::wstring& outDir) {
   const HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // ---- 建窗：位置刻意放在工作区中部偏左上，确保不触边（避开 clamp 干扰断言）----
+  // ⚠ B4j（2026-10-15）：挂件收起态尺寸现在来自**桌面格口查询**（方案 A）。
+  //   探针要求可判定 ⇒ 在建窗前**注入 96 步长**（SetDesktopGridForTest），让
+  //   "收起态 = 96×96 DIP 缩放后"这条既有断言继续成立；接线本身另用 ④-b 段断言。
+  //   ⚠ 注入值必须按**探针窗口所在屏的 DPI** 换算（注入的是物理 px）：
+  //     建窗后 dpi_ = DpiForWindow = 120（@125%），96 DIP ⇒ 120px；
+  //     注 96px 会把窗口建成 96 物理像素（= 76.8 DIP）——首版实测 16 条断言报红的根因之一。
+  //   96 DIP 是旧契约值，也恰是 QueryWidgetIconSizePx 的回退值 —— 注入后三条口径一致。
+  const UINT dpiProbe = mf::SystemDpi();
+  mf::SetDesktopGridForTest(mf::GridDipToPx(mf::FolderWindow::kDipSize, dpiProbe),
+                            mf::GridDipToPx(mf::FolderWindow::kDipSize, dpiProbe), true);
   RECT work = mf::WorkAreaForPoint(POINT{0, 0});
   const int wantW = mf::DipToPx(96, mf::SystemDpi());
   int x = work.left + 200;
@@ -256,6 +271,27 @@ int RunTestWidget(const std::wstring& outDir) {
         L"实测=" + RectStr(r2));
   Check(L"收起态锚点与初始一致（可持久化）", r2.left == r0.left && r2.top == r0.top,
         L"实测=(" + std::to_wstring(r2.left) + L"," + std::to_wstring(r2.top) + L")");
+
+  // ================= ④-b B4j 接线：收起态尺寸源 = 桌面格口查询 =================
+  // 注入 96 步长 ⇒ 查询值必为 96 DIP 缩放后；断言"窗口尺寸 == 查询值"钉死这条接线
+  //   （若将来有人把产品改回硬编码 DipToPx(kDipSize,…)，窗口仍会是 96 而"接线断言"里的
+  //    fromShell/尺寸对照不变 —— 所以再加一条：CollapsedSizeForTest 的 fromShell 必须为真，
+  //    证明窗口尺寸确实来自查询而非巧合）。
+  Row(L"\n## B4j 收起态尺寸源（桌面格口接线）");
+  {
+    int wantPx = 0; bool wantShell = false;
+    mf::QueryWidgetIconSizePx(dpi, &wantPx, &wantShell);
+    int gotPx = 0; bool gotShell = false;
+    widget.CollapsedSizeForTest(&gotPx, &gotShell);
+    Check(L"查询值有效（96 注入 → 96 DIP 缩放后）", wantShell && wantPx == px96,
+          L"wantPx=" + std::to_wstring(wantPx) + L" fromShell=" + (wantShell ? L"1" : L"0"));
+    Check(L"挂件收起态尺寸 == 格口查询值（接线已接上）", gotPx == wantPx,
+          L"collapsedPx=" + std::to_wstring(gotPx) + L" wantPx=" + std::to_wstring(wantPx));
+    Check(L"尺寸来源标记 fromShell=1（不是回退常量巧合）", gotShell,
+          L"collapsedFromShell=" + std::to_wstring(gotShell ? 1 : 0));
+    Check(L"窗口矩形与格口边长一致", (r2.right - r2.left) == gotPx &&
+          (r2.bottom - r2.top) == gotPx, L"win=" + RectStr(r2) + L" px=" + std::to_wstring(gotPx));
+  }
 
   // ================= ⑤ 动画（B4 切片 4） =================
   Row(L"\n## 动画（展开 300ms / 收起 220ms）");
@@ -791,7 +827,8 @@ int RunTestWidget(const std::wstring& outDir) {
           L"step=" + std::to_wstring(stepX) + L"x" + std::to_wstring(stepY));
 
     const RECT wa = mf::WorkAreaForPoint(POINT{0, 0});
-    const int iconPx = mf::DipToPx(96, dpi);
+    // B4j：与产品同一口径 —— 收起态真实边长（96 注入 ⇒ == DipToPx(96,dpi)，断言不变）
+    const int iconPx = widget.CollapsedSizeForTest(nullptr, nullptr);
     const HWND h = widget.hwnd();
 
     auto lParamFor2 = [](POINT sc, HWND hw) -> LPARAM {
@@ -860,79 +897,91 @@ int RunTestWidget(const std::wstring& outDir) {
     //    **两张 PNG 的 sha256 完全相同**。原因：RenderToSurface 渲染的是**挂件内容**
     //    （收起态 = 96×96 图标块），**与窗口在桌面上的位置无关** ⇒ "吸附前后"在画面上
     //    没有任何区别。拿同一张图冒充前后对比 = 假证据（门禁假绿同族）。
-    //  ⇒ 修法：改用 `CaptureRegionToPng` 抓**桌面区域**（含壁纸/周边）——
+    //  ⇒ 修法：改用桌面复制抓**桌面区域**（含壁纸/周边）——
     //    挂件在区域内的**相对位置**才体现"吸附前 vs 吸附后"。
-    //  ⚠ ShotCapture.h 警告：反复 Init/Shutdown DXGI duplication 可能拿到全 0 空帧
-    //    （B1 复检实测）⇒ 抓完必须验证"内容非空"且"两张图确实不同"，否则如实记 SKIP。
+    //  ⚠⚠ 第二次踩坑（B4j，2026-10-15）：ShotCapture.h 明文警告——**反复 Init/Shutdown
+    //    DXGI duplication 会拿到全 0 空帧**（B1 复检实测）。CaptureRegionToPng 每次新建
+    //    一个 duplication，且 AcquireNextFrame 拿到**无内容初始帧**也算"成功" ⇒
+    //    两张"图"都是 010101/020202 的黑噪声，逐字节竟然还相同（编码器行为一致）。
+    //    像素实证：mean RGB ≈ 6.5、颜色 29 种全是 01/02/03 灰阶 —— 典型空帧特征。
+    //  ⇒ 修法（照头文件指引）：**本段自己持有一个常驻 DxgiCapture**，连续抓两帧；
+    //    并加"内容非空"校验（色彩过少的帧重抓），杜绝空帧冒充证据。
     {
-      // 覆盖两个锚点位置的最小区域（留 60px 余量；两锚点 (422,467)/(380,512) + 图标 120px）
       const int rl = std::min(duringDrag.x, after.x) - 60;
       const int rt = std::min(duringDrag.y, after.y) - 60;
       const int rr = std::max(duringDrag.x, after.x) + iconPx + 60;
       const int rb = std::max(duringDrag.y, after.y) + iconPx + 60;
       const RECT region{rl, rt, rr, rb};
 
+      mf::DxgiCapture cap;
+      const bool capOk = cap.Init();
+      Check(L"S7 桌面复制初始化（常驻 duplication）", capOk, L"");
+
+      // ⚠⚠ 第三次踩坑（B4j，2026-10-15 第二天定位）：内容校验过了、两张帧仍逐位相同。
+      //   根因（与 ProbeShots 的 B1-shot-01 教训同族）：挂件 z 序在**所有普通窗口之下**，
+      //   本机桌面被真实窗口铺满 ⇒ 抓帧区域里挂件**根本不可见**，抓到的是覆盖窗口的像素；
+      //   移动挂件当然不改变画面 ⇒ 两帧相同不是"夹具坏"，是"被测对象不在画面里"。
+      //   修法（照 ProbeShots 先例）：抓帧期间把挂件**临时置顶**（HWND_TOPMOST，只动本进程
+      //   自己的窗口，合规），抓完立即恢复 NOTOPMOST。
+      SetWindowPos(widget.hwnd(), HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      Sleep(250);
+
+      // 内容校验：区域内至少要有一批"非近黑"像素（挂件是深色玻璃但壁纸/图标有亮色）。
+      auto frameIsUsable = [](const std::vector<unsigned char>& bgra) -> bool {
+        int bright = 0;
+        const int n = (int)(bgra.size() / 4);
+        for (int i = 0; i < n; i += 7) {           // 隔 7 个像素采样
+          const unsigned char* p = bgra.data() + (size_t)i * 4;
+          if (p[0] + p[1] + p[2] > 45) ++bright;   // >15 均值 = 不是黑噪声
+        }
+        return bright > 30;
+      };
+
+      auto grabWithNudge = [&](const POINT& /*anchor*/, std::vector<unsigned char>* out,
+                               int* ow, int* oh) -> bool {
+        if (!capOk) return false;
+        for (int i = 0; i < 10; ++i) {
+          mf::DxgiCapture::NudgeWindow(widget.hwnd());   // 驱动一帧合成
+          if (cap.CaptureBgra(region, out, ow, oh) && frameIsUsable(*out)) return true;
+        }
+        return false;
+      };
+
       // ① 吸附前：把挂件摆回拖动中的自由位置（走产品路径 DragBy）
       widget.DragBy(POINT{duringDrag.x - widget.rect().left, duringDrag.y - widget.rect().top});
-      std::wstring err1;
-      const std::wstring png1 = dir + L"\\snap-01-吸附前(拖动中自由位置).png";
-      const bool ok1 = CaptureRegionToPng(widget.hwnd(), region, png1, &err1);
+      std::vector<unsigned char> b1; int w1 = 0, h1 = 0;
+      const bool ok1 = grabWithNudge(duringDrag, &b1, &w1, &h1);
 
       // ② 吸附后：走产品吸附路径（与松手完全一致）
       const POINT snapped = widget.SnapForTest(duringDrag);
       widget.DragBy(POINT{snapped.x - widget.rect().left, snapped.y - widget.rect().top});
-      std::wstring err2;
-      const std::wstring png2 = dir + L"\\snap-02-吸附后(落在格点).png";
-      const bool ok2 = CaptureRegionToPng(widget.hwnd(), region, png2, &err2);
+      std::vector<unsigned char> b2; int w2 = 0, h2 = 0;
+      const bool ok2 = grabWithNudge(snapped, &b2, &w2, &h2);
 
-      Check(L"吸附前截图落盘（桌面区域）", ok1, ok1 ? png1 : (L"失败: " + err1));
-      Check(L"吸附后截图落盘（桌面区域）", ok2, ok2 ? png2 : (L"失败: " + err2));
+      Check(L"吸附前抓帧（内容非空）", ok1, L"size=" + std::to_wstring(b1.size()));
+      Check(L"吸附后抓帧（内容非空）", ok2, L"size=" + std::to_wstring(b2.size()));
       if (ok1 && ok2) {
-        // 反"假证据"断言：两张图**必须不同**（否则又是同一张图冒充前后对比）
-        auto shaOf = [](const std::wstring& p) -> std::wstring {
-          HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-          if (h == INVALID_HANDLE_VALUE) return L"";
-          std::string buf;
-          char tmp[4096]; DWORD rd = 0;
-          while (ReadFile(h, tmp, sizeof(tmp), &rd, nullptr) && rd) buf.append(tmp, rd);
-          CloseHandle(h);
-          // 轻量校验：字节数 + 首尾内容（真哈希交给人眼/外部工具；这里只要"不同"这个判据）
-          wchar_t b[64]{};
-          _snwprintf_s(b, _TRUNCATE, L"size=%zu", buf.size());
-          return b;
-        };
-        auto bytesOf = [](const std::wstring& p) -> long long {
-          WIN32_FILE_ATTRIBUTE_DATA fa{};
-          if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa)) return -1;
-          return ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
-        };
-        // 逐字节比对（两张 400x400 桌面截图，若逐位相同 = 夹具坏，必须如实报红）
-        auto identical = [&]() -> bool {
-          HANDLE h1 = CreateFileW(png1.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                  OPEN_EXISTING, 0, nullptr);
-          HANDLE h2 = CreateFileW(png2.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                                  OPEN_EXISTING, 0, nullptr);
-          if (h1 == INVALID_HANDLE_VALUE || h2 == INVALID_HANDLE_VALUE) {
-            if (h1 != INVALID_HANDLE_VALUE) CloseHandle(h1);
-            if (h2 != INVALID_HANDLE_VALUE) CloseHandle(h2);
-            return false;
-          }
-          bool same = true; char b1[4096], b2[4096]; DWORD n1 = 0, n2 = 0;
-          do {
-            ReadFile(h1, b1, sizeof(b1), &n1, nullptr);
-            ReadFile(h2, b2, sizeof(b2), &n2, nullptr);
-            if (n1 != n2) { same = false; break; }
-            for (DWORD i = 0; i < n1; ++i) { if (b1[i] != b2[i]) { same = false; break; } }
-            if (!same) break;
-          } while (n1 > 0);
-          CloseHandle(h1); CloseHandle(h2);
-          return same;
-        };
-        Check(L"吸附前后两张截图确实不同（反假证据）", !identical(),
-              L"吸附前=" + std::to_wstring(bytesOf(png1)) + L" 字节  吸附后=" +
-                  std::to_wstring(bytesOf(png2)) + L" 字节（逐字节相同 ⇒ 必须报红）");
+        const std::wstring png1 = dir + L"\\snap-01-吸附前(拖动中自由位置).png";
+        const std::wstring png2 = dir + L"\\snap-02-吸附后(落在格点).png";
+        std::wstring e1, e2;
+        const bool p1 = mf::WriteBgraToPng(b1, w1, h1, png1, &e1);
+        const bool p2 = mf::WriteBgraToPng(b2, w2, h2, png2, &e2);
+        Check(L"吸附前截图落盘", p1, p1 ? png1 : (L"失败: " + e1));
+        Check(L"吸附后截图落盘", p2, p2 ? png2 : (L"失败: " + e2));
+        if (p1 && p2) {
+          // 反"假证据"断言：两张图**必须不同**（否则又是同一张图冒充前后对比）
+          long long diff = 0;
+          const long long n = std::min(b1.size(), b2.size());
+          for (long long i = 0; i < n; ++i) { if (b1[(size_t)i] != b2[(size_t)i]) ++diff; }
+          Check(L"吸附前后两张截图确实不同（反假证据）", diff > 0,
+                L"差异字节=" + std::to_wstring(diff) + L"/" + std::to_wstring(n));
+        }
       }
+      // 恢复 z 序（抓帧期间的置顶只服务于成像，见上）
+      SetWindowPos(widget.hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      Sleep(150);
     }
   }
 
@@ -945,7 +994,8 @@ int RunTestWidget(const std::wstring& outDir) {
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
 
     RECT wa = mf::WorkAreaForPoint(POINT{0, 0});
-    const int iconPx = mf::DipToPx(96, dpi);
+    // B4j：与产品同一口径 —— 收起态真实边长
+    const int iconPx = widget.CollapsedSizeForTest(nullptr, nullptr);
 
     // ① 拖到**工作区底部**：锚点贴底 → 下方空间必然不足 → 必须翻转为向上
     {

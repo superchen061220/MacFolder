@@ -35,6 +35,7 @@
 #include "probe/Probes.h"
 #include "probe/ShellDesktopLayer.h"
 #include "probe/ShotCapture.h"
+#include "ui/DesktopGrid.h"
 #include "ui/FolderWindow.h"
 
 #pragma comment(lib, "shell32.lib")
@@ -239,7 +240,11 @@ int RunProbeShots(const std::wstring& outDirRaw) {
   // ---- 0) 放挂件：优先找一块空地；找不到就用工作区中部并**如实报告** ----
   //   复检教训：第一版固定放 (160,160)，那儿正被用户窗口盖着 → 图里根本没有挂件。
   //   现在即使位置不理想也**不会**产生假证据 —— 因为自证会拦下它（FAIL，不写盘）。
-  const int side = DipToPx(FolderWindow::kDipSize, 120);   // 120 DPI 下 = 120px
+  //   B4j：探针需要可判定 ⇒ 注入 96 DIP 步长（按**本屏 DPI** 换算成物理 px），
+  //   与真实格口查询的回退口径一致；再按 96 DIP 取边长。
+  SetDesktopGridForTest(GridDipToPx(FolderWindow::kDipSize, SystemDpi()),
+                        GridDipToPx(FolderWindow::kDipSize, SystemDpi()), true);
+  const int side = DipToPx(FolderWindow::kDipSize, 120);   // 120 DPI 下 = 120px（96 注入 ⇒ ==格口）
   RECT spot{};
   {
     RECT work = WorkAreaForPoint(POINT{0, 0});

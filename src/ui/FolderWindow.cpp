@@ -98,12 +98,23 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
 
   dpi_ = mf::SystemDpi();
 
-  // 初始位置做一次工作区 clamp —— 用 DPI 缩放后的图标尺寸，**不要写死 96**：
-  //   本机 120 DPI ⇒ 图标是 120px；写死 96 会让图标右/下边超出工作区 24px
+  // ---- B4j（用户需求）：收起态边长 = 桌面图标格口（方案 A，2026-10-15 确认）----
+  //   查询失败自动回退 96 DIP（旧契约），fromShell 如实记录。
+  //   查询是只读 + 带超时的（DesktopGrid 契约），进程内有缓存，失败不重试。
+  //   ⚠ 返回值是"是否 fromShell"，**尺寸**必须从 outPx 参数拿（首版实测踩过：误把
+  //     返回值当尺寸 → 窗口建成 1×1px，--test-widget 16 条断言当场报红拦下）。
+  {
+    int pxQueried = 0;
+    collapsedFromShell_ = mf::QueryWidgetIconSizePx(dpi_, &pxQueried, &collapsedFromShell_);
+    collapsedPx_ = pxQueried;
+  }
+
+  // 初始位置做一次工作区 clamp —— 用**真实收起态边长**（桌面格口），
+  //   不要写死 96：本机 120 DPI ⇒ 图标是 120px；写死 96 会让图标右/下边超出工作区 24px
   //   （实测日志：anchor.x 达 1857，而正确上限是 1920-120=1800）。
   //   与拖动路径共用同一个夹取函数，保证"屏幕边界概念"只有一处实现。
   //   B4i：首次启动即对齐桌面网格（决策 D-d 的一半 —— 初始位置也吸附）
-  const int iconPx0 = mf::DipToPx(kDipSize, dpi_);
+  const int iconPx0 = collapsedPx_;
   {
     POINT want{x, y};
     const RECT wk = mf::WorkAreaForPoint(want);
@@ -112,10 +123,10 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     y = c.y;
   }
 
-  // B4 切片 3：**先用 B1 的 96×96 建窗**，随后 RelayoutAndRedraw() 按包围盒改尺寸。
+  // B4 切片 3：**先用收起态边长建窗**，随后 RelayoutAndRedraw() 按包围盒改尺寸。
   //   原因：CreateWindowExW 的位置/尺寸在分层窗口上最稳；而"展开态包围盒"依赖
   //   LayoutEngine（需要 DPI + 工作区），彼时窗口已存在、DpiForWindow 更可信。
-  int px = mf::DipToPx(kDipSize, dpi_);
+  int px = collapsedPx_;
 
   wchar_t pre[256]{};
   _snwprintf_s(pre, _TRUNCATE,
@@ -156,7 +167,8 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
 
   mf::Log::Info(std::wstring(L"FolderWindow: 已创建 ") + std::to_wstring(px) + L"px @ dpi=" +
                 std::to_wstring(dpi_) + L" pos=(" + std::to_wstring(x) + L"," + std::to_wstring(y) +
-                L") expanded=" + (expanded_ ? L"1" : L"0"));
+                L") collapsedFromShell=" + (collapsedFromShell_ ? L"1" : L"0") +
+                L" expanded=" + (expanded_ ? L"1" : L"0"));
   return true;
 }
 
@@ -389,6 +401,17 @@ bool FolderWindow::TickAnimation() {
   return true;
 }
 
+// ---- B4j：收起态边长（px）。缓存缺失时当场查询（Create 前的极端路径兜底）----
+//   查询本身带缓存，反复调用无额外开销；失败时回退 96 DIP（QueryWidgetIconSizePx 已处理）。
+//   ⚠ 返回值 = fromShell；尺寸从 outPx 参数拿（与 Create 处同一教训）。
+int FolderWindow::CollapsedPx() const {
+  if (collapsedPx_ > 0) return collapsedPx_;
+  int px = 0;
+  collapsedFromShell_ = mf::QueryWidgetIconSizePx(dpi_, &px, &collapsedFromShell_);
+  collapsedPx_ = px;
+  return px;
+}
+
 void FolderWindow::RelayoutAndRedraw() {
   if (!hwnd_) return;
   dpi_ = mf::DpiForWindow(hwnd_);
@@ -405,7 +428,11 @@ void FolderWindow::RelayoutAndRedraw() {
   //   （曾有一个 MakeAnchor() 辅助函数走这条路，算完立即被下面三行覆盖 —— 那是死代码，
   //     已删除：留着会让读者以为锚点是从 rect() 推出来的。）
   const POINT anchorPos = hasLastPos_ ? lastPos_ : POINT{w.left, w.top};
-  const int iconPx = mf::DipToPx(kDipSize, dpi_);
+  // B4j：锚点矩形 = 收起态真实边长（桌面格口），不再是固定 96 DIP。
+  //   ⚠ 展开面板的尺寸公式（UI-v3 §6）完全不动 —— 用户确认"面板不变"。
+  //     面板与图标之间的 gap/翻转判据仍以 LayoutEngine 内的 DIP 常量为准；
+  //     锚点变大只影响"面板从哪里开始长"，避让/翻转逻辑自动适配。
+  const int iconPx = CollapsedPx();
   in.anchor = RECT{anchorPos.x, anchorPos.y, anchorPos.x + iconPx, anchorPos.y + iconPx};
   in.workArea = mf::WorkAreaForPoint(anchorPos);
   in.dpi = dpi_;
@@ -435,11 +462,11 @@ void FolderWindow::RelayoutAndRedraw() {
       return;
     }
   } else {
-    // 收起态：窗口 == 图标块（96 DIP）。此时把 layout_ 的 widget 也覆盖成图标矩形，
+    // 收起态：窗口 == 图标块（真实格口尺寸）。此时把 layout_ 的 widget 也覆盖成图标矩形，
     //   让命中表 / 探针 / 位置持久化看到的是"真实窗口"而不是展开包围盒。
     bw = lay.icon.right - lay.icon.left;
     bh = lay.icon.bottom - lay.icon.top;
-    if (bw <= 0 || bh <= 0) bw = bh = mf::DipToPx(kDipSize, dpi_);
+    if (bw <= 0 || bh <= 0) bw = bh = CollapsedPx();
     layout_.widget = lay.icon;
   }
   {
@@ -522,7 +549,8 @@ void FolderWindow::DragBy(POINT screenDelta) {
   //   实测证据：窗口改放 widget 原点后，用 rect() 当基准会使 DragBy 少走一个"面板高+间隙"。
   RECT w = rect();
   const POINT base = hasLastPos_ ? lastPos_ : POINT{w.left, w.top};
-  const int iconPx = mf::DipToPx(kDipSize, dpi_);
+  // B4j：夹取边界也按真实格口边长（与"完整可见"语义一致）
+  const int iconPx = CollapsedPx();
   POINT want{base.x + screenDelta.x, base.y + screenDelta.y};
   const RECT work = mf::WorkAreaForPoint(want);
   lastPos_ = ClampAnchorToWorkArea(want, iconPx, work);
@@ -609,7 +637,16 @@ void FolderWindow::UpdateLayeredContent(double progress) {
 void FolderWindow::ApplyDpiForWindow() {
   if (!hwnd_) return;
   dpi_ = mf::DpiForWindow(hwnd_);
-  int px = mf::DipToPx(kDipSize, dpi_);
+  // ---- B4j：DPI 变了 ⇒ 收起态边长必须**重查**（格口物理尺寸随 DPI/屏而变）----
+  //   顺序刻意在 InvalidateDesktopGridCache 之后：先失效步长缓存，再查询才会真的打到 Shell。
+  //   ⚠ 返回值是 fromShell，尺寸从 outPx 参数拿（与 Create 处同一教训）。
+  {
+    int pxQueried = 0;
+    mf::InvalidateDesktopGridCache();
+    collapsedFromShell_ = mf::QueryWidgetIconSizePx(dpi_, &pxQueried, &collapsedFromShell_);
+    collapsedPx_ = pxQueried;
+  }
+  int px = collapsedPx_;
 
   // ---- B4i：DPI 变了 ⇒ ① 步长缓存必须失效（查询结果按 dpi 归一，换屏后不成立）；
   //                     ② 锚点要按新步长重新吸附（否则在新 DPI 下落在"旧格点"上）。
@@ -634,7 +671,8 @@ void FolderWindow::ApplyDpiForWindow() {
 
 // ---- B4i：吸附的可观测入口（仅供探针；实现与产品路径完全一致，见头文件注释）----
 POINT FolderWindow::SnapForTest(POINT want) const {
-  const int iconPx = mf::DipToPx(kDipSize, dpi_);
+  // B4j：与产品路径同一口径 —— 真实格口边长（不是回退常量）
+  const int iconPx = CollapsedPx();
   const RECT work = mf::WorkAreaForPoint(want);
   mf::GridStep step{};
   mf::QueryDesktopIconSpacing(mf::SystemDpi(), &step);
@@ -691,7 +729,8 @@ void FolderWindow::RestorePosition(const ConfigStore& store) {
   }
   if (it == store.cfg.positions.end()) return;
 
-  const int px = mf::DipToPx(kDipSize, dpi_);
+  // B4j：吸附步长按真实格口边长（与 Create/拖动同一口径）
+  const int px = CollapsedPx();
   POINT want{it->second.x, it->second.y};
   const RECT work = mf::WorkAreaForPoint(want);
   // 与拖动/Create 共用同一个夹取函数（"屏幕边界概念"只有一处实现）
@@ -859,7 +898,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       //   再交给 RelayoutAndRedraw() 走 LayoutEngine 避让（面板不越界、必要时翻转方向）
       // ⚠ B4i 决策 D-b：拖动中**保持自由跟手，不吸附**（与 Explorer 手感一致，且避免抖动）。
       //   吸附只发生在松手时（见 WM_LBUTTONUP）—— 所以这里仍用 Clamp，**不是** SnapThenClamp。
-      const int iconPx = mf::DipToPx(kDipSize, dpi_);
+      // B4j：夹取边界按真实格口边长（CollapsedPx）。
+      const int iconPx = CollapsedPx();
       const RECT work = mf::WorkAreaForPoint(POINT{drag_.startWin.x + dx, drag_.startWin.y + dy});
       POINT want{drag_.startWin.x + dx, drag_.startWin.y + dy};
       const POINT tgt = ClampAnchorToWorkArea(want, iconPx, work);
@@ -883,7 +923,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
           // ---- B4i 决策 D-b：**松手时吸附**到最近桌面格点（验收 A25）----
           //   为什么放在这里而不是 WM_MOUSEMOVE：拖动中自由跟手才不会抖（与 Explorer 一致）。
           //   吸附后再夹一次（SnapThenClamp 内含），保证"格点对齐"与"完整可见"同时成立。
-          const int iconPx = mf::DipToPx(kDipSize, dpi_);
+          // B4j：iconPx 用真实格口边长 —— 吸附步长是格口，图标本身也是格口大小，两者自洽。
+          const int iconPx = CollapsedPx();
           const RECT work = mf::WorkAreaForPoint(lastPos_);
           const POINT before = lastPos_;
           const POINT snapped = SnapThenClamp(lastPos_, iconPx, work);

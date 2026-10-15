@@ -24,7 +24,10 @@ namespace mf {
 
 class FolderWindow {
  public:
-  // 96×96 DIP；DPI 由创建时的窗口 DPI 决定
+  // 收起态边长的**回退值**（96×96 DIP）。真实值来自桌面格口查询（B4j，用户需求）：
+  //   QueryWidgetIconSizePx() —— 查询失败/测试注入时才是这个数。
+  //   ⚠ 契约变更（2026-10-15，用户确认方案 A）：UI-v3 §6「收起 96×96」→
+  //     「默认 96 DIP，实际跟随桌面图标格口（LVM_GETITEMSPACING min(cx,cy)）」。
   static constexpr int kDipSize = 96;
 
   // 图标解析器：条目路径 → 本地 PNG 路径（空串 = 取不到，渲染器画"缺图标"占位）
@@ -145,6 +148,17 @@ class FolderWindow {
   // 当前布局（探针断言用）
   const LayoutResult& layout() const { return layout_; }
 
+  // ---- B4j：挂件收起态边长（物理像素）----
+  // 真源 = QueryWidgetIconSizePx（桌面格口，用户方案 A）。缓存成员：
+  //   · collapsedPx_ —— 当前生效值（DPI/屏幕变更时随 ApplyDpiForWindow 重查）；
+  //   · collapsedFromShell_ —— 是否真来自 Shell（false = 回退 96 DIP，日志已记）。
+  // 供探针断言"初始大小 = 桌面图标大小"时对照。
+  int CollapsedSizeForTest(int* px, bool* fromShell) const {
+    if (px) *px = collapsedPx_;
+    if (fromShell) *fromShell = collapsedFromShell_;
+    return collapsedPx_;
+  }
+
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT OnMessage(UINT, WPARAM, LPARAM);
@@ -158,6 +172,15 @@ class FolderWindow {
   HINSTANCE hInst_ = nullptr;
   bool show_ = false;
   UINT dpi_ = 96;
+
+  // ---- B4j：收起态边长（物理像素）缓存；真源见 CollapsedSizeForTest 注释 ----
+  //   mutable：CollapsedPx() 是 const 的惰性查询（只读路径也允许补一次缓存）。
+  mutable int collapsedPx_ = 0;          // 0 = 尚未查询（Create/ApplyDpi 会填）
+  mutable bool collapsedFromShell_ = false;
+
+  // 收起态边长（px）：缓存缺失时**当场查询一次**。
+  //   所有"收起态 = 多大"的判断都走这里，绝不直接用 DipToPx(kDipSize,…)（那是回退值口径）。
+  int CollapsedPx() const;
 
   // ---- B4 切片 3 状态 ----
   Renderer renderer_;
