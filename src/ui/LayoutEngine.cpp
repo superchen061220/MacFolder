@@ -41,28 +41,46 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.iconDip.r = Scale(0, in.dpi) + (double)kIconDip;
   out.iconDip.b = (double)kIconDip;
 
-  // ---- B4k（D23）：块（图形尺寸）与锚点（格口）分离 ----
-  //   仅**收起态**（in.collapsed）生效：块以锚点左上为基准缩到图形尺寸；
-  //   展开态/纯计算路径 out.icon = anchor（原语义：面板以锚点格生长）。
+  // ---- B4k（D23/D24）：块（图形尺寸）在**格口内居中**，与锚点（格口）分离 ----
+  //   仅**收起态**（in.collapsed）生效；展开态/纯计算路径 out.icon = anchor（原语义）。
   //   ⚠ 第一轮实测教训：重算若无条件执行，展开态包围盒被缩成"块 ∪ 标签"，
   //     --test-widget 展开态 11 条断言当场报红 —— 这就是 collapsed 字段存在的理由。
+  //
+  //   ⚠⚠ 2026-10-15 用户实测修正（D24）：首版把块画在**格口左上角**（左留白 0），
+  //     用户当场指出「窗口应该吸附在网格中间而不是右上」。
+  //     截屏实测真实桌面图标（.lnk）在其格口内的位置（证据：
+  //     docs/evidence/B4k-align/desktop-physical-20261015.png）：
+  //       · 图标图形 60×60（与本挂件块同尺寸）；
+  //       · **左留白 17px = (95−60)/2 ⇒ 水平居中**；
+  //       · 上留白 7px（贴顶，下方留给名称行）。
+  //     ⇒ 本实现按同一几何：水平居中、纵向上留白 kCollapsedTopPadDip。
   const int anchorPx = in.anchor.right - in.anchor.left;
   if (in.collapsed && in.graphicPx > 0 && in.graphicPx < anchorPx) {
-    out.icon = RECT{in.anchor.left, in.anchor.top,
-                    in.anchor.left + in.graphicPx, in.anchor.top + in.graphicPx};
+    const int padX = (anchorPx - in.graphicPx) / 2;                    // 水平居中
+    // ⚠ D24 实测教训：这里必须**显式四舍五入**。首版写 `const int padY = Scale(...)`，
+    //   而文件内的 `Scale()` 返回 double（7.5），赋给 int 时 C++ 执行**截断**得 7，
+    //   与库内其它落屏量（ToRect/ScaleDip 都是 floor(x+0.5)）**口径不一致**；
+    //   --test-widget 当场报「实测上留白=7 期望=8」抓到这条分叉（该 FAIL 是正确的）。
+    const int padY = (int)(Scale((double)kCollapsedTopPadDip, in.dpi) + 0.5);
+    out.icon = RECT{in.anchor.left + padX, in.anchor.top + padY,
+                    in.anchor.left + padX + in.graphicPx,
+                    in.anchor.top + padY + in.graphicPx};
   }
 
-  // ---- B4k：收起态标签矩形（块下方居中，横向夹进工作区）----
+  // ---- B4k：收起态标签矩形（**以块的实际中心**居中，横向夹进工作区）----
   //   命中语义（仅显示、不热）由 FolderWindow 负责；这里只产出几何。
+  //   ⚠ D24 连带修正：块改为格内居中后，标签中心必须取**块的实际中心**
+  //     ((icon.left+icon.right)/2)，不能再用 anchor.left + 块宽/2 ——
+  //     后者会让标签相对块向左偏 (格口−块)/2，观感上"名字没对上图标"。
   out.hasLabel = (in.collapsed && in.label != nullptr && in.label[0] != L'\0');
   if (out.hasLabel) {
     const int labelW = Scale((double)kLabelMaxWDip, in.dpi);
     const int labelH = Scale((double)kLabelHeightDip, in.dpi);
-    const int cx = in.anchor.left + (out.icon.right - out.icon.left) / 2;
+    const int cx = (out.icon.left + out.icon.right) / 2;   // ← 块的实际中心
     int lx = cx - labelW / 2;
     if (lx < in.workArea.left) lx = in.workArea.left;
     if (lx + labelW > in.workArea.right) lx = in.workArea.right - labelW;
-    const int ly = out.icon.bottom + Scale((double)kLabelGapDip, in.dpi);
+    const int ly = out.icon.bottom + (int)(Scale((double)kLabelGapDip, in.dpi) + 0.5);
     out.labelRect = RECT{lx, ly, lx + labelW, ly + labelH};
   }
 

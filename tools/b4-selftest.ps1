@@ -171,8 +171,15 @@ if (Test-Path -LiteralPath $wrep) {
   Check '集成断言数 ≥ 120（B4i 接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 120) $wsum.Value
   Check '集成断言数 ≥ 124（B4j 尺寸源接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 124) $wsum.Value
   Check '集成断言数 ≥ 141（B4k 块/标签接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 141) $wsum.Value
+  Check '集成断言数 ≥ 147（D24 居中回归断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 147) $wsum.Value
   Check '集成结论 pass' ($wt -match '结论: pass') ''
   foreach ($needle in @('收起态包围盒 = 块 ∪ 标签（B4k 公式）', '块尺寸 = 注入的图形规格（48 DIP）',
+                        # ↓ D24（用户实测「应该吸附在网格中间而不是右上」）回归断言 ——
+                        #   存在的理由：首版把块画在格口左上角（左留白 0）被用户当场发现；
+                        #   实测真实 .lnk 图标为「水平居中（左留白=(格口−块)/2）+ 上留白」。
+                        '块在格口内水平居中（左留白 = (格口−块)/2）',
+                        '块在格口内纵向留白 = kCollapsedTopPadDip（不贴顶也不居中）',
+                        '块右缘不越出格口（居中后仍整格内）',
                         '展开态窗口 = 包围盒 324x440', '展开态锚点未动',
                         '命中：条目格', '命中：面板空白', '未命中：窗口外',
                         '窗口未被搬到 (0,0)（KI-055 回归）',

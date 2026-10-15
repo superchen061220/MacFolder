@@ -146,9 +146,16 @@ int RunTestWidget(const std::wstring& outDir) {
   const int pxLabelW = mf::DipToPx(mf::LayoutEngine::kLabelMaxWDip, dpi);
   const int pxLabelH = mf::DipToPx(mf::LayoutEngine::kLabelHeightDip, dpi);
   const int pxLabelGap = mf::DipToPx(mf::LayoutEngine::kLabelGapDip, dpi);
+  // ⚠ D24 实测教训：纵向留白必须用**引擎自己的取整口径** LayoutEngine::ScaleDip，
+  //   不能用 mf::DipToPx —— 两者四舍五入实现不同（ScaleDip: floor(x+0.5)；
+  //   DipToPx: (x*100+48)/96 整数除），6 DIP@120dpi 分别得 7 与 8，
+  //   于是"引擎算 7、探针期望 8"当场 FAIL（这个 FAIL 是正确的：它抓到了口径分叉）。
+  const int pxTopPad = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kCollapsedTopPadDip, dpi);
   // 收起态包围盒：宽 = max(块, 标签带)（标签 96 DIP 居中超出块）；高 = 块 + gap + 标签带
   const int expColW = (pxLabelW > pxBlock) ? pxLabelW : pxBlock;
   const int expColH = pxBlock + pxLabelGap + pxLabelH;
+  // D24：块在格口内**水平居中** ⇒ 左留白 = (格口 − 块)/2
+  const int expPadX = (px96 - pxBlock) / 2;
 
   // ================= ① 收起态 =================
   Row(L"\n## 收起态");
@@ -163,6 +170,29 @@ int RunTestWidget(const std::wstring& outDir) {
             L" fromRegistry=" + std::to_wstring(blockFromReg ? 1 : 0));
   Check(L"块比吸附格口小（B4k 双真源语义）", blockPxQ < px96,
         L"block=" + std::to_wstring(blockPxQ) + L" grid=" + std::to_wstring(px96));
+  // ---- D24（用户实测：「应该吸附在网格中间而不是右上」）----
+  //   判据 = 块的**左留白**必须等于 (格口 − 块)/2（水平居中），且纵向留白 = kCollapsedTopPadDip。
+  //   实测依据：真实桌面 .lnk 图标在同一格口内左留白 17px = (95−60)/2（见证据目录 B4k-align）。
+  //   ⚠ 这条是"防回到贴左上角"的回归断言 —— 首版正是贴左上（左留白 0）被用户当场发现。
+  {
+    const auto& l0 = widget.layout();
+    const POINT a0 = widget.anchorForTest();
+    const int gotPadX = l0.icon.left - a0.x;
+    const int gotPadY = l0.icon.top - a0.y;
+    Check(L"块在格口内水平居中（左留白 = (格口−块)/2）",
+          gotPadX == expPadX,
+          L"实测左留白=" + std::to_wstring(gotPadX) + L" 期望=" + std::to_wstring(expPadX) +
+              L"（格口=" + std::to_wstring(px96) + L" 块=" + std::to_wstring(blockPxQ) +
+              L" anchor.x=" + std::to_wstring(a0.x) + L" icon.left=" +
+              std::to_wstring(l0.icon.left) + L"）");
+    Check(L"块在格口内纵向留白 = kCollapsedTopPadDip（不贴顶也不居中）",
+          gotPadY == pxTopPad,
+          L"实测上留白=" + std::to_wstring(gotPadY) + L" 期望=" + std::to_wstring(pxTopPad));
+    Check(L"块右缘不越出格口（居中后仍整格内）",
+          (l0.icon.right - a0.x) <= px96,
+          L"块右缘距格左=" + std::to_wstring(l0.icon.right - a0.x) + L" 格口宽=" +
+              std::to_wstring(px96));
+  }
   Check(L"窗口未被搬到 (0,0)（KI-055 回归）", !(r0.left == 0 && r0.top == 0),
         L"位置=(" + std::to_wstring(r0.left) + L"," + std::to_wstring(r0.top) + L")");
   Check(L"窗口可见", IsWindowVisible(widget.hwnd()) != FALSE, L"");
@@ -184,7 +214,10 @@ int RunTestWidget(const std::wstring& outDir) {
               (rr.right - rr.left) == (ll.widget.right - ll.widget.left) &&
               (rr.bottom - rr.top) == (ll.widget.bottom - ll.widget.top),
           L"win=" + RectStr(rr) + L" widget=" + RectStr(ll.widget));
-    Check(L"块矩形 == 锚点左上（吸附基准不变）",
+    // ⚠ D24：窗口顶 = 包围盒顶 = **块顶**（块是包围盒里最上的元素；标签在块下方）
+    //   ⇒ 这里不能用 widget.top + 上留白（那是"锚点顶"的算式）。块与锚点的关系
+    //   已在 ① 段的"水平居中/纵向留白"断言里按 anchorForTest() 对照过了。
+    Check(L"块矩形在窗口内水平居中、顶边 == 窗口顶（D24）",
           ll.icon.left == ll.widget.left + (ll.widget.right - ll.widget.left - pxBlock) / 2 &&
               ll.icon.top == ll.widget.top,
           L"icon=" + RectStr(ll.icon) + L" widget=" + RectStr(ll.widget));
@@ -285,12 +318,17 @@ int RunTestWidget(const std::wstring& outDir) {
   {
     // 收起态：图标块之外的区域不应再命中 Cell/Panel
     const bool collapsed = widget.SetExpanded(false);
-    const mf::FolderWindow::HitPart a = widget.HitTestPart(pIcon);
+    // ⚠ D24：pIcon 是在**展开态**下算的（那时 icon==anchor=格口左上）；收起态块已右移居中
+    //   ⇒ 必须用**当前收起态布局**重算块内点，否则点在块外，断言测的不是"命中块"。
+    const RECT iconNow = widget.layout().icon;
+    const POINT pIconNow{iconNow.left + 4, iconNow.top + 4};
+    const mf::FolderWindow::HitPart a = widget.HitTestPart(pIconNow);
     const mf::FolderWindow::HitPart b = widget.HitTestPart(pCell);
     Check(L"收起态：同一屏幕点只命中图标块",
           collapsed && a == mf::FolderWindow::HitPart::IconTile &&
               b == mf::FolderWindow::HitPart::None,
-          L"");
+          L"块内点=(" + std::to_wstring(pIconNow.x) + L"," + std::to_wstring(pIconNow.y) +
+              L") icon=" + RectStr(iconNow));
   }
 
   // ================= ④ 收起回包围盒 =================
@@ -754,16 +792,18 @@ int RunTestWidget(const std::wstring& outDir) {
               std::to_wstring(after.left) + L"," + std::to_wstring(after.top) + L")");
     Check(L"拖动不改变窗口尺寸", (after.right - after.left) == (before.right - before.left) &&
           (after.bottom - after.top) == (before.bottom - before.top), L"");
-    // B4k：锚点跟随位移（窗口矩形 ≠ 锚点 —— 标签外扩），锚点 == 布局 icon（收起态块）
+    // B4k/D24：锚点跟随位移；块在格口内居中 ⇒ icon.left = anchor.x + (格口−块)/2，
+    //   icon.top = anchor.y + 纵向留白（不再是 icon == anchor）。
     const POINT anchorAfter = widget.anchorForTest();
-    Check(L"布局锚点跟着拖动走 (+120,+60)",
+    Check(L"布局锚点跟着拖动走 (+120,+60)，块保持格内居中",
           (anchorAfter.x - anchorBefore.x) == 120 && (anchorAfter.y - anchorBefore.y) == 60 &&
-              widget.layout().icon.left == anchorAfter.x &&
-              widget.layout().icon.top == anchorAfter.y,
+              widget.layout().icon.left == anchorAfter.x + expPadX &&
+              widget.layout().icon.top == anchorAfter.y + pxTopPad,
           L"anchorBefore=(" + std::to_wstring(anchorBefore.x) + L"," +
               std::to_wstring(anchorBefore.y) + L") anchorAfter=(" +
               std::to_wstring(anchorAfter.x) + L"," + std::to_wstring(anchorAfter.y) +
-              L") icon=" + RectStr(widget.layout().icon));
+              L") icon=" + RectStr(widget.layout().icon) + L" 期望左留白=" +
+              std::to_wstring(expPadX) + L" 上留白=" + std::to_wstring(pxTopPad));
 
     // ② 展开态拖动：面板跟着一起走，且仍完整可见（避让仍生效）
     widget.SetExpanded(true);
@@ -1103,9 +1143,11 @@ int RunTestWidget(const std::wstring& outDir) {
                 !(lay.panel.left < lay.icon.right && lay.icon.left < lay.panel.right &&
                   lay.panel.top < lay.icon.bottom && lay.icon.top < lay.panel.bottom),
             L"panel=" + RectStr(lay.panel) + L" icon=" + RectStr(lay.icon));
+      // D24：判据直接对照**锚点记录**（展开态 icon == anchor），不依赖"块居中偏移"的假设
+      const POINT aFlip = widget.anchorForTest();
       Check(L"翻转后锚点仍在用户放置处",
-            lay.icon.top <= ty + 2 && lay.icon.top >= ty - 2,
-            L"icon.top=" + std::to_wstring(lay.icon.top) + L" 期望≈" + std::to_wstring(ty) +
+            aFlip.y <= ty + 2 && aFlip.y >= ty - 2,
+            L"anchor.y=" + std::to_wstring(aFlip.y) + L" 期望≈" + std::to_wstring(ty) +
                 L"（DragBy 是增量且会被夹取，故允许 ±2px）");
       // ⚠ 用户截图实证的那条：向上翻转后**窗口必须覆盖整个面板**（否则画面被平移、面板只剩一行可见）
       const RECT wr = widget.rect();
@@ -1152,8 +1194,10 @@ int RunTestWidget(const std::wstring& outDir) {
             !(lay.panel.left < lay.icon.right && lay.icon.left < lay.panel.right &&
               lay.panel.top < lay.icon.bottom && lay.icon.top < lay.panel.bottom),
             L"panel=" + RectStr(lay.panel) + L" icon=" + RectStr(lay.icon));
-      Check(L"贴右时锚点仍在用户放置处", lay.icon.left == tx,
-            L"icon.left=" + std::to_wstring(lay.icon.left) + L" 期望=" + std::to_wstring(tx));
+      // D24：对照锚点记录（展开态 icon == anchor）
+      const POINT aRight = widget.anchorForTest();
+      Check(L"贴右时锚点仍在用户放置处", aRight.x == tx,
+            L"anchor.x=" + std::to_wstring(aRight.x) + L" 期望=" + std::to_wstring(tx));
     }
     // ④ **拖出屏幕边界**必须被夹住（用户试用实测：图标可以拖到屏幕外 → "没有屏幕边界概念"）
     {

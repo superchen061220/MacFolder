@@ -121,6 +121,13 @@ class LayoutEngine {
   static constexpr int kLabelMaxWDip = 96;    // 标签最宽（超出按字符截断，与渲染器一致）
   static constexpr int kLabelFontDip = 12;    // 标签字号（Renderer 同步，改一处必须两处）
 
+  // ---- B4k/D24（2026-10-15 用户实测修正）：块在格口内的纵向留白 ----
+  // 与真实桌面图标同位（实测证据见 LayoutEngine.cpp 内的引用注释）：
+  //   实测 .lnk 图标在其格内为「水平居中 + 上留白 7 物理px @120dpi」。
+  //   7px @120dpi = 5.6 DIP ⇒ 取 6 DIP（落屏 = 7.5px@120，与实测 7px 同量级）。
+  //   ⚠ 水平留白**不是常量**：= (格口 − 块)/2，由 Compute 现算（格口随 DPI/用户设置变）。
+  static constexpr int kCollapsedTopPadDip = 6;
+
   // DIP → 物理像素（四舍五入；dpi=96 时恒等）
   static int ScaleDip(int dip, UINT dpi) {
     return (int)((dip * (double)dpi / 96.0) + (((dip * (double)dpi / 96.0) >= 0) ? 0.5 : -0.5));
