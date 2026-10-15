@@ -96,6 +96,7 @@ class FolderWindow {
   void ResetFrameStats() {
     framesInWindow_ = 0; overBudgetFrames_ = 0; maxFrameMs_ = 0.0;
     sumFrameMs_ = 0.0; sumIntervalMs_ = 0.0; intervalCount_ = 0;
+    sumWorkMs_ = 0.0; sumFlushMs_ = 0.0;
   }
   long long framesInWindow() const { return framesInWindow_; }
   long long overBudgetFrames() const { return overBudgetFrames_; }
@@ -259,6 +260,8 @@ class FolderWindow {
   double maxFrameMs_ = 0.0;
   double sumFrameMs_ = 0.0;      // 累计帧耗时（算平均；B7c 诊断"帧数被什么限制"）
   double sumIntervalMs_ = 0.0;   // 累计帧间隔
+  double sumWorkMs_ = 0.0;       // 帧内**工作**耗时（不含 DwmFlush 等待）
+  double sumFlushMs_ = 0.0;      // 帧内 **DwmFlush 等待**耗时（判"该削工作还是削等待"）
   long long intervalCount_ = 0;
   // 帧间隔统计（判"帧对齐到底有没有生效"；见 TickAnimation）
   double maxFrameIntervalMs_ = 0.0;

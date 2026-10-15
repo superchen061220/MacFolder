@@ -23,8 +23,11 @@ constexpr wchar_t kClassName[] = L"MacFolder.FolderWidget";
 // 动画帧定时器（设计 §7.8：只在动画期间存在）
 constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
-//   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由定时器粒度给出。
+//   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
 constexpr UINT kAnimTimerMs = 1;
+// 一次 WM_TIMER 唤醒内最多推进几帧（B7c 第二轮）：把"定时器粒度 ≈15.6ms"从帧节奏里剔除。
+//   3 帧 × 单帧 ~9.4ms ≈ 28ms 的单次占用上限；帧数上限由 DwmFlush/刷新率（本机 120Hz）决定。
+constexpr int kFramesPerWake = 3;
 
 bool g_classRegistered = false;
 
@@ -489,7 +492,13 @@ bool FolderWindow::TickAnimation() {
   //   GDI + UpdateLayeredWindow 的内容配帧。** 契约既然明确要求，这里就照调（不悄悄省掉），
   //   同时把"它到底有没有影响帧节奏"变成**可测量**的事实（见下方帧间隔统计与
   //   `--test-widget` 的开/关对照），而不是靠推断。
+  // ⚠ 2026-10-15（B7c 诊断）：把本帧拆成 **工作** 与 **DwmFlush 等待** 两段分别累计 ——
+  //   判"要再提帧率该削哪里"必须知道这两者的比例（实测：工作 ~3ms、flush ~5.5ms）。
+  const double tFlush0 = anim_.Now();
   if (!dwmFlushDisabled_) DwmFlush();
+  const double tFlush1 = anim_.Now();
+  sumFlushMs_ += (tFlush1 - tFlush0);
+  sumWorkMs_ += (tFlush0 - t0);
 
   const double t1 = anim_.Now();
   lastFrameMs_ = t1 - t0;
@@ -513,11 +522,13 @@ bool FolderWindow::TickAnimation() {
     // ⚠ 2026-10-15（B7c）：把**平均帧耗时/平均帧间隔**一并落进日志 —— 判"帧数被什么限制"
     //   要看的是这两个数：帧耗时小、间隔大 ⇒ 瓶颈在**唤醒节拍**（定时器粒度/vsync 对齐），
     //   不在计算量（v8 §B.5 原假设"瓶颈在每帧固定开销"就是被这组数否证的）。
-    wchar_t buf[256]{};
+    wchar_t buf[320]{};
+    const double n = (framesInWindow_ > 0) ? (double)framesInWindow_ : 1.0;
     swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
-                     L"平均间隔=%.1fms 最大=%.1fms 超预算=%lld",
+                     L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld",
                (int)anim_.kind(), framesInWindow_, avgFrameMs(), maxFrameMs_,
-               avgFrameIntervalMs(), maxFrameIntervalMs_, overBudgetFrames_);
+               avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
+               overBudgetFrames_);
     Log::Info(buf);
     UpdateLayeredContent(1.0);
   }
@@ -996,7 +1007,17 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //     "干活比节拍快"的情形下**永不成立**，所以那版等于没改（代码已还原）。
         //   ⇒ 真正的修法涉及"帧节拍由谁提供"（系统定时器粒度 / 高分辨率等待定时器 /
         //     自绘渲染循环），属**方案变更**，按项目规则先列方案等拍板（见 known-issues KI-125）。
-        TickAnimation();
+        //
+        // ---- 第二轮（2026-10-15 同日）：一次唤醒推进多帧 ----
+        // 为什么（**实测**）：本机显示器是 **120Hz**（2560×1600 / AMD 780M）⇒ 300ms 动画的
+        //   物理上限是 **36 帧（120fps）**，不是批次卡写的 18（那是 60Hz 的算法 —— **机器假设错误**）。
+        //   而 `SetTimer` 的实际唤醒节拍被系统定时器粒度钳在 ≈15.6ms（请求 1ms 也一样）
+        //   ⇒ "一次唤醒只画一帧" 时帧间隔 ≈17.4–18.5ms，只有 16.8 帧（≈56fps）。
+        //   这里改成一次唤醒连推 kFramesPerWake 帧：每帧仍由 TickAnimation 内的 DwmFlush
+        //   对齐刷新（实测单帧 ~9.4ms），把**唤醒节拍**从帧节奏里剔除掉；
+        //   guard 只负责让消息循环呼吸（单次占用上限 ≈28ms，与一个 30fps 帧同量级）。
+        //   进度仍由 QPC 决定（Animator）⇒ 多推几帧不改变动画时长，只是采样更密。
+        for (int i = 0; i < kFramesPerWake && anim_.running(); ++i) TickAnimation();
         if (!anim_.running()) KillTimer(hwnd_, kAnimTimerId);
         return 0;
       }

@@ -21,6 +21,13 @@ $today = Join-Path $logDir ('MacFolder-{0}.log' -f (Get-Date -Format 'yyyyMMdd')
 $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
 $evPath = Join-Path $root ("docs\evidence\{0}-fps-{1}.log" -f $Tag, $stamp)
 
+# ⚠ 上限必须**实测**，不能假设 60Hz（2026-10-15 实测教训）：本机是 **120Hz** 面板，
+#   300ms 动画的物理上限是 36 帧而不是 18 —— 早先"达成率 61%"是按 60Hz 算的，量纲就错了。
+$vc = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue |
+      Sort-Object CurrentHorizontalResolution -Descending | Select-Object -First 1
+$hz = if ($vc -and $vc.CurrentRefreshRate) { [double]$vc.CurrentRefreshRate } else { 60.0 }
+$idealFrames = [math]::Round(300.0 / (1000.0 / $hz), 1)
+
 $lines = [System.Collections.Generic.List[string]]::new()
 function Emit([string]$s) { $lines.Add($s); Write-Output $s }
 
@@ -39,6 +46,7 @@ function Read-New([int]$start) {
 Emit ("# 证据: {0}-fps" -f $Tag)
 Emit ("命令: pwsh -NoProfile -File tools/recheck/measure-fps.ps1 -Runs {0} -Tag {1}" -f $Runs, $Tag)
 Emit ("环境: PowerShell {0} / exe sha256={1}" -f $PSVersionTable.PSVersion, (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)
+Emit ("显示: {0} @ {1}Hz（**实测**；300ms 动画的物理上限 = {2} 帧）" -f $vc.Name, $hz, $idealFrames)
 Emit ("时间: {0}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm'))
 Emit '--- 原始输出开始 ---'
 
@@ -74,7 +82,8 @@ for ($i = 1; $i -le $Runs; $i++) {
 if ($frames.Count -gt 0) {
   $avg = ($frames | Measure-Object -Average).Average
   Emit ("展开动画帧数: {0} 轮 = [{1}]  平均={2:N1}" -f $frames.Count, ($frames -join ','), $avg)
-  Emit ("  预期上限（300ms / 60Hz）≈ 18 帧；达成率={0:P0}" -f ($avg / 18.0))
+  Emit ("  实测显示 {0}Hz ⇒ 300ms 上限 ≈ {1} 帧；达成率={2:P0}（换算帧率 ≈ {3:N0} fps）" -f `
+        $hz, $idealFrames, ($avg / $idealFrames), ($avg / 0.3))
   Emit ''
   Emit '判据说明（B7c）：**平均帧耗时 vs 平均间隔** 的差额就是"在等下一次唤醒"的时间。'
   Emit '  差额大 ⇒ 瓶颈在唤醒节拍（定时器粒度/vsync 对齐），不在计算量。'
