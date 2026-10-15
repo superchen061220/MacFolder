@@ -419,12 +419,26 @@ RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   return r;
 }
 
+// 两端矩形：收起态包围盒（引擎恒提供）与**展开态包围盒**。
+// ⚠ 展开态包围盒不能直接读 `layout_.widget` —— 收起时它已被覆写成收起包围盒（见头文件说明）。
+RECT FolderWindow::WidgetEndpoints(RECT* collapsed, RECT* expanded) const {
+  *collapsed = layout_.collapsedWidgetRect;
+  *expanded = expanded_ ? layout_.widget : expandedWidgetRect_;
+  if (expanded->right <= expanded->left || expanded->bottom <= expanded->top) {
+    *expanded = *collapsed;   // 尚未展开过：退化为收起态（不会出现动画，安全兜底）
+  }
+  return *collapsed;
+}
+
 RECT FolderWindow::AnimatedWidgetRect(double progress) const {
-  // 起点 = 收起态包围盒（块∪标签，引擎恒提供）；终点 = 展开包围盒（引擎算好的终态）。
-  const RECT from = layout_.collapsedWidgetRect;
-  const RECT to = layout_.widget;
+  RECT from{}, to{};
+  WidgetEndpoints(&from, &to);
   if (from.right <= from.left || from.bottom <= from.top) return to;   // 异常兜底
-  return GrowRect(progress, from, to);
+  // ⚠ 方向：展开时 progress 0→1 = 小→大；**收起时 progress 0→1 = 大→小**。
+  //   即收起必须把插值**反过来走**（否则窗口在第一帧就缩到最小，动画看不见）。
+  const bool collapsing = !expanded_ && anim_.kind() == AnimKind::Collapse;
+  const double t = collapsing ? (1.0 - progress) : progress;
+  return GrowRect(t, from, to);
 }
 
 bool FolderWindow::TickAnimation() {
@@ -591,10 +605,23 @@ void FolderWindow::RelayoutAndRedraw() {
   // ⚠ 并且必须**屏蔽 WM_WINDOWPOSCHANGED 对锚点的覆写**：引擎自己重排会移动窗口，
   //   若那次移动被当成"用户放置"，锚点会被带偏（向上翻转时偏整整"面板高+间隙"）。
   //   实测证据：修复窗口原点后，DragBy 的位移基准被污染 430px（= panelH 420 + gap 10）。
+  // ⚠ 2026-10-15（修"收回 bug"）：**动画进行中，窗口矩形必须由动画插值决定**，
+  //   不能用"当前状态"的包围盒 —— 收起时 `expanded_` 已 false ⇒ `layout_.widget`
+  //   就是收起包围盒 ⇒ 窗口会在**第一帧直接缩到最小**，动画只剩内容在淡变（观感很跳）。
+  //   这里与 TickAnimation 走**同一个函数** AnimatedWidgetRect()，两端一致。
+  RECT winRect{layout_.widget.left, layout_.widget.top, layout_.widget.left + bw,
+               layout_.widget.top + bh};
+  if (anim_.running() &&
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+    const RECT r = AnimatedWidgetRect(anim_.progress());
+    if (r.right > r.left && r.bottom > r.top) winRect = r;
+  }
   selfMoving_ = true;
-  SetWindowPos(hwnd_, nullptr, layout_.widget.left, layout_.widget.top, bw, bh,
-               SWP_NOZORDER | SWP_NOACTIVATE);
+  SetWindowPos(hwnd_, nullptr, winRect.left, winRect.top, winRect.right - winRect.left,
+               winRect.bottom - winRect.top, SWP_NOZORDER | SWP_NOACTIVATE);
   selfMoving_ = false;
+  // 展开态的包围盒**记一份缓存**（收起动画的起点，见头文件说明）
+  if (expanded_) expandedWidgetRect_ = layout_.widget;
 
   BuildHitTable();
   UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
@@ -701,6 +728,8 @@ void FolderWindow::UpdateLayeredContent(double progress) {
     if (r.right > r.left && r.bottom > r.top) {
       in.viewportOverride = r;
       in.morphBlockRect = layout_.collapsedWidgetRect;
+      // 收起时内容交接必须**反向**（见 Renderer::morphReversed 说明）
+      in.morphReversed = (anim_.kind() == AnimKind::Collapse);
     }
   }
 

@@ -1944,6 +1944,63 @@ int RunTestWidget(const std::wstring& outDir) {
           L"展开态=" + std::to_wstring(expN) + L" p=1=" + std::to_wstring(p1N));
   }
 
+  // ================= ⑦c 收起动画：窗口必须**逐帧缩回**（回归守卫） =================
+  // 为什么单开一节（2026-10-15 用户上报「收回还有一个 bug」）：
+  //   收起时 `expanded_` 已为 false ⇒ `RelayoutAndRedraw()` 按收起态算布局，
+  //   `layout_.widget` **已被覆写成收起包围盒** ⇒ 若拿它当插值终点则 from == to，
+  //   窗口**第一帧就缩到最小**、只有内容在淡变（实测观感很跳）。
+  //   修复靠"缓存展开态包围盒 + 收起时反向插值"；本断言把该修复钉死。
+  //   破坏方式（门禁 0）：把 AnimatedWidgetRect 的 `collapsing ? 1-progress : progress`
+  //     改回 `progress` ⇒ 本条必须报红。
+  Row(L"\n## 收起动画（窗口逐帧缩回，非一帧跳完）");
+  {
+    widget.SetGrowAnimForTest(false);
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    const RECT we = widget.expandedWidgetRectForTest();
+    const RECT wc = widget.layout().collapsedWidgetRect;
+    const int ew = we.right - we.left, eh = we.bottom - we.top;
+    const int cw = wc.right - wc.left, ch = wc.bottom - wc.top;
+    widget.SetExpanded(false);                 // 开始收起（220ms）
+    // ---- 判别性断言（弱断言教训）：只断言"中途尺寸介于两端"**无法**区分方向错误 ----
+    //   实测：把反向插值去掉（t=progress）后，"介于两端"依然成立 ⇒ 那条断言是弱的。
+    //   真正的判别点在**动画开头**：收起刚启动时窗口必须**仍在展开态附近**
+    //   （反向插值 ⇒ 起点=展开）；若起点是收起态，就是"第一帧直接缩到最小"这个 bug。
+    int earlyW = -1, earlyH = -1;
+    if (widget.animating()) {
+      widget.TickAnimation();
+      const RECT m = widget.rect();
+      earlyW = m.right - m.left; earlyH = m.bottom - m.top;
+    }
+    Check(L"收起动画：**开头**窗口仍在展开态附近（不是第一帧缩到最小）",
+          earlyW * 10 >= ew * 7 && earlyH * 10 >= eh * 7,
+          L"开头=" + std::to_wstring(earlyW) + L"x" + std::to_wstring(earlyH) + L" 展开=" +
+              std::to_wstring(ew) + L"x" + std::to_wstring(eh) + L"（要求 ≥70%）");
+    // 中段采样：推进到 progress ≥ 0.4 再取（尺寸应严格介于两端）
+    int midW = -1, midH = -1;
+    for (int i = 0; i < 400 && widget.animating(); ++i) {
+      widget.TickAnimation();
+      if (widget.animatorForTest().progress() >= 0.4) break;
+      Sleep(1);
+    }
+    if (widget.animating()) {
+      const RECT m = widget.rect();
+      midW = m.right - m.left; midH = m.bottom - m.top;
+    }
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    Check(L"收起动画：中途窗口尺寸**严格介于**展开与收起之间（不是一帧跳完）",
+          midW > cw && midW < ew && midH > ch && midH < eh,
+          L"收起=" + std::to_wstring(cw) + L"x" + std::to_wstring(ch) + L" 中途=" +
+              std::to_wstring(midW) + L"x" + std::to_wstring(midH) + L" 展开=" +
+              std::to_wstring(ew) + L"x" + std::to_wstring(eh));
+    Check(L"收起动画：结束后窗口 == 收起态包围盒",
+          (widget.rect().right - widget.rect().left) == cw &&
+              (widget.rect().bottom - widget.rect().top) == ch,
+          L"win=" + RectStr(widget.rect()) + L" 收起=" + RectStr(wc));
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+  }
+
   // ================= 负向自证 =================
   Row(L"\n## 负向自证");
   {

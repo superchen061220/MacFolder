@@ -129,11 +129,15 @@ class FolderWindow {
   // ⚠ 与 LayoutEngine 的分工**不变**：面板/包围盒的最终矩形仍由引擎算（含避让/clamp/翻转），
   //   本函数只决定"从哪开始长、中途长成什么样" ⇒ 引擎契约与既有断言不受影响。
   static RECT GrowRect(double p, RECT from, RECT to);
+  // 两端矩形：收起态包围盒 + **展开态包围盒**（后者在收起时取自缓存 `expandedWidgetRect_`）
+  RECT WidgetEndpoints(RECT* collapsed, RECT* expanded) const;
   RECT AnimatedWidgetRect(double progress) const;
   // 供探针：与产品**同一条路径**（照 SnapForTest/BlockSizeForTest 既有纪律，
   //   避免"钩子读缓存、产品走函数"导致的分叉 —— KI-102 同族弱断言）。
   static RECT GrowRectForTest(double p, RECT from, RECT to) { return GrowRect(p, from, to); }
   RECT AnimatedRectForTest(double p) const { return AnimatedWidgetRect(p); }
+  // 供探针：展开态包围盒缓存（收起动画的起点；见成员注释）
+  RECT expandedWidgetRectForTest() const { return expandedWidgetRect_; }
   // 定序截图时动画器并未运行，需显式让 RenderToSurface 走"生长"路径（见其实现注释）
   void SetGrowAnimForTest(bool on) { growAnimForTest_ = on; }
 
@@ -285,6 +289,12 @@ class FolderWindow {
   std::vector<RenderItem> renderItems_;   // 图标已解析（SetItems 时一次做完，帧内不解析）
   IconResolver iconResolver_;
   LayoutResult layout_{};
+  // ---- 2026-10-15：**展开态包围盒缓存**（收起动画的唯一端点来源）----
+  // 为什么必须缓存：收起时 `expanded_` 已是 false ⇒ `RelayoutAndRedraw()` 按"收起态"算布局，
+  //   `layout_.widget` **已被覆写成收起包围盒** ⇒ 若拿它当插值终点则 `from == to`，
+  //   收起动画**一帧跳完**（实测观感：窗口瞬间缩到最小、只有内容在淡变，很跳）。
+  //   ⇒ 展开期间把 `layout_.widget` 记一份，收起时拿它当"起点"。
+  RECT expandedWidgetRect_{};
   bool expanded_ = false;
   int currentPage_ = 0;
   std::vector<RECT> hitTable_;   // 与 HitPart 对应：0=图标块，1=面板，其后=条目格

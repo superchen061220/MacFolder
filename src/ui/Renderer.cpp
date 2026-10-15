@@ -194,11 +194,15 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   //     块那么大、面板矩形远在视口之外 ⇒ 定序帧 p=0 是一张**空白图**（PNG 仅 144 字节）。
   if (!hasVp || !hasBlk || p >= 0.999) return RenderPass(in, surface);
 
-  const float ba = BlockAlphaFor(p);
-  const float pa = PanelAlphaFor(p);
+  // ⚠ 2026-10-15（修"收回 bug"）：收起动画里 progress 0→1 是"大 → 小"，
+  //   而下面两条曲线是按"小 → 大"定义的（块在前、面板在后）⇒ 必须**反过来查**，
+  //   否则内容交接方向会与窗口生长方向相反（观感：面板先淡出、块后出现，很乱）。
+  const double pc = in.morphReversed ? (1.0 - p) : p;
+  const float ba = BlockAlphaFor(pc);
+  const float pa = PanelAlphaFor(pc);
 
   // 收起趟：块**同样按当前窗口缩放**绘制（与面板趟共用同一足迹 ⇒ 重叠区不会错位）
-  const double pForLabel = p;
+  const double pForLabel = pc;
   auto blockPass = [&]() {
     RenderInput s = in;
     s.collapsed = true;
