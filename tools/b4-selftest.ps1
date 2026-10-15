@@ -172,6 +172,7 @@ if (Test-Path -LiteralPath $wrep) {
   Check '集成断言数 ≥ 124（B4j 尺寸源接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 124) $wsum.Value
   Check '集成断言数 ≥ 141（B4k 块/标签接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 141) $wsum.Value
   Check '集成断言数 ≥ 147（D24 居中回归断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 147) $wsum.Value
+  Check '集成断言数 ≥ 153（D25 标签对齐断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 153) $wsum.Value
   Check '集成结论 pass' ($wt -match '结论: pass') ''
   foreach ($needle in @('收起态包围盒 = 块 ∪ 标签（B4k 公式）', '块尺寸 = 注入的图形规格（48 DIP）',
                         # ↓ D24（用户实测「应该吸附在网格中间而不是右上」）回归断言 ——
@@ -180,6 +181,11 @@ if (Test-Path -LiteralPath $wrep) {
                         '块在格口内水平居中（左留白 = (格口−块)/2）',
                         '块在格口内纵向留白 = kCollapsedTopPadDip（不贴顶也不居中）',
                         '块右缘不越出格口（居中后仍整格内）',
+                        # ↓ D25（用户实测「在最左侧会出现这种情况」+「把文字固定位置」）回归断言
+                        '标签中心 == 块中心（不因靠边夹取而偏移）',
+                        '贴左时标签中心 == 块中心（恒等式，任何 anchor.x 都成立）',
+                        '贴左时标签矩形未被夹取（左缘 < 块左缘）',
+                        '超长名字不溢出标签右缘（已按末尾省略号截断）',
                         '展开态窗口 = 包围盒 324x440', '展开态锚点未动',
                         '命中：条目格', '命中：面板空白', '未命中：窗口外',
                         '窗口未被搬到 (0,0)（KI-055 回归）',

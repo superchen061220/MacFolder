@@ -82,14 +82,22 @@ int RunTestWidget(const std::wstring& outDir) {
   const HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // ---- 建窗：位置刻意放在工作区中部偏左上，确保不触边（避开 clamp 干扰断言）----
-  // ⚠ B4j（2026-10-15）：吸附格口注入 96 DIP（SetDesktopGridForTest），口径同前。
+  // ⚠ B4j（2026-10-15）：吸附格口注入（SetDesktopGridForTest）。
   // ⚠ B4k（2026-10-15 第二次需求）：块 = 桌面图标**图形**尺寸（注册表 IconSize），
   //   探针注入 **48 DIP 规格**（SetDesktopIconGraphicForTest）——
   //   ⇒ 块 = 48 DIP（120dpi 下 60px），标签默认「文件夹」在块下。
-  //   两条注入合起来：格口 96（吸附基准）/ 块 48（视觉），与真机双真源语义一致。
+  //   两条注入合起来：格口（吸附基准）/ 块 48（视觉），与真机双真源语义一致。
+  //
+  // ⚠⚠ 2026-10-15 复检修正（KI-105，夹具失真）：格口注入值原本用 **96 DIP → 120px**，
+  //   而**真机格口是 95px**（LVM_GETITEMSPACING min(95,128)）。两者差异使探针**掩盖了
+  //   一个真实缺陷**：真机 `lx = 块中心 − 60 = (anchor+47) − 60 = anchor − 13` ⇒
+  //   贴左（anchor=0）时标签矩形**被夹到边界**、文字在矩形内居中 ⇒ 相对块右偏；
+  //   而探针 120px 格口下 `lx = (anchor+60) − 60 = anchor ≥ 0` ⇒ **夹取永不触发**。
+  //   ⇒ 探针格口改为 **76 DIP**（= 95px@120dpi，与真机同口径），让"格口 < 标签带宽"
+  //     这一真实几何被覆盖。**夹具必须复现真机几何，否则断言测的是假场景。**
   const UINT dpiProbe = mf::SystemDpi();
-  mf::SetDesktopGridForTest(mf::GridDipToPx(mf::FolderWindow::kDipSize, dpiProbe),
-                            mf::GridDipToPx(mf::FolderWindow::kDipSize, dpiProbe), true);
+  const int kProbeGridPx = mf::GridDipToPx(76, dpiProbe);   // 76 DIP @120dpi = 95px（真机格口）
+  mf::SetDesktopGridForTest(kProbeGridPx, kProbeGridPx, true);
   mf::SetDesktopIconGraphicForTest(48);
   RECT work = mf::WorkAreaForPoint(POINT{0, 0});
   const int wantW = mf::DipToPx(96, mf::SystemDpi());
@@ -137,7 +145,7 @@ int RunTestWidget(const std::wstring& outDir) {
   widget.SetItems(std::move(items));
   widget.SetGrid(mf::GridSpec{3, 3});
 
-  const int px96 = mf::DipToPx(96, dpi);
+  const int px96 = kProbeGridPx;   // KI-105：探针格口 = 76 DIP(95px)，与真机同口径
   const int pxTile = mf::DipToPx(92, dpi);
   // ---- B4k：探针期望值（注入口径：格口 96 DIP / 块 48 DIP / 标签默认带）----
   const int pxBlock = mf::DipToPx(48, dpi);                 // 块边长（=桌面图形）
@@ -192,6 +200,16 @@ int RunTestWidget(const std::wstring& outDir) {
           (l0.icon.right - a0.x) <= px96,
           L"块右缘距格左=" + std::to_wstring(l0.icon.right - a0.x) + L" 格口宽=" +
               std::to_wstring(px96));
+    // ---- D25（用户实测：「在最左侧会出现这种情况」+「把文字固定位置」）----
+    //   标签中心必须**恒定等于块中心**，不得因靠边夹取而偏移。
+    //   旧实现把标签矩形夹进工作区，靠边时矩形钉在边界、文字又在矩形内居中
+    //   ⇒ 文字相对块右偏（实测最左侧场景偏 13px）。这条断言把"恒定对准"钉死。
+    Check(L"标签中心 == 块中心（不因靠边夹取而偏移）",
+          (l0.labelRect.left + l0.labelRect.right) == (l0.icon.left + l0.icon.right),
+          L"标签=(" + std::to_wstring(l0.labelRect.left) + L"," +
+              std::to_wstring(l0.labelRect.right) + L") 中心=" +
+              std::to_wstring((l0.labelRect.left + l0.labelRect.right) / 2) +
+              L" 块中心=" + std::to_wstring((l0.icon.left + l0.icon.right) / 2));
   }
   Check(L"窗口未被搬到 (0,0)（KI-055 回归）", !(r0.left == 0 && r0.top == 0),
         L"位置=(" + std::to_wstring(r0.left) + L"," + std::to_wstring(r0.top) + L")");
@@ -394,6 +412,85 @@ int RunTestWidget(const std::wstring& outDir) {
     RECT rc = widget.rect();
     Check(L"恢复默认标签后包围盒复原", (rc.right - rc.left) == expColW &&
           (rc.bottom - rc.top) == expColH, L"win=" + RectStr(rc));
+  }
+
+  // ================= ④-e D25：标签中心恒定对准块（用户上报场景回归）=================
+  //   用户实测现象：「在最左侧会出现这种情况」—— 旧实现把标签矩形夹进工作区，
+  //   靠边时矩形钉在边界、而文字在矩形内居中 ⇒ 文字相对块偏移。
+  //
+  //   ⚠⚠ 2026-10-15 复检修正（KI-105，夹具失真 —— 诚实记录推断错在哪）：
+  //     本段一度被判定为"断言不可达、应删"。**那个判断是错的**：错在探针格口注入 96 DIP(120px)，
+  //     而真机格口是 95px。探针下 `lx = (anchor+60)-60 = anchor ≥ 0` ⇒ 夹取不触发（假象）；
+  //     真机下 `lx = (anchor+47)-60 = anchor-13` ⇒ 贴左时**夹取真的会触发**、文字右偏 13px
+  //     —— 这正是用户截图里的现象。⇒ 修的是**夹具失真**（探针格口改为 76 DIP=95px），
+  //     并**保留**夹取相关断言（现在可达、可被破坏验证）。
+  Row(L"\n## D25 标签中心恒定对准块");
+  {
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    { const POINT a = widget.anchorForTest(); const RECT wk = mf::WorkAreaForPoint(a);
+      widget.DragBy(POINT{(wk.left + 2) - a.x, 0}); }   // 推到锚点可到达的最左处
+    const auto& lL = widget.layout();
+    const POINT aL = widget.anchorForTest();
+    Check(L"贴左时标签中心 == 块中心（恒等式，任何 anchor.x 都成立）",
+          (lL.labelRect.left + lL.labelRect.right) == (lL.icon.left + lL.icon.right),
+          L"anchor.x=" + std::to_wstring(aL.x) + L" 标签=(" + std::to_wstring(lL.labelRect.left) +
+              L"," + std::to_wstring(lL.labelRect.right) + L") 块=(" +
+              std::to_wstring(lL.icon.left) + L"," + std::to_wstring(lL.icon.right) + L")");
+    Check(L"贴左时块仍在格口内水平居中",
+          (lL.icon.left - aL.x) == expPadX,
+          L"左留白=" + std::to_wstring(lL.icon.left - aL.x) + L" 期望=" + std::to_wstring(expPadX));
+    // ---- KI-105：本场景**真的会触发夹取**（真机几何：格口 95 < 标签带 120）----
+    //   `lx = 块中心 − 60 = (anchor+17+60/2) − 60 = anchor − 13`，而 anchor 最小 ≈ workLeft+2
+    //   ⇒ `lx ≈ workLeft − 11 < workLeft`：旧实现会把标签左缘**钉到 workLeft**、
+    //   文字在矩形内居中 ⇒ 相对块右偏 11px（正是用户截图里的现象）。
+    //   判据：标签左缘必须**小于块左缘**（即未被夹到边界）。
+    Check(L"贴左时标签矩形未被夹取（左缘 < 块左缘）",
+          lL.labelRect.left < lL.icon.left,
+          L"标签左缘=" + std::to_wstring(lL.labelRect.left) + L" 块左缘=" +
+              std::to_wstring(lL.icon.left) + L" workLeft=" +
+              std::to_wstring(mf::WorkAreaForPoint(aL).left) +
+              L"（夹取会把标签左缘钉到 workLeft）");
+    // 复位到中部，避免影响后续段落
+    { const POINT a = widget.anchorForTest(); const RECT wk = mf::WorkAreaForPoint(a);
+      widget.DragBy(POINT{(wk.left + 200) - a.x, (wk.top + 200) - a.y}); }
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+  }
+
+  // ================= ④-f D25：超长名字必须末尾省略号（不溢出、不硬裁）=================
+  //   用户选定"末尾省略号"。判据（像素级，不靠"看起来对"）：
+  //   名字远超标签带宽时，仍必须在标签矩形右缘**之外**没有文字像素 ⇒ 已截断。
+  Row(L"\n## D25 超长标签：末尾省略号截断");
+  {
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    widget.SetLabel(L"这是一个非常非常非常长的文件夹名字用来测试超长截断行为ABCDEFG");
+    const auto& lc = widget.layout();
+    const RECT lr = lc.labelRect;
+    // 渲染到内存缓冲（走产品渲染路径），检查标签矩形右侧外是否有白字像素
+    RenderSurface surf;
+    const bool rendered = widget.RenderToSurface(1.0, &surf);
+    Check(L"超长标签渲染成功", rendered, L"");
+    if (rendered) {
+      // 表面坐标 = widget 原点；把"标签矩形右侧外 40px 带"换算进表面坐标
+      int outside = 0;
+      const int x0 = lr.right - lc.widget.left + 2;         // 标签右缘外侧
+      const int x1 = lr.right - lc.widget.left + 40;
+      const int y0 = lr.top - lc.widget.top;
+      const int y1 = lr.bottom - lc.widget.top;
+      for (int y = (y0 < 0 ? 0 : y0); y < y1 && y < surf.h; ++y) {
+        for (int x = (x0 < 0 ? 0 : x0); x < x1 && x < surf.w; ++x) {
+          const uint8_t* px = surf.Px(x, y);
+          if (px[3] > 40) ++outside;                        // 有可见像素
+        }
+      }
+      Check(L"超长名字不溢出标签右缘（已按末尾省略号截断）", outside == 0,
+            L"标签右缘外可见像素=" + std::to_wstring(outside) + L"  band x∈[" +
+                std::to_wstring(x0) + L"," + std::to_wstring(x1) + L") surf=" +
+                std::to_wstring(surf.w) + L"x" + std::to_wstring(surf.h));
+    }
+    widget.SetLabel(L"文件夹");   // 复位
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
   }
 
   // ================= ⑤ 动画（B4 切片 4） =================

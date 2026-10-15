@@ -13,10 +13,15 @@
 |---|---|---|
 | `b4k-gate-proof.ps1` | **B4j/B4k 双向证明**：3 个接线层破坏点（块尺寸硬编码 / 吸附格语义回退 / 标签不进包围盒）→ 必须报红 → sha256 逐字节还原 + touch → 必须回绿 | 是（破坏 + 还原两端都验） |
 | `prove-weak-assert-fix.ps1` | **KI-102 修复有效性反证**：控制组（已修）vs 实验组（钩子改回读缓存）**单变量对照** —— 同样破坏下，接线断言必须一组报红、一组测不到 | 是（两组结果相反才算通过） |
+| `verify-d24-centering.ps1` | **D24 真机像素复核**：从截屏量出块左缘，与"格内居中"理论值 `anchor + (格口−块)/2` 对比 | 是（偏回贴左上会被量出来） |
+| `overlay-d24-compare.ps1` | **D24 对照图**：格口（黄）/ 修复前块位（品红）/ 修复后块位（绿）三框叠加，供人工复核 | 否（成像工具） |
+| `verify-d25-fixed.ps1` | **D25 真机验证**：用窗口消息**走产品拖动路径**把挂件拖到工作区最左（`win.left ≈ −13`），截屏供人眼确认文字与块同竖直线（不注入系统级键鼠） | 是（靠人眼 + 上述断言共同判据） |
 
 ```powershell
 pwsh -NoProfile -File tools/recheck/b4k-gate-proof.ps1        # 约 5–8 分钟
 pwsh -NoProfile -File tools/recheck/prove-weak-assert-fix.ps1 # 约 4 分钟
+pwsh -NoProfile -File tools/recheck/verify-d24-centering.ps1  # 真机像素复核
+pwsh -NoProfile -File tools/recheck/verify-d25-fixed.ps1      # 真机拖到最左并截屏
 ```
 
 > ⚠ 两者都会**临时修改产品源文件**并在结束时按 sha256 还原。若中途被强杀，用

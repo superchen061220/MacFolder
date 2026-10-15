@@ -1,10 +1,10 @@
 # B2 probe-shortcuts 解析表
 # path | ok | hasPath | exists | missing | shellResolvable | ms | target | args | workDir | desc
-<scratch>\中文条目.lnk	1	1	1	0	0	1.22	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
-<scratch>\📌标注条目.lnk	1	1	1	0	0	0.48	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
-<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk	1	1	1	0	0	0.48	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
-<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk	1	1	1	0	0	0.44	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
-<scratch>\broken.lnk	1	1	0	1	0	0.59	<scratch>\no_such_target.exe		<scratch>	MacFolder probe entry
+<scratch>\中文条目.lnk	1	1	1	0	0	1.16	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
+<scratch>\📌标注条目.lnk	1	1	1	0	0	0.46	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
+<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk	1	1	1	0	0	0.45	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
+<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk	1	1	1	0	0	0.45	C:\Windows\System32\notepad.exe	<scratch>\readme.txt	<scratch>	MacFolder probe entry
+<scratch>\broken.lnk	1	1	0	1	0	0.60	<scratch>\no_such_target.exe		<scratch>	MacFolder probe entry
 <scratch>\notarget.lnk	1	0	0	0	1	0.12				MacFolder probe: no-target link
 
 lnkTotal=6 parsedOk=6 missing=1 noPathUnknown=1

@@ -1,29 +1,29 @@
 # B2 probe-icons 解析表
 # kind | dim | ok | fromCache | ms | hr | note | path
 # 条目口径（KI-068）：21 行 / 14 个不同路径（重复行用于覆盖二遍缓存）
-exe	96	1	0	27.74	0x00000000	系统自带	C:\Windows\System32\notepad.exe
-exe	96	1	0	10.92	0x00000000	系统自带（mspaint 在 Win11 24H2 已移除，2026-10-12 实测）	C:\Windows\System32\dxdiag.exe
-exe	96	1	0	8.15	0x00000000	系统自带	C:\Windows\System32\cmd.exe
-exe	96	1	0	6.60	0x00000000	需要提升	C:\Windows\regedit.exe
-exe	96	1	0	8.81	0x00000000	系统自带	C:\Windows\System32\charmap.exe
-uwp	96	1	0	20.11	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
-uwp	96	1	1	0.26	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
-uwp	96	1	1	0.19	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
-doc	96	1	0	27.73	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
-doc	96	1	1	0.33	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
-doc	96	1	1	0.18	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
-net	96	1	0	25.08	0x00000000	UNC 路径（本机管理共享）	\\localhost\c$\Windows\System32\notepad.exe
-net	96	1	0	13.60	0x00000000	UNC 路径	\\localhost\c$\Windows\regedit.exe
-bad	96	0	0	1.93	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
-bad	96	0	0	1.42	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
-bad	96	0	0	1.32	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
-lnk-cn	96	1	0	10.91	0x00000000	中文名条目（A8）	<scratch>\中文条目.lnk
-lnk-emoji	96	1	0	8.79	0x00000000	emoji 名条目（A8）	<scratch>\📌标注条目.lnk
-lnk-long	96	1	0	8.72	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
-lnk-long	96	1	1	0.88	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
-lnk-bad	96	1	0	11.06	0x00000000	坏链接 lnk（A7：目标不存在）	<scratch>\broken.lnk
+exe	96	1	0	27.04	0x00000000	系统自带	C:\Windows\System32\notepad.exe
+exe	96	1	0	10.32	0x00000000	系统自带（mspaint 在 Win11 24H2 已移除，2026-10-12 实测）	C:\Windows\System32\dxdiag.exe
+exe	96	1	0	8.14	0x00000000	系统自带	C:\Windows\System32\cmd.exe
+exe	96	1	0	7.15	0x00000000	需要提升	C:\Windows\regedit.exe
+exe	96	1	0	8.98	0x00000000	系统自带	C:\Windows\System32\charmap.exe
+uwp	96	1	0	20.20	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
+uwp	96	1	1	0.21	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
+uwp	96	1	1	0.13	0x00000000	shell:AppsFolder AUMID（重复行·测二遍缓存）	shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App
+doc	96	1	0	28.06	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
+doc	96	1	1	0.25	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
+doc	96	1	1	0.17	0x00000000	文本文档（重复行·测二遍缓存）	<scratch>\readme.txt
+net	96	1	0	24.75	0x00000000	UNC 路径（本机管理共享）	\\localhost\c$\Windows\System32\notepad.exe
+net	96	1	0	12.70	0x00000000	UNC 路径	\\localhost\c$\Windows\regedit.exe
+bad	96	0	0	1.68	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
+bad	96	0	0	1.24	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
+bad	96	0	0	1.25	0x80070002	坏路径（A7）（重复行）	<scratch>\no_such_target.exe
+lnk-cn	96	1	0	11.86	0x00000000	中文名条目（A8）	<scratch>\中文条目.lnk
+lnk-emoji	96	1	0	9.48	0x00000000	emoji 名条目（A8）	<scratch>\📌标注条目.lnk
+lnk-long	96	1	0	8.68	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
+lnk-long	96	1	1	0.76	0x00000000	超长名条目（A8）（重复行·测二遍缓存）	<scratch>\长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长.lnk
+lnk-bad	96	1	0	10.72	0x00000000	坏链接 lnk（A7：目标不存在）	<scratch>\broken.lnk
 
 # 汇总
 total=21 ok=18 bad=3 skip=0
 cacheSecondPass=18/21
-totalMs=194 worstMs=27 worstPath=C:\Windows\System32\notepad.exe
+totalMs=193 worstMs=28 worstPath=<scratch>\readme.txt

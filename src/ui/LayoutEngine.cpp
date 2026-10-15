@@ -67,19 +67,26 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
                     in.anchor.top + padY + in.graphicPx};
   }
 
-  // ---- B4k：收起态标签矩形（**以块的实际中心**居中，横向夹进工作区）----
+  // ---- B4k：收起态标签矩形（**中心恒定 = 块的实际中心**）----
   //   命中语义（仅显示、不热）由 FolderWindow 负责；这里只产出几何。
   //   ⚠ D24 连带修正：块改为格内居中后，标签中心必须取**块的实际中心**
   //     ((icon.left+icon.right)/2)，不能再用 anchor.left + 块宽/2 ——
   //     后者会让标签相对块向左偏 (格口−块)/2，观感上"名字没对上图标"。
+  //
+  //   ⚠⚠ 2026-10-15 用户实测修正（D25）：**不要再把标签矩形夹进工作区**。
+  //     标签带宽 96 DIP（120px@125%）> 块宽 60px ⇒ `lx = cx − 60` 本来就向左伸 60px；
+  //     挂件吸附在**最左一列**时 `lx = anchor.left − 13 < 0`，旧代码把它夹到
+  //     `workArea.left = 0` ⇒ 矩形被钉在边界、而文字又在**矩形内居中**绘制
+  //     ⇒ 文字整体相对块**右偏 13px**，且越靠左偏得越多（用户截图现象：
+  //     "在最左侧会出现这种情况"）。
+  //     ⇒ 现在**不夹矩形**：文字中心恒定 = 块中心（用户选定"文字中心固定跟块"）。
+  //       靠边时文字可超出屏幕数像素 —— 真实桌面图标在边缘同样如此，行为一致。
   out.hasLabel = (in.collapsed && in.label != nullptr && in.label[0] != L'\0');
   if (out.hasLabel) {
     const int labelW = Scale((double)kLabelMaxWDip, in.dpi);
     const int labelH = Scale((double)kLabelHeightDip, in.dpi);
-    const int cx = (out.icon.left + out.icon.right) / 2;   // ← 块的实际中心
-    int lx = cx - labelW / 2;
-    if (lx < in.workArea.left) lx = in.workArea.left;
-    if (lx + labelW > in.workArea.right) lx = in.workArea.right - labelW;
+    const int cx = (out.icon.left + out.icon.right) / 2;   // ← 块的实际中心（恒定）
+    const int lx = cx - labelW / 2;                         // ← 不夹：保证文字与块永远对准
     const int ly = out.icon.bottom + (int)(Scale((double)kLabelGapDip, in.dpi) + 0.5);
     out.labelRect = RECT{lx, ly, lx + labelW, ly + labelH};
   }

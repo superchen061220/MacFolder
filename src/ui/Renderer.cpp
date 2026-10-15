@@ -473,16 +473,39 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
       const float ly = (float)(in.layout.labelRect.top - origin.top);
       const float lw = (float)(in.layout.labelRect.right - in.layout.labelRect.left);
       const float lh = (float)(in.layout.labelRect.bottom - in.layout.labelRect.top);
-      // 1px 深色投影（offset 1px×scale，全向近似 = 画 4 次偏移）——与桌面标签同思路
+      // ---- D25：超长名字用**末尾省略号**（用户选定），与面板条目名同一套做法 ----
+      //   旧实现直接 DrawText：超长名字会被硬裁（半个字）或溢出矩形。
+      //   这里改用 CreateTextLayout + SetTrimming/EllipsisTrimmingSign，
+      //   与上方"条目名两行末尾截断（D5）"完全同族，不另发明机制。
+      ComPtr<IDWriteTextLayout> labelLayout;
+      const bool haveLayout = SUCCEEDED(impl_->dwrite->CreateTextLayout(
+          in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(), lw, lh,
+          labelLayout.GetAddressOf()));
+      if (haveLayout) {
+        ComPtr<IDWriteInlineObject> ellipsis;
+        if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->labelFormat.Get(),
+                                                               ellipsis.GetAddressOf()))) {
+          DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+          labelLayout->SetTrimming(&trimming, ellipsis.Get());
+        }
+      }
+      // 1px 深色投影（offset 1px×scale）——与桌面标签同思路
       brush->SetColor(Rgba(0, 0, 0, 0.85f));
       const float o = 1.0f * scale;
-      const D2D1_RECT_F shadowBox{lx - o, ly - o, lx + lw + o, ly + lh + o};
-      rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
-                   shadowBox, brush.Get());
+      if (haveLayout) {
+        rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), labelLayout.Get(), brush.Get());
+      } else {
+        rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
+                     RectF(lx - o, ly - o, lx + lw + o, ly + lh + o), brush.Get());
+      }
       // 主字（白，不透明）
       brush->SetColor(Rgba(255, 255, 255, 1.0f));
-      rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
-                   RectF(lx, ly, lx + lw, ly + lh), brush.Get());
+      if (haveLayout) {
+        rt->DrawTextLayout(D2D1::Point2F(lx, ly), labelLayout.Get(), brush.Get());
+      } else {
+        rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
+                     RectF(lx, ly, lx + lw, ly + lh), brush.Get());
+      }
     }
   }
 
