@@ -1,9 +1,16 @@
 #requires -Version 7.0
-# 帧率采样：跑 N 轮真实启动，从产品日志里取「动画结束 kind=1 frames=N」（展开动画的帧数），
-# 并同时取帧时/帧间隔统计（若日志有）。用于**优化前后对比**，不注入任何输入。
+# 帧率采样：跑 N 轮真实启动，从产品日志里取「动画结束 kind=1 frames=N」**及其帧诊断字段**，
+# 用于**优化前后对比**，不注入任何输入。
 #
-# 用法：pwsh -NoProfile -File tools/recheck/measure-fps.ps1 [-Runs 3]
-param([int]$Runs = 3)
+# 为什么要把诊断字段一起采（2026-10-15 B7c）：
+#   只采"帧数"无法判"帧数被什么限制"。产品日志现在同时给出
+#   `平均帧耗时 / 最大帧耗时 / 平均间隔 / 最大间隔` ——
+#   **帧耗时小、间隔大 ⇒ 瓶颈是唤醒节拍**（定时器粒度 / vsync 对齐）；
+#   **帧耗时接近间隔 ⇒ 瓶颈才是计算量**。B7c 的根因就是靠这组数定下来的（见 known-issues KI-125）。
+#
+# 用法：pwsh -NoProfile -File tools/recheck/measure-fps.ps1 [-Runs 3] [-Tag b7c]
+# 退出码：0 = 采到数据；2 = 一轮都没采到
+param([int]$Runs = 3, [string]$Tag = 'anim')
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
@@ -11,9 +18,32 @@ $root = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $exe  = Join-Path $root 'build\bin\MacFolder.exe'
 $logDir = Join-Path $env:APPDATA 'MacFolder'
 $today = Join-Path $logDir ('MacFolder-{0}.log' -f (Get-Date -Format 'yyyyMMdd'))
+$stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+$evPath = Join-Path $root ("docs\evidence\{0}-fps-{1}.log" -f $Tag, $stamp)
+
+$lines = [System.Collections.Generic.List[string]]::new()
+function Emit([string]$s) { $lines.Add($s); Write-Output $s }
+
+function Read-New([int]$start) {
+  for ($k = 0; $k -lt 20; $k++) {
+    try {
+      $fs = [IO.File]::Open($today, 'Open', 'Read', 'ReadWrite')
+      $fs.Seek($start, 'Begin') | Out-Null
+      $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
+      $t = $sr.ReadToEnd(); $sr.Close(); $fs.Close(); return $t
+    } catch { Start-Sleep -Milliseconds 100 }
+  }
+  return ''
+}
+
+Emit ("# 证据: {0}-fps" -f $Tag)
+Emit ("命令: pwsh -NoProfile -File tools/recheck/measure-fps.ps1 -Runs {0} -Tag {1}" -f $Runs, $Tag)
+Emit ("环境: PowerShell {0} / exe sha256={1}" -f $PSVersionTable.PSVersion, (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)
+Emit ("时间: {0}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm'))
+Emit '--- 原始输出开始 ---'
 
 $frames = @()
-$ms = @()
+$rows = @()
 for ($i = 1; $i -le $Runs; $i++) {
   Get-Process MacFolder -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Milliseconds 500
@@ -23,30 +53,40 @@ for ($i = 1; $i -le $Runs; $i++) {
   Start-Sleep -Seconds 3
   if (-not $p.HasExited) { try { $p.Kill($true) } catch {} }
   Start-Sleep -Milliseconds 400
-  # ⚠ 共享读打开：产品进程可能仍持有日志句柄（AGENTS.md 实测教训）
-  $txt = ''
-  for ($k = 0; $k -lt 20; $k++) {
-    try {
-      $fs = [IO.File]::Open($today, 'Open', 'Read', 'ReadWrite')
-      $fs.Seek($start, 'Begin') | Out-Null
-      $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)
-      $txt = $sr.ReadToEnd(); $sr.Close(); $fs.Close(); break
-    } catch { Start-Sleep -Milliseconds 100 }
-  }
-  # 展开动画：kind=1；取「动画结束 … frames=N」与其前一行的时间戳算时长
-  $m = [regex]::Matches($txt, 'FolderWindow: 动画结束 kind=1 frames=(\d+)')
+  $txt = Read-New $start
+  # 展开动画：kind=1（含帧诊断字段；旧版日志没有那几项，故用可选组匹配）
+  $m = [regex]::Matches($txt, 'FolderWindow: 动画结束 kind=1 frames=(\d+)(?: 平均帧耗时=([\d.]+)ms 最大=([\d.]+)ms 平均间隔=([\d.]+)ms 最大=([\d.]+)ms)?')
   if ($m.Count -gt 0) {
-    $n = [int]$m[$m.Count - 1].Groups[1].Value
+    $g = $m[$m.Count - 1]
+    $n = [int]$g.Groups[1].Value
     $frames += $n
-    Write-Output ("  轮 {0}: 展开动画 frames={1}" -f $i, $n)
+    $rows += [pscustomobject]@{
+      Run = $i; Frames = $n
+      AvgWork = $g.Groups[2].Value; MaxWork = $g.Groups[3].Value
+      AvgIv = $g.Groups[4].Value; MaxIv = $g.Groups[5].Value
+    }
+    Emit ("  轮 {0}: frames={1} 平均帧耗时={2}ms 最大={3}ms 平均间隔={4}ms 最大={5}ms" -f `
+          $i, $n, $g.Groups[2].Value, $g.Groups[3].Value, $g.Groups[4].Value, $g.Groups[5].Value)
   } else {
-    Write-Output ("  轮 {0}: 未采到展开动画（跳过）" -f $i)
+    Emit ("  轮 {0}: 未采到展开动画（跳过）" -f $i)
   }
 }
 if ($frames.Count -gt 0) {
   $avg = ($frames | Measure-Object -Average).Average
-  Write-Output ("展开动画帧数: {0} 轮 = [{1}]  平均={2:N1}" -f $frames.Count, ($frames -join ','), $avg)
-  Write-Output ("  预期上限（300ms / 60Hz）≈ 18 帧；达成率={0:P0}" -f ($avg / 18.0))
+  Emit ("展开动画帧数: {0} 轮 = [{1}]  平均={2:N1}" -f $frames.Count, ($frames -join ','), $avg)
+  Emit ("  预期上限（300ms / 60Hz）≈ 18 帧；达成率={0:P0}" -f ($avg / 18.0))
+  Emit ''
+  Emit '判据说明（B7c）：**平均帧耗时 vs 平均间隔** 的差额就是"在等下一次唤醒"的时间。'
+  Emit '  差额大 ⇒ 瓶颈在唤醒节拍（定时器粒度/vsync 对齐），不在计算量。'
 } else {
-  Write-Output '未采到任何展开动画帧数'
+  Emit '未采到任何展开动画帧数'
 }
+Emit '--- 原始输出结束 ---'
+Emit '允许差异区域: 帧数随开发机负载波动（±1–2 帧）；结论看**多轮一致性与量级**，不逐轮相等'
+
+$dir = Split-Path -Parent $evPath
+if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+[IO.File]::WriteAllText($evPath, ($lines -join "`r`n") + "`r`n", [Text.UTF8Encoding]::new($false))
+Write-Output ("证据: {0}" -f $evPath)
+if ($frames.Count -gt 0) { exit 0 }
+exit 2

@@ -316,6 +316,11 @@ bool FolderWindow::SetExpanded(bool on) {
   if (on) PrepareForInteraction();
   else ReleaseInteraction();
   // 动画帧定时器：只在动画期间存在（设计 §7.8）；16ms 一帧 ≈ 60fps
+  // ⚠ 2026-10-15（B7c）：**动画开始时清零帧统计** —— 否则它跨动画累加，
+  //   日志里的 frames 会变成"本进程所有动画之和"（实测：第二次动画打出 frames=19，
+  //   其实是 12+7），帧诊断数字随之失真。
+  ResetFrameStats();
+  ResetFrameIntervalStats();
   SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
   Log::Info(std::wstring(L"FolderWindow: 展开态 → ") + (on ? L"展开" : L"收起") +
             L" 包围盒=" + std::to_wstring(layout_.widget.right - layout_.widget.left) + L"x" +
@@ -332,6 +337,8 @@ bool FolderWindow::SetPage(int page) {
   focusedCell_ = -1;
   anim_.Start(AnimKind::Page);   // 翻页 220ms（设计 §3 满员行）
   RelayoutAndRedraw();
+  ResetFrameStats();             // 同上：每次动画从零统计（B7c 帧诊断）
+  ResetFrameIntervalStats();
   SetTimer(hwnd_, kAnimTimerId, 16, nullptr);
   return true;
 }
@@ -483,17 +490,27 @@ bool FolderWindow::TickAnimation() {
   if (hasPrevFrameStart_) {
     const double interval = t0 - prevFrameStartMs_;
     if (interval > maxFrameIntervalMs_) maxFrameIntervalMs_ = interval;
+    sumIntervalMs_ += interval;
+    ++intervalCount_;
   }
   prevFrameStartMs_ = t0;
   hasPrevFrameStart_ = true;
   ++framesInWindow_;
+  sumFrameMs_ += lastFrameMs_;
   if (lastFrameMs_ > 16.7) ++overBudgetFrames_;
   if (lastFrameMs_ > maxFrameMs_) maxFrameMs_ = lastFrameMs_;
 
   if (!anim_.running()) {
     // 动画结束：落定终态（progress 已到 1，再画一帧确保是完整画面）
-    Log::Info(L"FolderWindow: 动画结束 kind=" +
-              std::to_wstring((int)anim_.kind()) + L" frames=" + std::to_wstring(framesInWindow_));
+    // ⚠ 2026-10-15（B7c）：把**平均帧耗时/平均帧间隔**一并落进日志 —— 判"帧数被什么限制"
+    //   要看的是这两个数：帧耗时小、间隔大 ⇒ 瓶颈在**唤醒节拍**（定时器粒度/vsync 对齐），
+    //   不在计算量（v8 §B.5 原假设"瓶颈在每帧固定开销"就是被这组数否证的）。
+    wchar_t buf[256]{};
+    swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
+                     L"平均间隔=%.1fms 最大=%.1fms 超预算=%lld",
+               (int)anim_.kind(), framesInWindow_, avgFrameMs(), maxFrameMs_,
+               avgFrameIntervalMs(), maxFrameIntervalMs_, overBudgetFrames_);
+    Log::Info(buf);
     UpdateLayeredContent(1.0);
   }
   return true;
@@ -961,6 +978,16 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
       // 动画帧驱动（设计 §7.8：SetTimer 只在动画期间存在 —— 结束时就 KillTimer）
       if (wp == kAnimTimerId) {
+        // ⚠ 2026-10-15（B7c）**已被实测否定的一版尝试，原文留档**（遵批次卡第 5 条
+        //   "无收益的改动还原、并把否定结论写进注释"）：
+        //     曾把这里改成"一次唤醒内按 kFrameDueMs 补上已到期的帧"（catch-up 循环）。
+        //     实测结果：frames **11 → 11.2**（4 轮 [10,12,11,12]），**无收益**，故整段删除。
+        //     否定它的数据：那版同时把帧诊断写进日志，实测 `平均帧耗时=9.6ms` 而
+        //     `平均间隔=26.6ms` —— 每帧只花 ~10ms，却要等 ~17ms 才等到下一次 WM_TIMER
+        //     ⇒ 瓶颈是**唤醒节拍**，不是单帧计算量；catch-up 的到期判据（≥16.7ms）在这种
+        //     "干活比节拍快"的情形下**永不成立**，所以那版等于没改（代码已还原）。
+        //   ⇒ 真正的修法涉及"帧节拍由谁提供"（系统定时器粒度 / 高分辨率等待定时器 /
+        //     自绘渲染循环），属**方案变更**，按项目规则先列方案等拍板（见 known-issues KI-125）。
         TickAnimation();
         if (!anim_.running()) KillTimer(hwnd_, kAnimTimerId);
         return 0;

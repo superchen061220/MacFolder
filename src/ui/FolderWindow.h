@@ -93,10 +93,16 @@ class FolderWindow {
   // 最近一次"启动某条目"的下标（探针断言键盘 1-9/Enter 用）；-1 = 无
   int lastActivatedCell() const { return lastActivated_; }
   // 帧时统计（A3）：探针/自检用；ResetFrameStats() 清零
-  void ResetFrameStats() { framesInWindow_ = 0; overBudgetFrames_ = 0; maxFrameMs_ = 0.0; }
+  void ResetFrameStats() {
+    framesInWindow_ = 0; overBudgetFrames_ = 0; maxFrameMs_ = 0.0;
+    sumFrameMs_ = 0.0; sumIntervalMs_ = 0.0; intervalCount_ = 0;
+  }
   long long framesInWindow() const { return framesInWindow_; }
   long long overBudgetFrames() const { return overBudgetFrames_; }
   double maxFrameMs() const { return maxFrameMs_; }
+  // 平均帧耗时 / 平均帧间隔（B7c：判"帧数被什么限制"——计算量还是唤醒节拍）
+  double avgFrameMs() const { return framesInWindow_ > 0 ? sumFrameMs_ / (double)framesInWindow_ : 0.0; }
+  double avgFrameIntervalMs() const { return intervalCount_ > 0 ? sumIntervalMs_ / (double)intervalCount_ : 0.0; }
   // 帧间隔统计（相邻两帧**起点**之差）—— 用于实测 DwmFlush 是否真的在等垂直同步：
   //   若有效，最大间隔应稳定在刷新周期附近；若无效，它与 maxFrameMs 同量级。见 TickAnimation 注释。
   void ResetFrameIntervalStats() {
@@ -251,6 +257,9 @@ class FolderWindow {
   long long framesInWindow_ = 0;
   long long overBudgetFrames_ = 0;
   double maxFrameMs_ = 0.0;
+  double sumFrameMs_ = 0.0;      // 累计帧耗时（算平均；B7c 诊断"帧数被什么限制"）
+  double sumIntervalMs_ = 0.0;   // 累计帧间隔
+  long long intervalCount_ = 0;
   // 帧间隔统计（判"帧对齐到底有没有生效"；见 TickAnimation）
   double maxFrameIntervalMs_ = 0.0;
   double prevFrameStartMs_ = 0.0;
