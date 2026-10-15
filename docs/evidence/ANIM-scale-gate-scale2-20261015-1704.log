@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=scale2 at 2026-10-15 17:04:27 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 07BCCF291B32D14DA1FBD20B0847C8792F9A00E9E8C5BA3F05FB051B3280A5D3
+
+--- test-widget: exit=2 checks=171 fail=1 非自证FAIL行=1 [RED]
+    FAIL 形变起点(p=0)与收起态的不透明像素数一致（起点就是块本身，不是空白帧）  收起态=3957 p=0=3572 偏差=385（容许 ≤8%）
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

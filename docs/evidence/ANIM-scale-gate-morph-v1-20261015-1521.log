@@ -1,0 +1,9 @@
+=== MacFolder gate run: tag=morph-v1 at 2026-10-15 15:21:09 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 1D22FF0D3786958884AC93C1EDD864DAEAC2709064D97B84D102C3AE2FDD8815
+
+--- test-widget: exit=0 checks=176 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: ALL GREEN ===

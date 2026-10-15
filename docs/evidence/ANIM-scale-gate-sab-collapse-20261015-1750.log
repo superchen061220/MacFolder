@@ -1,0 +1,9 @@
+=== MacFolder gate run: tag=sab-collapse at 2026-10-15 17:50:30 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 307025AB7B7558E626FA2E9CB3C0B2667E233D571FA06AC160F6A3190FF8B3A0
+
+--- test-widget: exit=0 checks=168 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: ALL GREEN ===

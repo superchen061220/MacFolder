@@ -1,0 +1,9 @@
+=== MacFolder gate run: tag=grow-v1 at 2026-10-15 15:13:05 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 66D5C907CB5AFDBBB487F84793F7F5C3032527F6A10688EDD6A920F61995D2E3
+
+--- test-widget: exit=0 checks=153 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: ALL GREEN ===

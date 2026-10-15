@@ -1,0 +1,9 @@
+=== MacFolder gate run: tag=two-phase at 2026-10-15 15:32:54 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 4AF64038D97FE99BFB90C7EECA15DF3D7D437CFB5704975B1F02ABB948319411
+
+--- test-widget: exit=0 checks=176 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: ALL GREEN ===

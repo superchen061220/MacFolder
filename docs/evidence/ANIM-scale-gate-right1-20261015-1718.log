@@ -1,0 +1,12 @@
+=== MacFolder gate run: tag=right1 at 2026-10-15 17:18:55 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 790722DD47D5D6EABB88BE8CCB4D511B6F1470466A40FCA25787B69542E44E14
+
+--- test-widget: exit=2 checks=171 fail=3 非自证FAIL行=3 [RED]
+    FAIL 展开态窗口 = 包围盒 324x440  实测=(190,190)-(725,610) 535x420 期望=405x550
+    FAIL 贴底时翻转为向上（flip=DownToUp）  flipReason=
+    FAIL 顶部时面板在图标下方  panel.top=8 icon.bottom=103
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

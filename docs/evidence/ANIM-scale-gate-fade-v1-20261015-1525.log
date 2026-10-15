@@ -1,0 +1,9 @@
+=== MacFolder gate run: tag=fade-v1 at 2026-10-15 15:25:45 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = CDC4744DB533104CA61C6D795901BFFD578B4289CA0CD2FAF77AAE57709EA1A0
+
+--- test-widget: exit=0 checks=176 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: ALL GREEN ===
