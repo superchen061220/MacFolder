@@ -9,6 +9,8 @@
 #include "common/Dpi.h"
 #include "common/Log.h"
 #include "common/Util.h"
+#include "ui/DesktopGrid.h"    // B4i：桌面网格步长（只读查询）
+#include "ui/LayoutEngine.h"   // B4i：SnapAnchorToGrid 纯函数
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -45,6 +47,20 @@ POINT ClampAnchorToWorkArea(POINT pos, int iconPx, const RECT& work) {
     out.y = wt;
   }
   return out;
+}
+
+// ---- B4i 切片 4：吸附的**唯一**落点（顺序在夹取之前，见下）----
+// 顺序为什么是「先吸附 → 再夹取」而不是反过来：
+//   `SnapAnchorToGrid` 内部已经把结果收窄到"仍能完整可见"的**格点**范围内（LayoutEngine 规则②），
+//   所以正常情况下夹取是**恒等**的（吸附结果必合法）。保留夹取作为最后一道防线，
+//   用于"步长来自回退常量、而工作区比挂件还小"这类退化情形 —— 那时吸附无法保证可见性。
+//   若反过来先夹取再吸附，结果会从"合法但非格点"跳到"格点但可能越界"，两条规则互相打架。
+POINT SnapThenClamp(POINT want, int iconPx, const RECT& work) {
+  mf::GridStep step{};
+  // 查询只读、进程内缓存；失败时 step 已填回退值（fromShell=false）
+  mf::QueryDesktopIconSpacing(mf::SystemDpi(), &step);
+  const POINT snapped = mf::LayoutEngine::SnapAnchorToGrid(want, iconPx, work, step.cx, step.cy);
+  return ClampAnchorToWorkArea(snapped, iconPx, work);
 }
 
 void RegisterClassOnce(HINSTANCE hInst) {
@@ -86,11 +102,12 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   //   本机 120 DPI ⇒ 图标是 120px；写死 96 会让图标右/下边超出工作区 24px
   //   （实测日志：anchor.x 达 1857，而正确上限是 1920-120=1800）。
   //   与拖动路径共用同一个夹取函数，保证"屏幕边界概念"只有一处实现。
+  //   B4i：首次启动即对齐桌面网格（决策 D-d 的一半 —— 初始位置也吸附）
   const int iconPx0 = mf::DipToPx(kDipSize, dpi_);
   {
     POINT want{x, y};
     const RECT wk = mf::WorkAreaForPoint(want);
-    const POINT c = ClampAnchorToWorkArea(want, iconPx0, wk);
+    const POINT c = SnapThenClamp(want, iconPx0, wk);
     x = c.x;
     y = c.y;
   }
@@ -593,6 +610,17 @@ void FolderWindow::ApplyDpiForWindow() {
   if (!hwnd_) return;
   dpi_ = mf::DpiForWindow(hwnd_);
   int px = mf::DipToPx(kDipSize, dpi_);
+
+  // ---- B4i：DPI 变了 ⇒ ① 步长缓存必须失效（查询结果按 dpi 归一，换屏后不成立）；
+  //                     ② 锚点要按新步长重新吸附（否则在新 DPI 下落在"旧格点"上）。
+  //   为什么必须 Invalidate：DesktopGrid 的缓存键**含 dpi**，本可自洽；但显式失效更直白，
+  //   且覆盖"用户改了桌面图标间距但 dpi 未变"这一情形（那种情况只能靠下次查询）。
+  mf::InvalidateDesktopGridCache();
+  if (hasLastPos_) {
+    const RECT wk = mf::WorkAreaForPoint(lastPos_);
+    lastPos_ = SnapThenClamp(lastPos_, px, wk);
+  }
+
   RECT r = rect();
   selfMoving_ = true;   // DPI 变化引起的移动不是"用户放置"，不能写进锚点
   SetWindowPos(hwnd_, nullptr, r.left, r.top, px, px, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -602,6 +630,24 @@ void FolderWindow::ApplyDpiForWindow() {
   //   （实测隐患：200% DPI 下命中表仍是 100% 的矩形，点哪都不中）。
   //   正确做法是整条重排链路 RelayoutAndRedraw()，它内部会重新 Compute 再 BuildHitTable。
   RelayoutAndRedraw();
+}
+
+// ---- B4i：吸附的可观测入口（仅供探针；实现与产品路径完全一致，见头文件注释）----
+POINT FolderWindow::SnapForTest(POINT want) const {
+  const int iconPx = mf::DipToPx(kDipSize, dpi_);
+  const RECT work = mf::WorkAreaForPoint(want);
+  mf::GridStep step{};
+  mf::QueryDesktopIconSpacing(mf::SystemDpi(), &step);
+  const POINT snapped = mf::LayoutEngine::SnapAnchorToGrid(want, iconPx, work, step.cx, step.cy);
+  return ClampAnchorToWorkArea(snapped, iconPx, work);
+}
+
+void FolderWindow::GridStepForTest(int* cx, int* cy, bool* fromShell) const {
+  mf::GridStep step{};
+  const bool ok = mf::QueryDesktopIconSpacing(mf::SystemDpi(), &step);
+  if (cx) *cx = step.cx;
+  if (cy) *cy = step.cy;
+  if (fromShell) *fromShell = ok;
 }
 
 void FolderWindow::SavePosition(ConfigStore* store) const {
@@ -649,7 +695,9 @@ void FolderWindow::RestorePosition(const ConfigStore& store) {
   POINT want{it->second.x, it->second.y};
   const RECT work = mf::WorkAreaForPoint(want);
   // 与拖动/Create 共用同一个夹取函数（"屏幕边界概念"只有一处实现）
-  const POINT c = ClampAnchorToWorkArea(want, px, work);
+  // B4i（决策 D-d）：**载入时吸附一次** —— 老位置不在格点上时消除割裂感；
+  //   落盘随下次正常保存发生（不在这里额外写盘）。
+  const POINT c = SnapThenClamp(want, px, work);
   // 只设位置并**同步锚点**：否则 RelayoutAndRedraw 仍按旧锚点布局（窗口会被搬回去）
   lastPos_ = c;
   hasLastPos_ = true;
@@ -809,6 +857,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       }
       // 目标位置 = 起点 + 位移；**先夹进工作区**（图标必须完整可见），
       //   再交给 RelayoutAndRedraw() 走 LayoutEngine 避让（面板不越界、必要时翻转方向）
+      // ⚠ B4i 决策 D-b：拖动中**保持自由跟手，不吸附**（与 Explorer 手感一致，且避免抖动）。
+      //   吸附只发生在松手时（见 WM_LBUTTONUP）—— 所以这里仍用 Clamp，**不是** SnapThenClamp。
       const int iconPx = mf::DipToPx(kDipSize, dpi_);
       const RECT work = mf::WorkAreaForPoint(POINT{drag_.startWin.x + dx, drag_.startWin.y + dy});
       POINT want{drag_.startWin.x + dx, drag_.startWin.y + dy};
@@ -830,9 +880,25 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //   释放掉就再也收不到"点到窗外"了。交给 SyncCapture 统一判断。
         SyncCapture();
         if (wasDrag) {
-          // 拖动结束：位置已由 WM_MOUSEMOVE 落进 lastPos_，这里只需记一笔（退出时 SavePosition 存盘）
-          Log::Info(L"FolderWindow: 拖动结束 → (" + std::to_wstring(lastPos_.x) + L"," +
-                    std::to_wstring(lastPos_.y) + L")");
+          // ---- B4i 决策 D-b：**松手时吸附**到最近桌面格点（验收 A25）----
+          //   为什么放在这里而不是 WM_MOUSEMOVE：拖动中自由跟手才不会抖（与 Explorer 一致）。
+          //   吸附后再夹一次（SnapThenClamp 内含），保证"格点对齐"与"完整可见"同时成立。
+          const int iconPx = mf::DipToPx(kDipSize, dpi_);
+          const RECT work = mf::WorkAreaForPoint(lastPos_);
+          const POINT before = lastPos_;
+          const POINT snapped = SnapThenClamp(lastPos_, iconPx, work);
+          if (snapped.x != before.x || snapped.y != before.y) {
+            lastPos_ = snapped;
+            SetWindowPos(hwnd_, nullptr, snapped.x, snapped.y, 0, 0,
+                         SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+            RelayoutAndRedraw();
+            Log::Info(L"FolderWindow: 拖动吸附 (" + std::to_wstring(before.x) + L"," +
+                      std::to_wstring(before.y) + L") → (" + std::to_wstring(snapped.x) + L"," +
+                      std::to_wstring(snapped.y) + L")");
+          } else {
+            Log::Info(L"FolderWindow: 拖动结束（已在格点上）→ (" + std::to_wstring(lastPos_.x) +
+                      L"," + std::to_wstring(lastPos_.y) + L")");
+          }
         } else {
           // 没过阈值 = 点击 → 才触发展开/收起（否则"想点一下"会把挂件搬走）
           Log::Info(L"FolderWindow: 单击图标块 → 切换展开态");

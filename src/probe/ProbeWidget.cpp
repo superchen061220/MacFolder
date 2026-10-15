@@ -28,6 +28,7 @@
 #include "common/Log.h"
 #include "common/Util.h"
 #include "probe/Probes.h"
+#include "probe/ShotCapture.h"
 #include "shell/IconService.h"
 #include "ui/FolderWindow.h"
 
@@ -766,6 +767,173 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
     }
     (void)anchorBefore;
+  }
+
+  // ================= ⑥-b B4i · 桌面网格吸附（验收 A25，**接线层**） =================
+  // 为什么单独一节、且必须走真实拖动路径：
+  //   门禁 0 双向证明（docs/evidence/B4i-gate-proof-*.log）实测抓到一个真实盲区 ——
+  //   把产品里"松手时吸附"那一行删掉后，**上面所有拖动断言仍然全绿**（它们只测"位置变了没有"，
+  //   不测"是否落在格点上"）。属 KI-088 同族第八次（断言没触达被测机制）。
+  //   ⇒ 本节用**真实消息路径**（WM_LBUTTONDOWN/MOUSEMOVE/LBUTTONUP + 就地泵）驱动一次拖动，
+  //     然后断言"松手后的锚点落在格点上"，并与产品吸附函数的结果**逐值对照**
+  //     （两者不一致 ⇒ 接线没接上，而不是数学算错）。
+  Row(L"\n## B4i 桌面网格吸附（接线层：真实消息路径拖动 → 松手落点必须是格点）");
+  {
+    widget.SetGrid(mf::GridSpec{3, 3});
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+    int stepX = 0, stepY = 0; bool fromShell = false;
+    widget.GridStepForTest(&stepX, &stepY, &fromShell);
+    Row(L"     实测格步长=" + std::to_wstring(stepX) + L"x" + std::to_wstring(stepY) +
+        L"  fromShell=" + (fromShell ? L"1（LVM_GETITEMSPACING）" : L"0（回退常量）"));
+    Check(L"格步长有效（> 0）", stepX > 0 && stepY > 0,
+          L"step=" + std::to_wstring(stepX) + L"x" + std::to_wstring(stepY));
+
+    const RECT wa = mf::WorkAreaForPoint(POINT{0, 0});
+    const int iconPx = mf::DipToPx(96, dpi);
+    const HWND h = widget.hwnd();
+
+    auto lParamFor2 = [](POINT sc, HWND hw) -> LPARAM {
+      POINT c = sc;
+      ScreenToClient(hw, &c);
+      return (LPARAM)(((unsigned short)(unsigned short)c.y << 16) | (unsigned short)c.x);
+    };
+    auto pump2 = [&](int ms) {
+      const DWORD t0 = GetTickCount();
+      while (GetTickCount() - t0 < (DWORD)ms) {
+        MSG m{};
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+        Sleep(4);
+      }
+    };
+
+    // 起点：图标块（实时坐标）
+    const POINT iconPt{widget.layout().icon.left + 4, widget.layout().icon.top + 4};
+    PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor2(iconPt, h));
+    pump2(30);
+    // 拖一段**故意不是格点整数倍**的位移（137, 211），这样"吸附"与"不吸附"结果必然不同
+    const POINT midPt{iconPt.x + 137, iconPt.y + 211};
+    PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, lParamFor2(midPt, h));
+    pump2(40);
+    // 松手前先记下"拖动中的自由位置"（应当是**非格点**，证明拖动阶段确实没吸附）
+    const POINT duringDrag = widget.hasAnchorForTest() ? widget.anchorForTest() : POINT{0, 0};
+    // 用产品的吸附函数算出"松手后应该在哪"（同一时刻的同一输入）
+    const POINT expect = widget.SnapForTest(duringDrag);
+
+    PostMessageW(h, WM_LBUTTONUP, 0, lParamFor2(midPt, h));
+    pump2(80);
+
+    const POINT after = widget.hasAnchorForTest() ? widget.anchorForTest() : POINT{-1, -1};
+    const bool onGrid = (after.x >= 0) && ((after.x - wa.left) % stepX == 0) &&
+                        ((after.y - wa.top) % stepY == 0);
+    Check(L"拖动中自由跟手（未吸附，位置不是格点）",
+          !(((duringDrag.x - wa.left) % stepX == 0) && ((duringDrag.y - wa.top) % stepY == 0)),
+          L"拖动中=(" + std::to_wstring(duringDrag.x) + L"," + std::to_wstring(duringDrag.y) + L")");
+    Check(L"松手后锚点落在格点上（误差 0px）", onGrid,
+          L"落点=(" + std::to_wstring(after.x) + L"," + std::to_wstring(after.y) + L") step=" +
+              std::to_wstring(stepX) + L"x" + std::to_wstring(stepY) + L" 工作区原点=(" +
+              std::to_wstring(wa.left) + L"," + std::to_wstring(wa.top) + L")");
+    Check(L"松手落点 == 产品吸附函数的结果（接线已接上）",
+          after.x == expect.x && after.y == expect.y,
+          L"实际=(" + std::to_wstring(after.x) + L"," + std::to_wstring(after.y) + L") 期望=(" +
+              std::to_wstring(expect.x) + L"," + std::to_wstring(expect.y) + L")");
+    Check(L"吸附后图标仍完整可见（不越工作区）",
+          after.x >= wa.left && after.y >= wa.top && after.x + iconPx <= wa.right &&
+              after.y + iconPx <= wa.bottom,
+          L"icon=(" + std::to_wstring(after.x) + L"," + std::to_wstring(after.y) + L")+" +
+              std::to_wstring(iconPx) + L" work=" + RectStr(wa));
+    // 负向：吸附**不得**把位置留在拖动中的那个非格点上（否则等于没吸附）
+    Check(L"吸附确实移动了位置（不是原样留在拖动落点）",
+          !(after.x == duringDrag.x && after.y == duringDrag.y),
+          L"拖动中=(" + std::to_wstring(duringDrag.x) + L"," + std::to_wstring(duringDrag.y) +
+              L") 吸附后=(" + std::to_wstring(after.x) + L"," + std::to_wstring(after.y) + L")");
+    // 幂等：已在格点上时再吸附一次必须**不动**（否则拖动会在格点间抖动）
+    {
+      const POINT again = widget.SnapForTest(after);
+      Check(L"吸附幂等（已在格点上再吸附不动）", again.x == after.x && again.y == after.y,
+            L"再吸附=(" + std::to_wstring(again.x) + L"," + std::to_wstring(again.y) + L")");
+    }
+
+    // ---- S7：吸附前后定序截图 ----
+    //  ⚠⚠ 夹具教训（当场抓到，同族第九次）：第一版用 `RenderToSurface` 渲染两张——
+    //    **两张 PNG 的 sha256 完全相同**。原因：RenderToSurface 渲染的是**挂件内容**
+    //    （收起态 = 96×96 图标块），**与窗口在桌面上的位置无关** ⇒ "吸附前后"在画面上
+    //    没有任何区别。拿同一张图冒充前后对比 = 假证据（门禁假绿同族）。
+    //  ⇒ 修法：改用 `CaptureRegionToPng` 抓**桌面区域**（含壁纸/周边）——
+    //    挂件在区域内的**相对位置**才体现"吸附前 vs 吸附后"。
+    //  ⚠ ShotCapture.h 警告：反复 Init/Shutdown DXGI duplication 可能拿到全 0 空帧
+    //    （B1 复检实测）⇒ 抓完必须验证"内容非空"且"两张图确实不同"，否则如实记 SKIP。
+    {
+      // 覆盖两个锚点位置的最小区域（留 60px 余量；两锚点 (422,467)/(380,512) + 图标 120px）
+      const int rl = std::min(duringDrag.x, after.x) - 60;
+      const int rt = std::min(duringDrag.y, after.y) - 60;
+      const int rr = std::max(duringDrag.x, after.x) + iconPx + 60;
+      const int rb = std::max(duringDrag.y, after.y) + iconPx + 60;
+      const RECT region{rl, rt, rr, rb};
+
+      // ① 吸附前：把挂件摆回拖动中的自由位置（走产品路径 DragBy）
+      widget.DragBy(POINT{duringDrag.x - widget.rect().left, duringDrag.y - widget.rect().top});
+      std::wstring err1;
+      const std::wstring png1 = dir + L"\\snap-01-吸附前(拖动中自由位置).png";
+      const bool ok1 = CaptureRegionToPng(widget.hwnd(), region, png1, &err1);
+
+      // ② 吸附后：走产品吸附路径（与松手完全一致）
+      const POINT snapped = widget.SnapForTest(duringDrag);
+      widget.DragBy(POINT{snapped.x - widget.rect().left, snapped.y - widget.rect().top});
+      std::wstring err2;
+      const std::wstring png2 = dir + L"\\snap-02-吸附后(落在格点).png";
+      const bool ok2 = CaptureRegionToPng(widget.hwnd(), region, png2, &err2);
+
+      Check(L"吸附前截图落盘（桌面区域）", ok1, ok1 ? png1 : (L"失败: " + err1));
+      Check(L"吸附后截图落盘（桌面区域）", ok2, ok2 ? png2 : (L"失败: " + err2));
+      if (ok1 && ok2) {
+        // 反"假证据"断言：两张图**必须不同**（否则又是同一张图冒充前后对比）
+        auto shaOf = [](const std::wstring& p) -> std::wstring {
+          HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+          if (h == INVALID_HANDLE_VALUE) return L"";
+          std::string buf;
+          char tmp[4096]; DWORD rd = 0;
+          while (ReadFile(h, tmp, sizeof(tmp), &rd, nullptr) && rd) buf.append(tmp, rd);
+          CloseHandle(h);
+          // 轻量校验：字节数 + 首尾内容（真哈希交给人眼/外部工具；这里只要"不同"这个判据）
+          wchar_t b[64]{};
+          _snwprintf_s(b, _TRUNCATE, L"size=%zu", buf.size());
+          return b;
+        };
+        auto bytesOf = [](const std::wstring& p) -> long long {
+          WIN32_FILE_ATTRIBUTE_DATA fa{};
+          if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &fa)) return -1;
+          return ((long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        };
+        // 逐字节比对（两张 400x400 桌面截图，若逐位相同 = 夹具坏，必须如实报红）
+        auto identical = [&]() -> bool {
+          HANDLE h1 = CreateFileW(png1.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+          HANDLE h2 = CreateFileW(png2.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                  OPEN_EXISTING, 0, nullptr);
+          if (h1 == INVALID_HANDLE_VALUE || h2 == INVALID_HANDLE_VALUE) {
+            if (h1 != INVALID_HANDLE_VALUE) CloseHandle(h1);
+            if (h2 != INVALID_HANDLE_VALUE) CloseHandle(h2);
+            return false;
+          }
+          bool same = true; char b1[4096], b2[4096]; DWORD n1 = 0, n2 = 0;
+          do {
+            ReadFile(h1, b1, sizeof(b1), &n1, nullptr);
+            ReadFile(h2, b2, sizeof(b2), &n2, nullptr);
+            if (n1 != n2) { same = false; break; }
+            for (DWORD i = 0; i < n1; ++i) { if (b1[i] != b2[i]) { same = false; break; } }
+            if (!same) break;
+          } while (n1 > 0);
+          CloseHandle(h1); CloseHandle(h2);
+          return same;
+        };
+        Check(L"吸附前后两张截图确实不同（反假证据）", !identical(),
+              L"吸附前=" + std::to_wstring(bytesOf(png1)) + L" 字节  吸附后=" +
+                  std::to_wstring(bytesOf(png2)) + L" 字节（逐字节相同 ⇒ 必须报红）");
+      }
+    }
   }
 
   // ================= ⑥-c 展开方向自动翻转（用户试用当场发现"不翻转"） =================

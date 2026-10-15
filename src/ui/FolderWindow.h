@@ -124,6 +124,22 @@ class FolderWindow {
   // 程序化拖动（探针用；等价于"按下→移动→抬起"，但不依赖真实光标）
   void DragBy(POINT screenDelta);
 
+  // ---- B4i（v7 新增 · 验收 A25）：吸附的**可观测**入口（供探针）----
+  // 为什么必须留这两个：
+  //   ① 门禁 0 实测抓到一个真实盲区 —— 把"松手时吸附"从产品里删掉后，**所有既有断言仍全绿**
+  //      （因为既有断言只测"位置变了没有"，不测"是否落在格点上"）。属 KI-088 同族第八次。
+  //   ② 要让探针能断言"吸附真的发生了"，就得能拿到：
+  //        · 当前锚点（lastPos_）——判断它是否落在格点上；
+  //        · 本轮查询到的格步长 ——否则探针得自己去查桌面（会把系统状态耦合进判定）。
+  POINT anchorForTest() const { return lastPos_; }
+  bool hasAnchorForTest() const { return hasLastPos_; }
+  // 走**与产品完全相同**的吸附路径（SnapThenClamp），返回吸附结果但不改状态 ——
+  //   这样探针既能断言"产品的吸附函数在当前步长下会给出什么"，
+  //   又能与"松手后实际落在哪"对照（两者不一致 ⇒ 接线没接上）。
+  POINT SnapForTest(POINT want) const;
+  // 当前生效的格步长（产品查询缓存的结果；失败时是回退值）
+  void GridStepForTest(int* cx, int* cy, bool* fromShell) const;
+
   // 渲染帧计数 —— **静止时必须为 0**（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
   // 当前布局（探针断言用）

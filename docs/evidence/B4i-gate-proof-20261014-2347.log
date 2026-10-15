@@ -1,0 +1,36 @@
+# B4i · 门禁 0 双向证明（吸附：数学层 + 接线层）
+时间: 2026-10-14 23:47
+LayoutEngine.cpp 原 sha256: D147220C9E2454749B3D5422160DAC68D7F96CD0D5B5F71C373F6631B61EE9EC
+FolderWindow.cpp 原 sha256: 7C2A63292725DBFA6DCD99F5A7C90A2A91680038B3037963B792B33EFE368204
+--- 原始输出开始 ---
+
+## 实验组 ①：LayoutEngine::SnapAnchorToGrid → 恒等（模拟"没实现吸附"）
+  已注入：SnapAnchorToGrid 开头直接 return pos
+[sab1] 构建 exit=0  stderr=0 字节  真的重编译=是
+  --test-layout exit=2
+    | checks=41 fail=10
+    | 结论: fail
+    非自证 FAIL 行数 = 10
+    | FAIL (40,60) → 最近格点 (0,0)  实测=(40,60) 期望=(0,0)
+    | FAIL (60,70) → 最近格点 (95,128)  实测=(60,70) 期望=(95,128)
+    | FAIL (140,180) → (95,128)  实测=(140,180) 期望=(95,128)
+    | FAIL (150,200) → (190,256)  实测=(150,200) 期望=(190,256)
+  ① 结论: pass（破坏确实被报红）
+
+## 实验组 ②：FolderWindow 松手时**不吸附**（模拟"契约未接线"）
+  已注入：松手分支改用 lastPos_（不吸附）
+[sab2] 构建 exit=0  stderr=0 字节  真的重编译=是
+  --test-widget exit=2（用于检查接线层是否已被覆盖）
+  ② 结论: pass（接线层破坏被报红）
+
+## 还原（sha256 必须逐字节一致 + touch 强制重编译）
+  LayoutEngine.cpp 还原后 sha256: D147220C9E2454749B3D5422160DAC68D7F96CD0D5B5F71C373F6631B61EE9EC  一致=True
+  FolderWindow.cpp 还原后 sha256: 7C2A63292725DBFA6DCD99F5A7C90A2A91680038B3037963B792B33EFE368204  一致=True
+  已 touch 两个源文件（遵 KI-080）
+[restored] 构建 exit=0  stderr=0 字节  真的重编译=是
+  还原后 --test-layout exit=0
+    | checks=41 fail=0
+    | 结论: pass
+  还原后结论: pass（全绿）
+--- 原始输出结束 ---
+结论: pass（破坏必红 · 还原必绿 两端成立）

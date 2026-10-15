@@ -108,6 +108,27 @@ class LayoutEngine {
     return (int)((dip * (double)dpi / 96.0) + (((dip * (double)dpi / 96.0) >= 0) ? 0.5 : -0.5));
   }
 
+  // ---- B4i（v7 新增 · 验收 A25）：桌面网格吸附 ----
+  //
+  // 语义（设计-v6 §3「拖动落点」+ §7.7）：
+  //   拖动中**自由跟手**；**松手时**把锚点吸附到最近的桌面格点；吸附后图标仍须**完整可见**。
+  //
+  // 三条刻意的设计：
+  //   ① **纯函数**：不查桌面、不碰窗口 —— 步长由调用方传进来（来自 DesktopGrid）。
+  //      这样"吸附数学"能被 `--test-layout` 无窗口逐条断言（与 LayoutEngine 既有风格一致）。
+  //   ② **先吸附、再收窄到"仍能完整可见"的格点范围**（规则②）——而不是"先吸附再看要不要 clamp"。
+  //      后者会破坏对齐（clamp 到非格点位置），与前一条规则自相矛盾。
+  //   ③ **不修改** `ClampAnchorToWorkArea` 的既有语义：它仍是最后一道防线（见 FolderWindow）。
+  //
+  // 规则（逐条可断言，B4i-计划 §S3）：
+  //   ① `snap(v) = origin + round((v - origin) / step) * step`，`origin = work.left/top`
+  //   ② 允许的格点范围 = 使 `[x, x+iconPx) ⊂ work` 的那些格点；结果再收窄进此范围
+  //   ③ `step <= 0` → 原样返回（调用方已回退常量）；`work` 比 `iconPx` 还小 → 返回 work 左上角
+  //
+  // 参数：pos = 目标锚点（物理像素，图标左上角）；iconPx = 图标边长（px）；
+  //       work = 工作区（物理像素）；stepX/stepY = 格步长（px，来自 DesktopGrid）。
+  static POINT SnapAnchorToGrid(POINT pos, int iconPx, const RECT& work, int stepX, int stepY);
+
   static LayoutResult Compute(const LayoutInput& in);
 };
 

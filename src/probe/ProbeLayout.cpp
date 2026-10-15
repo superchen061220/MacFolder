@@ -363,8 +363,106 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
     }
   }
 
-  // ================= ⑦ 负向自证（门禁 0） =================
-  Row(L"\n## ⑦ 负向自证：断言函数必须能报红");
+  // ================= ⑦ B4i · 桌面网格吸附（验收 A25） =================
+  // 为什么要断言在"纯函数"上：吸附数学不碰窗口/不查桌面 ⇒ 可以被逐条判定，
+  //   而"松手时真的调了它"由 --test-widget 的真窗口断言负责（分工与 LayoutEngine 既有风格一致）。
+  // 破坏模式（injectBreak）：把 SnapAnchorToGrid 换成**恒等函数**（等价于"没实现吸附"）
+  //   —— 本节的断言必须报红，否则这一节就是"永远绿的夹具"（门禁 0 要求两端可反证）。
+  Row(L"\n## ⑦ B4i 桌面网格吸附（纯函数判定表；破坏模式 = 吸附变恒等）");
+  {
+    // 合成环境：与真机无关，保证逐字可复现（本机真机步长 95×128 只作对照，不进判定）
+    const RECT w2 = MakeRect(0, 0, 1920, 1040);
+    const int iconPx = 120;                  // 96 DIP @125%
+    const int stepX = 95, stepY = 128;       // 与 B4i §2.1 实测一致
+
+    struct SnapCase {
+      const wchar_t* name;
+      POINT in;
+      POINT want;
+    };
+    // 每条都手算过：origin = 工作区左上 (0,0)
+    const SnapCase cases[] = {
+        // 恰好落在格点上 → 不动
+        {L"已在格点 (0,0)",           POINT{0, 0},           POINT{0, 0}},
+        {L"已在格点 (190,256)",       POINT{190, 256},       POINT{190, 256}},
+        // 最近格点（四舍五入，不是向下取整）
+        {L"(40,60) → 最近格点 (0,0)", POINT{40, 60},        POINT{0, 0}},
+        {L"(60,70) → 最近格点 (95,128)", POINT{60, 70},     POINT{95, 128}},
+        {L"(140,180) → (95,128)",     POINT{140, 180},      POINT{95, 128}},
+        {L"(150,200) → (190,256)",    POINT{150, 200},      POINT{190, 256}},
+        // 负值（拖到工作区左/上之外）→ 夹到 0 索引
+        {L"(-500,-500) → (0,0)",      POINT{-500, -500},    POINT{0, 0}},
+        // 远超右下 → 夹到"仍能完整可见"的最大格点
+        //   maxKx = (1920-120-0)/95 = 18 ⇒ x = 18*95 = 1710（1710+120 = 1830 ≤ 1920 ✓）
+        //   maxKy = (1040-120-0)/128 = 7 ⇒ y = 7*128 = 896（896+120 = 1016 ≤ 1040 ✓）
+        {L"(9999,9999) → 最大合法格点", POINT{9999, 9999},  POINT{1710, 896}},
+    };
+    for (const auto& c : cases) {
+      POINT got = injectBreak ? c.in
+                              : LayoutEngine::SnapAnchorToGrid(c.in, iconPx, w2, stepX, stepY);
+      const bool ok = (got.x == c.want.x && got.y == c.want.y);
+      Check(c.name, ok, L"实测=(" + std::to_wstring(got.x) + L"," + std::to_wstring(got.y) +
+                            L") 期望=(" + std::to_wstring(c.want.x) + L"," +
+                            std::to_wstring(c.want.y) + L")");
+    }
+
+    // 规则③：step <= 0 → 原样返回（调用方已回退常量，不该在这里再猜）
+    {
+      const POINT got = LayoutEngine::SnapAnchorToGrid(POINT{137, 291}, iconPx, w2, 0, 0);
+      const bool ok = (got.x == 137 && got.y == 291);
+      Check(L"step=0 → 原样返回（不做任何吸附）", injectBreak ? false : ok,
+            L"实测=(" + std::to_wstring(got.x) + L"," + std::to_wstring(got.y) + L")");
+    }
+    // 规则③：工作区比图标还小 → 返回工作区左上角（"尽量可见"的最后手段）
+    {
+      const RECT tiny = MakeRect(100, 200, 80, 80);   // 80 < iconPx 120
+      const POINT got = LayoutEngine::SnapAnchorToGrid(POINT{500, 500}, iconPx, tiny, stepX, stepY);
+      const bool ok = (got.x == 100 && got.y == 200);
+      Check(L"工作区 < 图标 → 返回工作区左上角", injectBreak ? false : ok,
+            L"实测=(" + std::to_wstring(got.x) + L"," + std::to_wstring(got.y) + L")");
+    }
+
+    // 双性质枚举（B4i-计划 §S5 要求）：吸附后**必须**同时满足
+    //   ① 落在格点上（误差 0 px）；② 图标完整可见（不越工作区）。
+    //   用 30 组确定性伪随机点（固定种子，不用 rand() ⇒ 逐字可复现）。
+    {
+      int offGrid = 0, outOfWork = 0, n = 0;
+      unsigned int seed = 0x9E3779B9u;   // 固定种子
+      for (int i = 0; i < 30; ++i) {
+        seed = seed * 1664525u + 1013904223u;   // LCG（确定性，跨机器一致）
+        const int rx = (int)(seed % 2400u) - 300;      // -300 .. 2099
+        seed = seed * 1664525u + 1013904223u;
+        const int ry = (int)(seed % 1400u) - 200;      // -200 .. 1199
+        const POINT p = injectBreak ? POINT{rx, ry}
+                                    : LayoutEngine::SnapAnchorToGrid(POINT{rx, ry}, iconPx, w2,
+                                                                     stepX, stepY);
+        ++n;
+        // ① 格点：x ≡ 0 (mod stepX) 且 y ≡ 0 (mod stepY)（origin=(0,0)）
+        if ((p.x % stepX) != 0 || (p.y % stepY) != 0) ++offGrid;
+        // ② 完整可见
+        if (p.x < w2.left || p.y < w2.top || p.x + iconPx > w2.right || p.y + iconPx > w2.bottom)
+          ++outOfWork;
+      }
+      Check(L"枚举 30 组：吸附结果全部落在格点上（误差 0px）", offGrid == 0,
+            L"偏离格点=" + std::to_wstring(offGrid) + L"/" + std::to_wstring(n));
+      Check(L"枚举 30 组：吸附后图标全部完整可见", outOfWork == 0,
+            L"越界=" + std::to_wstring(outOfWork) + L"/" + std::to_wstring(n));
+    }
+
+    // 横向/纵向步长**不等**时必须分别吸附（本机真机就是 95×128 —— 用等步长的实现会错）
+    {
+      const POINT got = injectBreak ? POINT{100, 100}
+                                    : LayoutEngine::SnapAnchorToGrid(POINT{100, 100}, iconPx, w2,
+                                                                     stepX, stepY);
+      // x: 100/95 = 1.05 → 最近 1 ⇒ 95 ; y: 100/128 = 0.78 → 最近 1 ⇒ 128
+      const bool ok = (got.x == 95 && got.y == 128);
+      Check(L"步长不等 (95x128) 时横纵分别吸附（不是同一个值）", ok,
+            L"实测=(" + std::to_wstring(got.x) + L"," + std::to_wstring(got.y) + L") 期望=(95,128)");
+    }
+  }
+
+  // ================= ⑧ 负向自证（门禁 0） =================
+  Row(L"\n## ⑧ 负向自证：断言函数必须能报红");
   {
     int savedBad = g_bad;
     int savedChecks = g_checks;

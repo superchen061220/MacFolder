@@ -186,4 +186,54 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   return out;
 }
 
+// ---- B4i：桌面网格吸附（验收 A25）----
+// 头文件已写全语义与三条设计取舍，这里只讲"为什么这样算"：
+//
+// ① 原点取**工作区左上角**（决策 D-f）。理由：`LVM_GETITEMSPACING` 只给**步长**、不给相位；
+//    要拿真实相位必须 `LVM_GETITEMPOSITION`（跨进程写指针）或 `IFolderView` —— 前者破红线。
+//    ⇒ 取一个**确定的、可复现的**原点，并把"与桌面已有图标差几像素"如实记进 B4i §R2 风险。
+// ② 横向/纵向分别吸附（步长本来就可能不等：实测本机 95×128）。
+// ③ 收窄方式：先算出"最近格点"，再把它夹到**合法格点范围**内。合法范围用整数索引表达，
+//    避免"先算像素再 clamp 到非格点"破坏对齐（那正是规则②要防的）。
+POINT LayoutEngine::SnapAnchorToGrid(POINT pos, int iconPx, const RECT& work, int stepX, int stepY) {
+  POINT out = pos;
+
+  // 规则③：步长非法 → 原样返回（调用方已回退常量，不该在这里再猜）
+  if (stepX <= 0 || stepY <= 0) return out;
+
+  const int wl = (int)work.left, wt = (int)work.top;
+  const int wr = (int)work.right, wb = (int)work.bottom;
+
+  // 规则③：工作区比图标还小 → 无合法位置，返回工作区左上角（"尽量可见"的最后手段）
+  const int availW = wr - wl;
+  const int availH = wb - wt;
+  if (availW < iconPx || availH < iconPx) {
+    out.x = wl;
+    out.y = wt;
+    return out;
+  }
+
+  // 规则②：合法格点索引范围。锚点 x 落在 [wl + k*stepX, wl + k*stepX + stepX) 内都吸附到同一点；
+  //   要求整块图标完整可见 ⇒ x ∈ [wl, wr - iconPx]。
+  //   最大合法索引 = floor((wr - iconPx - wl) / stepX)（≥0，因为 availW ≥ iconPx）。
+  const int maxKx = (wr - iconPx - wl) / stepX;
+  const int maxKy = (wb - iconPx - wt) / stepY;
+
+  // 最近格点索引（四舍五入到最近整数格；负数索引会在下一步被夹回 0）
+  const double kxRaw = ((double)pos.x - wl) / (double)stepX;
+  const double kyRaw = ((double)pos.y - wt) / (double)stepY;
+  long long kx = (long long)std::floor(kxRaw + 0.5);
+  long long ky = (long long)std::floor(kyRaw + 0.5);
+
+  // 夹进合法范围（**先吸附再收窄**，保证"吸附"与"完整可见"同时成立）
+  if (kx < 0) kx = 0;
+  if (ky < 0) ky = 0;
+  if (kx > maxKx) kx = maxKx;
+  if (ky > maxKy) ky = maxKy;
+
+  out.x = wl + (int)(kx * stepX);
+  out.y = wt + (int)(ky * stepY);
+  return out;
+}
+
 }  // namespace mf

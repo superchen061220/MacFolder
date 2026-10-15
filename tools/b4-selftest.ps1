@@ -53,6 +53,7 @@ if (Test-Path -LiteralPath $rep) {
   Check '汇总行存在且 fail=0' ($null -ne $sum -and $sum.Groups[2].Value -eq '0') $sum.Value
   $checks = if ($sum) { [int]$sum.Groups[1].Value } else { 0 }
   Check '断言数 ≥ 25（防"表被截断"）' ($checks -ge 25) "checks=$checks"
+  # ↑ 25 是 B4 切片 1 的历史下界（保守）；B4i 之后另有更贴近当前实测的下界断言（见下方 ≥38）
   Check '结论为 pass' ($t -match '结论: pass') ''
 
   # 契约值必须**逐字出现**在报告里（不是"看起来对"）
@@ -63,6 +64,15 @@ if (Test-Path -LiteralPath $rep) {
   Check '翻转边界两侧都测到（352 不翻 / 351 翻）' (($t -match '空间恰好 352 → 不翻转') -and ($t -match '空间 351（少 1px）→ 翻转为向上')) ''
   Check '避让矩阵 30 用例、越界 0' ($t -match '用例=30 越界=0') ''
   Check '避让矩阵 30 用例、遮挡 0' ($t -match '用例=30 遮挡=0') ''
+  # ↓ B4i（v7 新增 · 验收 A25）：吸附判定表必须真的在跑，且两类断言都在
+  #   （列进来是为了让"表被截断/断言被删"也能被发现，而不只是数总数）
+  Check '吸附：格点对齐断言出现' ($t -match 'B4i 桌面网格吸附') ''
+  Check '吸附：枚举 30 组格点误差 0' ($t -match '枚举 30 组：吸附结果全部落在格点上（误差 0px）\s+偏离格点=0/30') ''
+  Check '吸附：枚举 30 组完整可见' ($t -match '枚举 30 组：吸附后图标全部完整可见\s+越界=0/30') ''
+  Check '吸附：step=0 回退分支已断言' ($t -match 'step=0 → 原样返回（不做任何吸附）') ''
+  Check '吸附：工作区<图标 退化分支已断言' ($t -match '工作区 < 图标 → 返回工作区左上角') ''
+  Check '吸附：横纵步长不等时分别吸附' ($t -match '步长不等 \(95x128\) 时横纵分别吸附') ''
+  Check '断言数 ≥ 38（B4i 吸附断言已入表）' ($checks -ge 38) "checks=$checks"
   Check '内建负向自证已报红' ($t -match '负向自证：错误期望值确实被判红\s+已报红') ''
   # ⚠ 不能断言"报告里没有任何 FAIL 行"：报告里**本来就有**一条 FAIL —— 那是探针内建负向自证的
   #   故意错误（`FAIL [自证] 3x3 面板宽 = 999`），它必须存在。正确断言 = 除自证行外零 FAIL。
@@ -157,6 +167,8 @@ if (Test-Path -LiteralPath $wrep) {
   $wsum = [regex]::Matches($wt, 'checks=(\d+) fail=(\d+)') | Select-Object -Last 1
   Check '集成汇总 fail=0' ($null -ne $wsum -and $wsum.Groups[2].Value -eq '0') $wsum.Value
   Check '集成断言数 ≥ 35' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 35) $wsum.Value
+  # ↑ 35 是历史下界（保守）；B4i 之后另有更贴近当前实测的下界（见下方 ≥120）
+  Check '集成断言数 ≥ 120（B4i 接线断言已入表）' ($null -ne $wsum -and [int]$wsum.Groups[1].Value -ge 120) $wsum.Value
   Check '集成结论 pass' ($wt -match '结论: pass') ''
   foreach ($needle in @('收起态窗口 = 96 DIP', '展开态窗口 = 包围盒 324x440', '展开态锚点未动',
                         '命中：条目格', '命中：面板空白', '未命中：窗口外',
@@ -194,7 +206,18 @@ if (Test-Path -LiteralPath $wrep) {
                         # ↓ 键盘同根因（无焦点 ⇒ 收不到 WM_KEYDOWN）：前置条件 + 真实消息路径
                         '键盘前置条件：展开后有焦点（否则 WM_KEYDOWN 永不送达）',
                         '键盘真实消息路径：WM_KEYDOWN(''4'') → 第 4 项',
-                        '键盘真实消息路径：WM_KEYDOWN(Esc) → 收起')) {
+                        '键盘真实消息路径：WM_KEYDOWN(Esc) → 收起',
+                        # ↓ B4i（v7 新增 · 验收 A25）**接线层**断言 ——
+                        #   存在的理由：门禁 0 双向证明实测证明"删掉松手吸附后，此前所有拖动断言仍全绿"
+                        #   （它们只测位置变没变，不测是否落在格点上）。列进来是为了让"这几条被删掉"
+                        #   本身就能被门禁发现，而不是要等到下一次门禁 0 才暴露。
+                        'B4i 桌面网格吸附（接线层：真实消息路径拖动 → 松手落点必须是格点）',
+                        '拖动中自由跟手（未吸附，位置不是格点）',
+                        '松手后锚点落在格点上（误差 0px）',
+                        '松手落点 == 产品吸附函数的结果（接线已接上）',
+                        '吸附后图标仍完整可见（不越工作区）',
+                        '吸附确实移动了位置（不是原样留在拖动落点）',
+                        '吸附幂等（已在格点上再吸附不动）')) {
     Check ("集成断言出现: " + $needle) ($wt -match [regex]::Escape($needle)) ''
   }
   $wFail = @($wt -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })

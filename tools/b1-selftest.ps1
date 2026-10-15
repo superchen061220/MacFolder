@@ -132,24 +132,54 @@ if (Test-Path -LiteralPath $cfg) {
     ("存档=(" + $pos.x + "," + $pos.y + ") 默认=(200,200)")
 
   Write-Output ''
-  Write-Output '--- 往返验证：重启后应回到存档位置 ---'
+  Write-Output '--- 往返验证（B4i 后的契约，见 known-issues KI-093）---'
   $o3 = Join-Path $env:TEMP ('mf-b1-self3-' + [guid]::NewGuid().ToString('N').Substring(0,6) + '.txt')
   $p3 = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $o3
   Start-Sleep -Seconds 3
   $w3 = [MfWin]::FindByClass([uint32]$p3.Id, 'MacFolder.FolderWidget')
   Check '重启后挂件存在' ($w3 -ne [IntPtr]::Zero) ("hwnd=" + $w3)
-  if ($w3 -ne [IntPtr]::Zero) {
+  $first = $null
+  if ($w3 -ne [IntPtr]::Zero -and $movedTo) {
     $r3 = New-Object MfWin+RECT
     [MfWin]::GetWindowRect($w3, [ref]$r3) | Out-Null
-    # 自检与挂件都在同一 DPI 虚拟化下读，故两侧可比
-    $okX = [Math]::Abs($r3.Left - $movedTo[0]) -le 2
-    $okY = [Math]::Abs($r3.Top - $movedTo[1]) -le 2
-    Check '位置跨重启保持' ($okX -and $okY) `
-      ("重启前=(" + $movedTo[0] + "," + $movedTo[1] + ") 重启后=(" + $r3.Left + "," + $r3.Top + ")")
+    # ⚠ B4i（设计-v6 §3 ⑤ / A25 ⑤ / 决策 D-d）：存档位置**不在格点上**时，载入吸附是**一次性迁移**。
+    #   本自检用 SetWindowPos 直接摆窗口（绕过产品拖动路径）⇒ 存档值天然不在格点上，
+    #   因此"逐像素回到自检设的位置"这条旧断言已被 B4i **有意取代**（KI-093，用户选定方案①）。
+    #   新判据分两层，且都更硬：
+    #     ① 首次重启 = 最近格点吸附：迁移幅度必须 ≤ 一个格步长（物理 95×128 @120dpi，
+    #        虚拟化后 ≈76×103；取 130 留余量）—— 排除"位置被乱放/丢失"；
+    #     ② **二次重启起逐像素保持**（吸附幂等 ⇒ 固定点）—— 这才是"持久化没坏"的硬判据，
+    #        与旧的逐像素判据同样严格。
+    $migX = [Math]::Abs($r3.Left - $movedTo[0])
+    $migY = [Math]::Abs($r3.Top - $movedTo[1])
+    Check '首次重启：迁移幅度 ≤ 一个格步长（最近格点吸附，非乱放）' (($migX -le 130) -and ($migY -le 130)) `
+      ("自检设=(" + $movedTo[0] + "," + $movedTo[1] + ") 重启后=(" + $r3.Left + "," + $r3.Top + ") 位移=(" + $migX + "," + $migY + ")")
+    $first = @($r3.Left, $r3.Top)
   }
   [MfWin]::CloseAll([uint32]$p3.Id) | Out-Null
   Start-Sleep -Seconds 2
   Remove-Item -LiteralPath $o3 -Force -ErrorAction SilentlyContinue
+
+  # 二次重启：吸附幂等 ⇒ 位置必须**逐像素**保持（持久化链路的硬判据，不因 B4i 放宽）
+  if ($null -ne $first) {
+    $o4 = Join-Path $env:TEMP ('mf-b1-self4-' + [guid]::NewGuid().ToString('N').Substring(0,6) + '.txt')
+    $p4 = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $o4
+    Start-Sleep -Seconds 3
+    $w4 = [MfWin]::FindByClass([uint32]$p4.Id, 'MacFolder.FolderWidget')
+    Check '二次重启挂件存在' ($w4 -ne [IntPtr]::Zero) ("hwnd=" + $w4)
+    if ($w4 -ne [IntPtr]::Zero) {
+      $r4 = New-Object MfWin+RECT
+      [MfWin]::GetWindowRect($w4, [ref]$r4) | Out-Null
+      # 自检与挂件都在同一 DPI 虚拟化下读，故两侧可比（±2px 容差沿用原断言口径）
+      $okX = [Math]::Abs($r4.Left - $first[0]) -le 2
+      $okY = [Math]::Abs($r4.Top - $first[1]) -le 2
+      Check '位置跨重启保持（吸附幂等后逐像素）' ($okX -and $okY) `
+        ("第一次重启=(" + $first[0] + "," + $first[1] + ") 第二次重启=(" + $r4.Left + "," + $r4.Top + ")")
+    }
+    [MfWin]::CloseAll([uint32]$p4.Id) | Out-Null
+    Start-Sleep -Seconds 2
+    Remove-Item -LiteralPath $o4 -Force -ErrorAction SilentlyContinue
+  }
 }
 Remove-Item -LiteralPath $o1, $o2 -Force -ErrorAction SilentlyContinue
 
