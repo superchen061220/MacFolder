@@ -276,10 +276,32 @@ int RunTestWidget(const std::wstring& outDir) {
           std::wstring(L"changed=") + (ch ? L"1" : L"0"));
   }
   RECT r1 = widget.rect();
-  const int expW = mf::DipToPx(324, dpi);
-  const int expH = mf::DipToPx(440, dpi);
-  Check(L"展开态窗口 = 包围盒 324x440", (r1.right - r1.left) == expW && (r1.bottom - r1.top) == expH,
-        L"实测=" + RectStr(r1) + L" 期望=" + std::to_wstring(expW) + L"x" + std::to_wstring(expH));
+  // ---- 2026-10-15：本断言原先把 Down 方向的 324x440 写死 ⇒ 默认方向一改就假红（实测 535x420）。
+  //   改为**两条方向无关 / 方向感知**的判据，既更严格也不再绑死某个默认值：
+  //     ① 窗口尺寸 == layout.widget 尺寸（**与方向无关**，且正是"渲染原点一致"的前提）；
+  //     ② 窗口尺寸 == UI-v3 §6 公式按**当前方向**算出的值（方向感知，覆盖契约本身）。
+  {
+    const auto& l0 = widget.layout();
+    const int wantW = l0.widget.right - l0.widget.left;
+    const int wantH = l0.widget.bottom - l0.widget.top;
+    Check(L"展开态窗口尺寸 == 并集包围盒尺寸（与展开方向无关）",
+          (r1.right - r1.left) == wantW && (r1.bottom - r1.top) == wantH,
+          L"实测=" + RectStr(r1) + L" widget=" + RectStr(l0.widget));
+  }
+  {
+    // UI-v3 §6：向下 = max(面板宽,96) × (96+8+面板高)；向右 = (96+8+面板宽) × max(96,面板高)
+    const int icon = mf::LayoutEngine::kIconDip;          // 96
+    const int gap = mf::LayoutEngine::kAnchorGapDip;      // 8
+    const int pw = mf::LayoutEngine::PanelWidthDip(3);    // 324
+    const int ph = mf::LayoutEngine::PanelHeightDip(3);   // 336
+    const bool isRight = (widget.expandDir() == mf::ExpandDir::Right);
+    const int fW = mf::DipToPx(isRight ? (icon + gap + pw) : std::max(pw, icon), dpi);
+    const int fH = mf::DipToPx(isRight ? std::max(icon, ph) : (icon + gap + ph), dpi);
+    Check(L"展开态窗口尺寸 == UI-v3 §6 公式（按当前展开方向）",
+          (r1.right - r1.left) == fW && (r1.bottom - r1.top) == fH,
+          L"方向=" + std::wstring(isRight ? L"right" : L"down") + L" 实测=" + RectStr(r1) +
+              L" 公式=" + std::to_wstring(fW) + L"x" + std::to_wstring(fH));
+  }
   // ⚠ 窗口位置必须**等于并集包围盒**（不是锚点）：渲染器的画面原点就是 layout.widget，
   //   二者不一致会导致整张图平移 —— 用户截图实证的"向上翻转后面板只剩一行可见"就是这个。
   {
@@ -1265,6 +1287,10 @@ int RunTestWidget(const std::wstring& outDir) {
     };
 
     // ① 拖到**工作区底部**：锚点贴底 → 下方空间必然不足 → 必须翻转为向上
+    //   ⚠ 2026-10-15：本段验的是 **Down 方向特有的翻转**。原先它依赖"默认就是 Down"，
+    //     而默认已改为 Right（D28）⇒ 断言假红（实测 flipReason 为空）。
+    //     ⇒ 这里**显式**设成 Down：断言测的是"Down 的翻转契约"，与默认值解耦。
+    widget.SetExpandDir(mf::ExpandDir::Down);
     {
       const int tx = wa.left + 200;
       const int ty = wa.bottom - iconPx - 4;      // 贴底（留 4px）
@@ -1299,6 +1325,8 @@ int RunTestWidget(const std::wstring& outDir) {
             L"win=" + RectStr(wr) + L" work=" + RectStr(wa));
     }
     // ② 拖回**工作区顶部**：下方空间充足 → 必须向下展开
+    //   ⚠ 同上：本段验的是 **Down 方向**的落位（面板在下方），故显式设 Down，不依赖默认值。
+    widget.SetExpandDir(mf::ExpandDir::Down);
     {
       const int tx = wa.left + 200;
       const int ty = wa.top + 8;
@@ -1313,11 +1341,10 @@ int RunTestWidget(const std::wstring& outDir) {
                 std::to_wstring(lay.icon.bottom));
     }
     // ③ 拖到**右侧边缘**：横向空间不足。
-    //   ⚠ 期望值要选对：`FolderWindow` 硬编码 `ExpandDir::Down`（设计 §3 默认方向 D1），
-    //     而"右对齐翻转"只对 `ExpandDir::Right` 生效（LayoutEngine.cpp:80-87）——
-    //     在 down 方向下横向不足走的是**四边 clamp**，效果等价（面板完整可见）。
-    //     首版断言期望 flip=RightAlign 是**选错了期望**（实测 flip 为空、panel.right 正好贴 1920）。
-    //     故这里断言**结果**（面板完整可见 + 不遮挡图标 + 锚点未动），不断言路径。
+    //   ⚠ 2026-10-15：本段 ①② 已显式把方向设为 Down，故这里仍在 Down 下运行 ——
+    //     而"右对齐翻转"只对 `Right` 生效 ⇒ 横向不足走的是**四边 clamp**，效果等价（面板完整可见）。
+    //     （首版曾断言期望 flip=RightAlign，属**选错期望**：实测 flip 为空、panel.right 正好贴边。）
+    //     ⇒ 本段只断言**结果**（面板完整可见 + 不遮挡图标 + 锚点未动），不断言路径；与方向解耦。
     {
       const int tx = wa.right - iconPx - 4;
       const int ty = wa.top + 200;
@@ -1340,6 +1367,9 @@ int RunTestWidget(const std::wstring& outDir) {
     }
     // ④ **拖出屏幕边界**必须被夹住（用户试用实测：图标可以拖到屏幕外 → "没有屏幕边界概念"）
     {
+      // 复位为**产品默认方向**：上面 ①② 为验 Down 特有翻转而显式设过 Down，
+      //   不还原会让后续段落（假定默认方向）与真机行为不一致。
+      widget.SetExpandDir(mf::ExpandDir::Right);
       widget.SetExpanded(false);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       RECT workNow = mf::WorkAreaForPoint(POINT{0, 0});
@@ -1865,7 +1895,24 @@ int RunTestWidget(const std::wstring& outDir) {
     widget.SetExpanded(true);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
     // 动画器此刻已停，显式让 RenderToSurface 走"生长"路径（与产品同一条路径）
+    // ⚠ 2026-10-15：**必须显式对齐"产品默认方向"**（kDefaultExpandDir），不能沿用
+    //   上一步遗留的方向 —— 实测曾因此渲出 Down 的定序帧（405x550），
+    //   而产品默认已是 Right（535x420）⇒ 夹具与产品分叉（KI-088/102/113 同族）。
+    widget.SetExpandDir(mf::FolderWindow::kDefaultExpandDir);
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
     widget.SetGrowAnimForTest(true);
+    // 定序帧尺寸必须与"产品默认方向"的包围盒一致（把上面那条分叉钉成断言）
+    {
+      const RECT wr = widget.rect();
+      const RECT wg = widget.layout().widget;
+      Check(L"生长定序帧按**产品默认方向**渲染（不是沿用遗留方向）",
+            (wr.right - wr.left) == (wg.right - wg.left) &&
+                (wr.bottom - wr.top) == (wg.bottom - wg.top) &&
+                widget.expandDir() == mf::FolderWindow::kDefaultExpandDir,
+            L"dir=" + std::wstring(widget.expandDir() == mf::ExpandDir::Right ? L"right" : L"down") +
+                L" 窗口=" + RectStr(wr) + L" widget=" + RectStr(wg));
+    }
     const double progs[] = {0.0, 0.25, 0.5, 0.75, 1.0};
     int grown = 0;
     std::vector<long long> areas;

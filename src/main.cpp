@@ -73,7 +73,8 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
-           bool hasLabelArg = false, bool animOff = false) {
+           bool hasLabelArg = false, bool animOff = false,
+           const std::wstring& expandDir = L"") {
   HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // 单实例：第二个实例把指令转给首实例后自己退出
@@ -121,6 +122,22 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
   if (animOff) {
     widget.SetForceAnimations(false);
     mf::Log::Info(L"RunApp: --no-anim 生效（显式关闭展开/收起动画）");
+  }
+
+  // ---- 展开方向（2026-10-15 新增 CLI；默认已改为 Right，见 D28）----
+  //   `--expand=down` / `--expand=right`：运行期覆盖，便于对照两种落位。
+  //   ⚠ 只支持 down/right 两向（LayoutEngine 的能力边界）；其它值**明确报错并保持默认**，
+  //     不静默忽略（否则用户以为设生效了、实际没变）。
+  if (!expandDir.empty()) {
+    if (expandDir == L"down") {
+      widget.SetExpandDir(mf::ExpandDir::Down);
+      mf::Log::Info(L"RunApp: --expand=down 生效（面板在块下方）");
+    } else if (expandDir == L"right") {
+      widget.SetExpandDir(mf::ExpandDir::Right);
+      mf::Log::Info(L"RunApp: --expand=right 生效（面板在块右侧）");
+    } else {
+      mf::Log::Error(L"RunApp: --expand 取值无效（只支持 down|right），保持默认 Right: " + expandDir);
+    }
   }
 
   // B4 切片 3：给挂件喂**真实条目 + 真实图标**（B6 之后改读配置；现在先让挂件有内容可动）。
@@ -318,12 +335,14 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --trial                 B4 停等点试用模式：默认展开 + 打印操作说明");
     mf::Log::Info(L"  --label=<名字>           B4k：设置收起态底部标签并持久化（空 = 隐藏标签）");
     mf::Log::Info(L"  --no-anim               显式关闭展开/收起动画（**默认是播放**，与系统「动画效果」无关）");
+    mf::Log::Info(L"  --expand=down|right     展开方向（**默认 right**；只支持这两向）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");
   } else {
     // B4k：--label 由 wWinMain 解析后传入（RunApp 拿不到 cl）
-    rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"));
+    rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"),
+                cl.Get(L"expand", L""));
   }
 
   mf::Log::Shutdown();
