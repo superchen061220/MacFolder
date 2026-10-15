@@ -50,16 +50,30 @@ constexpr int kBisectIters = 64; // 二分兜底迭代（1/2^64 远超 double �
 double Animator::Now() const { return clock_ ? clock_() : QpcNowMs(); }
 
 bool Animator::SystemAnimationsEnabled() {
+  // ⚠ 2026-10-15：本函数**只作诊断用途**（探针打印本机设置值），
+  //   **不再**参与"要不要播动画"的决策 —— 见 animationsEnabled() 的说明。
   BOOL enabled = TRUE;
-  // 查询失败时不降级：宁可照常动画，也不要因一次系统调用失败就把动画全关掉
   if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) return true;
   return enabled != FALSE;
 }
 
 bool Animator::animationsEnabled() const {
-  if (animEnabledOverride_ == 0) return false;
-  if (animEnabledOverride_ == 1) return true;
-  return SystemAnimationsEnabled();
+  // ---- 2026-10-15 口径变更（用户明确要求）：「不能自己做动画效果吗，为什么非要依赖 Windows」----
+  // 结论：**默认就是开**，与 Windows 的「动画效果」总开关**解耦**。
+  //
+  // 为什么这是对的（此前是错的）：
+  //   · 本挂件的展开动画**完全由我们自己实现** —— 自研的 `cubic-bezier` 反解（见下方 EaseWith）、
+  //     `QueryPerformanceCounter` 时基、`SetTimer` 驱动、自绘帧、`UpdateLayeredWindow` 合成。
+  //     **没有一处用到系统的动画设施**，因此"系统关了动画效果"在技术上并不妨碍我们播放。
+  //   · `SPI_GETCLIENTAREAANIMATION` 是**无障碍偏好**（用户嫌动画晃眼），它约束的是
+  //     **系统/标准控件**的动画。我们把它当成"我们也不能动"的硬闸门，属于**过度耦合**：
+  //     本机该开关为关 ⇒ 挂件**永远不播动画**，等于这个特性没做（用户原话"没有落地"）。
+  //   · 正确做法：**默认自己播**；想关的人用**显式**开关关（`--no-anim`）——
+  //     这也把"关掉"从"隐式跟随系统"变成"用户明确表达"。
+  //
+  // 保留显式覆盖（探针与 `--no-anim` 都用它）：0 = 强制关、1 = 强制开、其它 = 默认开。
+  if (animEnabledOverride_ >= 0) return animEnabledOverride_ != 0;
+  return true;
 }
 
 void Animator::SetAnimationsEnabledForTest(bool on) { animEnabledOverride_ = on ? 1 : 0; }

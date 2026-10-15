@@ -73,10 +73,16 @@ class Animator {
   // 对指定控制点求值：x = 时间进度 → 返回 y。这是 CSS `cubic-bezier(x1,y1,x2,y2)` 的语义。
   static double EaseWith(double x, double x1, double y1, double x2, double y2);
   // 系统「显示动画」总开关（`SPI_GETCLIENTAREAANIMATION`）。
-  //   false ⇒ 所有时长归零、直接落终态（UI-v4 §7「降级」）。
-  //   仅在显式指定时用给定值；默认读系统。探针可注入以做可判定断言。
+  //   ⚠ 2026-10-15：**只作诊断用途**，不再参与"要不要播动画"的决策。
+  //   本挂件动画完全自研（自解 cubic-bezier + QPC 时基 + SetTimer + 自绘 + ULW 合成），
+  //   不依赖系统动画设施；旧实现把它当硬闸门 ⇒ 该开关为关的机器**永远不播动画**
+  //   （本机即是，用户原话"没有落地"）。现默认自行播放，显式关闭走 `--no-anim`。
   static bool SystemAnimationsEnabled();
   void SetAnimationsEnabledForTest(bool on);
+  // 恢复"默认口径"（= 播动画）。探针用完 override 后必须调它，
+  //   否则会把强制状态泄漏给后续段落 —— 旧实现这里传"系统值"，
+  //   而新默认是"开"，两者已不同，必须显式复位。
+  void ResetAnimationsEnabledOverride() { animEnabledOverride_ = -1; }
   bool animationsEnabled() const;
 
  private:

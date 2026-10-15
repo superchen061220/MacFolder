@@ -122,6 +122,19 @@ int RunTestWidget(const std::wstring& outDir) {
   }
   Check(L"挂件窗口创建", true, L"hwnd=" + std::to_wstring((uintptr_t)widget.hwnd()));
 
+  // ---- 2026-10-15：探针**默认关掉动画**（确定性静止态），动画行为由专门段落显式打开 ----
+  // 为什么必须显式关（此前的隐式依赖是本轮抓出的一个真实夹具缺陷）：
+  //   本探针绝大多数段落在验"**静止几何**"（展开态窗口 == 包围盒、命中表、拖动…），
+  //   它们都假设 `SetExpanded()` **同步**把窗口落到目标尺寸。
+  //   旧实现下"是否播动画"跟随系统 `SPI_GETCLIENTAREAANIMATION`，而**本机该开关为关**
+  //   ⇒ 探针长期在"动画关闭"的隐含前提下运行；一旦口径改为"默认自己播"，
+  //   `SetExpanded(true)` 后窗口停在**起点**（120×85），这些段落立刻报红：
+  //     实测 `展开态窗口 = 包围盒 324x440  实测=120x85 期望=405x550`
+  //     ＋ `未命中：窗口外`（layout 已展开、窗口还没长到位，命中判定失配）。
+  //   ⇒ 夹具不能依赖"机器恰好把动画关着"。现在**显式**关，动画的默认口径另用
+  //     一个全新的 `Animator` 实例断言（见"动画开关"段落），两件事互不干扰。
+  widget.animatorForTest().SetAnimationsEnabledForTest(false);
+
   // ---- 喂真实条目 + 真实图标（与 main.cpp 同源）----
   mf::IconService icons(mf::ConfigStore::DefaultRoot() + L"\\icons");
   const UINT dpi = mf::DpiForWindow(widget.hwnd());
@@ -680,41 +693,62 @@ int RunTestWidget(const std::wstring& outDir) {
     }
   }
 
-  // ================= ⑤-d 降级：系统「显示动画」关闭 ⇒ 时长归零、直接落终态 =================
-  // 契约（UI-v4 §7「降级」）：SPI_GETCLIENTAREAANIMATION=0 时，所有时长归零、直接切换状态。
-  //   此前**产品代码零引用**该 API（落差已登记）；此处把它变成可判定断言。
-  Row(L"\n## 降级（系统「显示动画」关闭）");
+  // ================= ⑤-d 动画开关：**默认自己播**，与系统设置解耦（2026-10-15 口径变更） =================
+  // 旧契约（UI-v4 §7「降级」）：SPI_GETCLIENTAREAANIMATION=0 ⇒ 所有时长归零、直接切换状态。
+  // **该契约已被用户明确否决**：「不能自己做动画效果吗，为什么非要依赖 Windows」。
+  // 理由：本动画完全自研（自解 cubic-bezier + QPC 时基 + SetTimer + 自绘 + ULW 合成），
+  //   不依赖系统动画设施；把无障碍偏好当硬闸门属过度耦合 —— 本机该开关为关，
+  //   旧实现下挂件**永远不播动画**（用户原话"没有落地"）。
+  // 新契约：**默认播放**；显式关闭走 `--no-anim`（或下面的 override）。
+  Row(L"\n## 动画开关（默认自己播，与系统设置解耦）");
   {
     const bool sysAnim = mf::Animator::SystemAnimationsEnabled();
-    Row(std::wstring(L"     本机 SPI_GETCLIENTAREAANIMATION → 动画") +
-        (sysAnim ? L"开" : L"关"));
+    Row(std::wstring(L"     本机 SPI_GETCLIENTAREAANIMATION → 动画") + (sysAnim ? L"开" : L"关") +
+        L"（**仅诊断**，不再决定是否播放）");
 
-    // 关：时长必须归零，且 Start 之后**不处于动画态**（否则会先渲染一帧 progress=0 的空面板）
+    // ① 关键断言：**默认（未施加任何 override）必须为开**，与系统设置无关。
+    //    这条在旧实现下、于本机（sysAnim=false）会**报红** —— 正是它把耦合钉死。
+    {
+      mf::Animator fresh;   // 全新实例 = 产品默认口径
+      Check(L"默认口径：动画为开（不跟随系统「动画效果」）", fresh.animationsEnabled(),
+            std::wstring(L"本机系统动画=") + (sysAnim ? L"开" : L"关") +
+                L" 但默认仍应为开；实测=" + (fresh.animationsEnabled() ? L"开" : L"关（回归！）"));
+      // 时长必须真的是 300ms（而不是被系统设置归零）——必须有 Start 才有意义
+      fresh.Start(mf::AnimKind::Expand);
+      Check(L"默认口径：展开时长 = 300ms（未被系统设置归零）", fresh.durationMs() == 300,
+            L"durationMs=" + std::to_wstring(fresh.durationMs()) + L"（期望 300）");
+      fresh.Stop();
+    }
+
+    // ② 显式关闭（= `--no-anim`）：时长必须归零且**不进入动画态**
+    //    （不进动画态很重要：否则会先渲染一帧 progress=0 的空面板，用户看到一次闪空）
     widget.animatorForTest().SetAnimationsEnabledForTest(false);
     widget.SetExpanded(false);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
     const bool startedOff = widget.SetExpanded(true);
-    Check(L"动画关闭：展开时长归零", widget.animatorForTest().durationMs() == 0,
+    Check(L"显式关闭：展开时长归零", widget.animatorForTest().durationMs() == 0,
           L"durationMs=" + std::to_wstring(widget.animatorForTest().durationMs()));
-    Check(L"动画关闭：不进入动画态（不闪一帧空面板）", startedOff && !widget.animating(), L"");
+    Check(L"显式关闭：不进入动画态（不闪一帧空面板）", startedOff && !widget.animating(), L"");
     widget.TickAnimation();
-    Check(L"动画关闭：展开进度直接为终态 1.0",
+    Check(L"显式关闭：展开进度直接为终态 1.0",
           std::fabs(widget.animatorForTest().progress() - 1.0) < 1e-12,
           L"progress=" + std::to_wstring(widget.animatorForTest().progress()));
     widget.SetExpanded(false);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
 
-    // 开：时长必须恢复（证明上面"归零"确实是开关的效果，而不是恒为 0 的死值）
+    // ③ 显式打开：时长必须恢复（证明上面"归零"确实是开关的效果，而不是恒为 0 的死值）
     widget.animatorForTest().SetAnimationsEnabledForTest(true);
     widget.SetExpanded(true);
-    Check(L"动画开启：展开时长恢复 300ms（对照，证归零不是恒 0）",
+    Check(L"显式打开：展开时长恢复 300ms（对照，证归零不是恒 0）",
           widget.animatorForTest().durationMs() == 300,
           L"durationMs=" + std::to_wstring(widget.animatorForTest().durationMs()));
-    // 触发一次 Start 后即撤销，避免影响后续段落
     widget.SetExpanded(false);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
-    // 回到"跟系统"的默认口径，不把探针的强制状态泄漏给后续段落
-    widget.animatorForTest().SetAnimationsEnabledForTest(sysAnim);
+    // 回到**探针基线**（显式关闭），而不是"产品默认口径"——
+    //   否则后续"静止几何"段落会在动画开着的前提下运行而失稳（见文件开头那段说明）。
+    //   产品默认口径（= 播动画）已由上面 `fresh` 实例单独断言。
+    widget.animatorForTest().SetAnimationsEnabledForTest(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
   }
 
   // ================= ⑤-e DwmFlush 帧节奏对照（实测，不靠推断）=================

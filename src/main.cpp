@@ -73,7 +73,7 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
-           bool hasLabelArg = false, bool forceAnim = false) {
+           bool hasLabelArg = false, bool animOff = false) {
   HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // 单实例：第二个实例把指令转给首实例后自己退出
@@ -112,15 +112,15 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
   }
   g_widget = &widget;
 
-  // ---- --force-anim：强制播放动画（忽略系统「动画效果」总开关）----
-  // 为什么需要（2026-10-15 实测）：本机 `SPI_GETCLIENTAREAANIMATION = 0`
-  //   （Windows 设置→辅助功能→视觉效果→"动画效果"关闭），而 KI-087 的降级契约要求
-  //   "该值为 0 时所有时长归零、直接落终态" ⇒ **本机默认永远看不到任何动画**，
-  //   调试观感时会误判为"动画没实现/没生效"。本开关只覆盖 Animator 的总开关，
-  //   **不改用户系统设置**，测完可长期留作调试手段。
-  if (forceAnim) {
-    widget.SetForceAnimations(true);
-    mf::Log::Info(L"RunApp: --force-anim 生效（忽略系统动画总开关，强制播放动画）");
+  // ---- 动画开关（2026-10-15 口径变更）----
+  // 默认**自己播动画**，与 Windows「动画效果」总开关**解耦**
+  //   （见 ui/Animator.cpp `animationsEnabled()` 的长注释：本动画完全自研，不依赖系统动画设施）。
+  //   · 默认：播放。
+  //   · `--no-anim`：显式关闭（无障碍偏好：嫌晃眼的人用这个，而不是被系统设置隐式决定）。
+  //   · `--force-anim`：兼容保留（与默认等价，老命令/脚本不失效）。
+  if (animOff) {
+    widget.SetForceAnimations(false);
+    mf::Log::Info(L"RunApp: --no-anim 生效（显式关闭展开/收起动画）");
   }
 
   // B4 切片 3：给挂件喂**真实条目 + 真实图标**（B6 之后改读配置；现在先让挂件有内容可动）。
@@ -317,13 +317,13 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --test-widget=<目录>     真窗口集成自证：收起/展开/命中表四态/零重绘/翻页收窄（B4）");
     mf::Log::Info(L"  --trial                 B4 停等点试用模式：默认展开 + 打印操作说明");
     mf::Log::Info(L"  --label=<名字>           B4k：设置收起态底部标签并持久化（空 = 隐藏标签）");
-    mf::Log::Info(L"  --force-anim            强制播放展开/收起动画（忽略系统「动画效果」总开关；本机该开关为关）");
+    mf::Log::Info(L"  --no-anim               显式关闭展开/收起动画（**默认是播放**，与系统「动画效果」无关）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");
   } else {
     // B4k：--label 由 wWinMain 解析后传入（RunApp 拿不到 cl）
-    rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"force-anim"));
+    rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"));
   }
 
   mf::Log::Shutdown();

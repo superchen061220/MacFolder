@@ -65,9 +65,11 @@ Get-Process MacFolder -ErrorAction SilentlyContinue | Stop-Process -Force -Error
 Start-Sleep -Milliseconds 600
 
 # --trial：启动即展开 ⇒ 展开动画在进程起来后立刻播放，便于外部连续采样
-$p = Start-Process -FilePath $exe -ArgumentList '--trial','--force-anim' -WorkingDirectory $root -PassThru
+#   ⚠ 2026-10-15：**不再传 --force-anim** —— 动画已与系统「动画效果」解耦、**默认自己播**，
+#     所以这里用"裸启动"更能证明"用户双击就能看到"，而不是"靠调试开关才有"。
+$p = Start-Process -FilePath $exe -ArgumentList '--trial' -WorkingDirectory $root -PassThru
 $pid_ = [uint32]$p.Id
-Emit ("已启动 pid={0}（--trial --force-anim：启动即播放展开动画）" -f $pid_)
+Emit ("已启动 pid={0}（--trial：启动即播放展开动画；**未加任何动画开关**）" -f $pid_)
 
 $samples = [System.Collections.Generic.List[string]]::new()
 $t0 = Get-Date
