@@ -1,5 +1,5 @@
 # B4 test-widget 判定表（真窗口 + LayoutEngine + Renderer，程序内驱动）
-OK   挂件窗口创建  hwnd=16778646
+OK   挂件窗口创建  hwnd=13502146
 
 ## 收起态
 OK   收起态包围盒 = 块 ∪ 标签（B4k 公式）  实测=(210,240)-(330,325) 120x85 期望=120x85（块=60 标签=120x20）
@@ -51,13 +51,13 @@ OK   恢复默认标签后包围盒复原  win=(210,240)-(330,325) 120x85
 
 ## 动画（展开 300ms / 收起 220ms）
 OK   展开启动动画  animating=1
-OK   动画在合理时间内结束（200–600ms）  ticks=16 耗时=314ms
-OK   动画期间持续出帧（≥10 帧）  ticks=16
+OK   动画在合理时间内结束（200–600ms）  ticks=17 耗时=322ms
+OK   动画期间持续出帧（≥10 帧）  ticks=17
 OK   动画结束后不再出帧（零重绘）  
-OK   帧时统计已采集  frames=16 maxMs=13
-OK   超预算帧比例 < 20%（开发机负载放宽）  over=0/16
+OK   帧时统计已采集  frames=17 maxMs=10
+OK   超预算帧比例 < 20%（开发机负载放宽）  over=0/17
 OK   收起启动动画  
-OK   收起动画结束且窗口回块 ∪ 标签包围盒（B4k）  ticks=23
+OK   收起动画结束且窗口回块 ∪ 标签包围盒（B4k）  ticks=14
 
 ## 缓动曲线（cubic-bezier 语义：x 处的 y，而非 y(t)）
 OK   展开曲线 cubic-bezier(.16,1,.3,1) @ x=0.200000  实测=0.752126 期望=0.752126
@@ -91,13 +91,13 @@ OK   动画关闭：展开进度直接为终态 1.0  progress=1.000000
 OK   动画开启：展开时长恢复 300ms（对照，证归零不是恒 0）  durationMs=300
 
 ## DwmFlush 帧节奏对照（实测）
-     开 DwmFlush：最大帧间隔=41ms  最大帧耗时=13ms  帧数=18
-     关 DwmFlush：最大帧间隔=47ms  最大帧耗时=4ms  帧数=18
-OK   DwmFlush 对照：两组都完成了动画（数据有效）  ticksOn=18 ticksOff=18
+     开 DwmFlush：最大帧间隔=41ms  最大帧耗时=9ms  帧数=17
+     关 DwmFlush：最大帧间隔=41ms  最大帧耗时=4ms  帧数=30
+OK   DwmFlush 对照：两组都完成了动画（数据有效）  ticksOn=17 ticksOff=30
 
 ## 键盘（Esc / 1-9 / PageUp·PageDown / Enter）
 OK   键盘前置条件：展开后有焦点（否则 WM_KEYDOWN 永不送达）  GetFocus()==hwnd? 1 激活=1
-     实测：hwnd=16778646 focus=16778646 fg=16778646
+     实测：hwnd=13502146 focus=13502146 fg=13502146
 OK   键盘真实消息路径：WM_KEYDOWN('4') → 第 4 项  before=-1 after=3
 OK   键盘真实消息路径：WM_KEYDOWN(Esc) → 收起  expanded=0
 OK   键盘 3 → 启动当前页第 3 项  last=2
@@ -141,7 +141,7 @@ OK   吸附前抓帧（内容非空）  size=272228
 OK   吸附后抓帧（内容非空）  size=272228
 OK   吸附前截图落盘  C:\Users\19155\Desktop\MacFolder\docs\evidence\B4-widget-out\snap-01-吸附前(拖动中自由位置).png
 OK   吸附后截图落盘  C:\Users\19155\Desktop\MacFolder\docs\evidence\B4-widget-out\snap-02-吸附后(落在格点).png
-OK   吸附前后两张截图确实不同（反假证据）  差异字节=17455/272228
+OK   吸附前后两张截图确实不同（反假证据）  差异字节=17382/272228
 
 ## 展开方向自动翻转（设计-v4 §3 规则③ / D1）
 OK   贴底时翻转为向上（flip=DownToUp）  flipReason=下方剩余空间 < 面板高 + 16
@@ -172,7 +172,7 @@ OK   right 方向：面板在图标右侧（不遮挡、不压在图标上）  p
 OK   right 方向：面板完整可见  panel=(330,200)-(735,620) 405x420
 OK   切回 down 方向：面板回到图标下方  panel.top=330 icon.bottom=320
 OK   展开后交互前置条件成立（真激活 或 持有捕获）  真激活=1 持有捕获=0（两者皆 0 ⇒ 面板外点击在真机上不可能生效）
-     实测：hwnd=16778646 fg=16778646 capture=0
+     实测：hwnd=13502146 fg=13502146 capture=0
 OK   面板外点击收起：WM_KILLFOCUS → 收起  expanded=0
 OK   面板外点击收起：WM_ACTIVATE(WA_INACTIVE) → 收起  expanded=0
 OK   兜底模式：确实持有鼠标捕获  GetCapture()==hwnd? 是

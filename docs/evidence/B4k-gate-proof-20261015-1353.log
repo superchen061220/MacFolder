@@ -1,0 +1,60 @@
+# B4j / B4k 门禁 0 双向证明（独立复检）
+命令: pwsh -NoProfile -File tools/recheck/b4k-gate-proof.ps1
+环境: PowerShell 7.6.7
+时间: 2026-10-15 13:53
+FolderWindow.cpp 原 sha256: 07296CEFB4692633107FF0F89A77B7D4B32DF2372080E59BEEC09CFECCCC97B6
+LayoutEngine.cpp 原 sha256: 71CD8962758A87F663A74A8D4B5AC2876A6CFAE0A0E70125735F5C836BBEE1E5
+--- 原始输出开始 ---
+
+## ① 破坏：块尺寸不再查注册表（硬编码 96 DIP）
+  已注入（命中 1 次）
+  构建 exit=0 stderr=0字节 真的重编译=是
+  --test-widget exit=2  checks=144 fail=8
+    | FAIL 收起态包围盒 = 块 ∪ 标签（B4k 公式）  实测=(240,240)-(360,385) 120x145 期望=120x85（块=60 标签=120x20）
+    | FAIL 块尺寸 = 注入的图形规格（48 DIP）  blockPx=120 期望=60 fromRegistry=1
+    | FAIL 块比吸附格口小（B4k 双真源语义）  block=120 grid=120
+    | FAIL 块矩形 == 锚点左上（吸附基准不变）  icon=(240,240)-(360,360) 120x120 widget=(240,240)-(360,385) 120x145
+    | FAIL 收起态窗口回块 ∪ 标签包围盒（B4k）  实测=(240,240)-(360,385) 120x145 期望=120x85
+    | FAIL 块尺寸 == 图形查询值（接线已接上）  blockPx=120 wantPx=60
+    | …另有 2 条
+  ① 结论: pass（破坏确实被指定断言报红）
+
+## 还原（破坏①之后）
+  FolderWindow.cpp 还原后 sha256: 07296CEFB4692633107FF0F89A77B7D4B32DF2372080E59BEEC09CFECCCC97B6  一致=True
+
+## ② 破坏：吸附格口 = 块尺寸（B4j 语义被回退）
+  已注入（命中 1 次）
+  构建 exit=0 stderr=0字节 真的重编译=是
+  --test-widget exit=2  checks=144 fail=1
+    | FAIL 吸附格口 == 格口查询值（接线已接上）  collapsedPx=60 wantPx=120
+  ① 结论: pass（破坏确实被指定断言报红）
+
+## 还原（破坏②之后）
+  FolderWindow.cpp 还原后 sha256: 07296CEFB4692633107FF0F89A77B7D4B32DF2372080E59BEEC09CFECCCC97B6  一致=True
+
+## ③ 破坏：标签不纳入收起态包围盒（标签画了但窗口不含它）
+  已注入（命中 1 次）
+  构建 exit=0 stderr=0字节 真的重编译=是
+  --test-widget exit=2  checks=144 fail=5
+    | FAIL 收起态包围盒 = 块 ∪ 标签（B4k 公式）  实测=(240,240)-(300,300) 60x60 期望=120x85（块=60 标签=120x20）
+    | FAIL 收起态窗口回块 ∪ 标签包围盒（B4k）  实测=(240,240)-(300,300) 60x60 期望=120x85
+    | FAIL SetLabel 后包围盒宽不变（标签带宽度不变）  win=(240,240)-(300,300) 60x60
+    | FAIL 恢复默认标签后包围盒复原  win=(240,240)-(300,300) 60x60
+    | FAIL 收起动画结束且窗口回块 ∪ 标签包围盒（B4k）  ticks=14
+  ① 结论: pass（破坏确实被指定断言报红）
+
+## 还原（破坏③之后）
+  LayoutEngine.cpp 还原后 sha256: 71CD8962758A87F663A74A8D4B5AC2876A6CFAE0A0E70125735F5C836BBEE1E5  一致=True
+
+## 还原后回绿验证
+  FolderWindow.cpp 逐字节一致=True  LayoutEngine.cpp 逐字节一致=True
+  还原后构建 exit=0 真的重编译=是
+  还原后 --test-widget exit=0  checks=144 fail=0
+  还原后结论: pass（全绿）
+--- 原始输出结束 ---
+
+  [PASS] ① 破坏：块尺寸不再查注册表（硬编码 96 DIP） — fail=8
+  [PASS] ② 破坏：吸附格口 = 块尺寸（B4j 语义被回退） — fail=1
+  [PASS] ③ 破坏：标签不纳入收起态包围盒（标签画了但窗口不含它） — fail=5
+还原逐字节一致=True  还原后回绿=True
+结论: pass（破坏必红 · 还原必绿 两端成立）

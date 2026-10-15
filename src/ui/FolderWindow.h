@@ -155,23 +155,27 @@ class FolderWindow {
   const LayoutResult& layout() const { return layout_; }
 
   // ---- B4j：挂件收起态**格口**边长（物理像素）—— 现为吸附基准（B4k 起不再是块尺寸）----
-  // 真源 = QueryWidgetIconSizePx（桌面格口，用户方案 A）。缓存成员：
-  //   · collapsedPx_ —— 当前生效值（DPI/屏幕变更时随 ApplyDpiForWindow 重查）；
-  //   · collapsedFromShell_ —— 是否真来自 Shell（false = 回退 96 DIP，日志已记）。
-  // 供探针断言"吸附格 == 格口查询值"。
+  // 真源 = QueryWidgetIconSizePx（桌面格口，用户方案 A）。
+  // ⚠⚠ 2026-10-15 复检修正（KI-102，弱断言）：本钩子此前**直接返回缓存成员**
+  //   collapsedPx_，而产品用的是 CollapsedPx()。两者在"产品路径被改坏、缓存未变"时
+  //   **会分叉** ⇒ 断言看到的仍是旧值，破坏注入测不出来（门禁假绿同族）。
+  //   现在改为**调用与产品完全相同的 CollapsedPx()**（照 SnapForTest 的既有纪律：
+  //   "走与产品完全相同的路径"），于是任何绕过/篡改产品路径的行为都会被断言抓到。
   int CollapsedSizeForTest(int* px, bool* fromShell) const {
-    if (px) *px = collapsedPx_;
+    const int v = CollapsedPx();          // ← 产品同路径（不再是缓存成员）
+    if (px) *px = v;
     if (fromShell) *fromShell = collapsedFromShell_;
-    return collapsedPx_;
+    return v;
   }
 
   // ---- B4k：收起态**块**（图形）边长（物理像素）—— 用户看得见的圆角块尺寸 ----
   // 真源 = QueryDesktopIconGraphicSizePx（注册表 IconSize；失败回退 48 DIP）。
-  // 供探针断言"块 == 桌面图标图形"。
+  // ⚠⚠ 同上（KI-102）：改为调用**产品同路径**的 BlockPx()，不再直接读 blockPx_ 缓存。
   int BlockSizeForTest(int* px, bool* fromRegistry) const {
-    if (px) *px = blockPx_;
+    const int v = BlockPx();              // ← 产品同路径（不再是缓存成员）
+    if (px) *px = v;
     if (fromRegistry) *fromRegistry = blockFromRegistry_;
-    return blockPx_;
+    return v;
   }
 
  private:
