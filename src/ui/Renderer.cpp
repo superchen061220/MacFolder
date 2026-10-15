@@ -144,16 +144,19 @@ void Renderer::Shutdown() {
 //   再按归一的权重线性合成 ⇒ 容器不透明度全程连续，内容平滑溶解。
 //
 // 权重曲线为什么这样取（纯静态函数，供探针逐点断言）：
-//   重叠区 [0.15,0.55] ≈ 300ms 里的 **120ms** 溶解窗口 —— 短于此会显得"跳"，
-//   长于此会让两套内容长时间半透明叠在一起（发灰、发糊）。
-//   重叠之外一侧权重已为 0，于是可以**只跑一趟**（省掉一半渲染成本）。
+//   用户口径是「**以原窗口为基础放大缩小**」⇒ 主体应当是**单层缩放**（面板随窗口缩放），
+//   块只是**开场**（"原窗口"那一帧）。因此：
+//     · 块权重在很前面就归零（p=0.30）⇒ 放大到巨大的"文件夹"字样与微预览**不会久留**
+//       （实测：重叠区拉长时，p=0.25 会看到被放大到很大的标签，观感杂乱）；
+//     · 重叠区只留 [0.15,0.30]（≈300ms 里的 **45ms**，约 2–3 帧）⇒ 交接几乎不可见；
+//     · 重叠之外一侧权重为 0 ⇒ **只跑一趟**，既省一半渲染成本，也彻底没有重影。
 float Renderer::BlockAlphaFor(double p) {
-  const double a = (p <= 0.10) ? 1.0 : ((p >= 0.55) ? 0.0 : (0.55 - p) / 0.45);
+  const double a = (p <= 0.15) ? 1.0 : ((p >= 0.30) ? 0.0 : (0.30 - p) / 0.15);
   return (float)a;
 }
 
 float Renderer::PanelAlphaFor(double p) {
-  const double a = (p <= 0.15) ? 0.0 : ((p >= 0.75) ? 1.0 : (p - 0.15) / 0.60);
+  const double a = (p <= 0.15) ? 0.0 : ((p >= 0.30) ? 1.0 : (p - 0.15) / 0.15);
   return (float)a;
 }
 
@@ -194,33 +197,45 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   const float ba = BlockAlphaFor(p);
   const float pa = PanelAlphaFor(p);
 
-  // 收起趟：块按**真实位置**绘制（不缩放）——窗口作为"取景框"逐渐揭开它
+  // 收起趟：块**同样按当前窗口缩放**绘制（与面板趟共用同一足迹 ⇒ 重叠区不会错位）
+  const double pForLabel = p;
   auto blockPass = [&]() {
     RenderInput s = in;
     s.collapsed = true;
     s.expandProgress = 1.0;          // 不要在 RenderPass 里再施加旧的内容缩放/整幅淡变
+    s.morphFillFrom = in.morphBlockRect;   // 收起态包围盒 → 当前窗口
     // ⚠ 必须把几何换成**收起态的块/标签**：展开态下 layout.icon 是锚点格（本机 120px）、
     //   labelRect 为空，直接拿去画会得到"120×120 方块、无标签"的起点（实测像素 8637 vs
     //   收起态 3957）。收起态几何由 LayoutEngine **无条件**产出（collapsedIconRect 等）。
     s.layout.icon = in.layout.collapsedIconRect;
     s.layout.labelRect = in.layout.collapsedLabelRect;
+    // ⚠ 形变**一旦开始就不再画标签**：它是"收起态"的装饰，若随窗口放大，
+    //   p≈0.2 会出现一行被放大到巨大的"文件夹"字样压在面板上（实测观感杂乱）。
+    //   但 **p=0 必须保留**：那一帧要与收起态**逐字节相同**（探针有硬断言），
+    //   所以只在 p 明显大于 0 时才清掉。
+    if (pForLabel > 0.02) {
+      s.layout.labelRect = RECT{};
+      s.label.clear();
+    }
     return s;
   };
-  // 面板趟：面板同样按**真实位置**绘制
+  // 面板趟：面板**按当前窗口缩放**绘制（用户口径"以原窗口为基础放大缩小"）
   auto panelPass = [&]() {
     RenderInput s = in;
     s.collapsed = false;
     s.expandProgress = 1.0;
+    s.morphFillFrom = in.layout.panel;   // 面板矩形 → 当前窗口 ⇒ 内容随窗口缩放
     return s;
   };
 
-  if (pa <= 0.001f) {                 // 前段：只有块（容器不淡出，保持不透明连续）
+  if (pa <= 0.001f) {                 // 前段：只有块
     return RenderPass(blockPass(), surface);
   }
-  if (ba <= 0.001f) {                 // 后段：只有面板
+  if (ba <= 0.001f) {                 // 后段：只有面板（内容随窗口缩放）
     return RenderPass(panelPass(), surface);
   }
-  // 重叠区：两趟复合（权重归一 ⇒ 容器不透明度全程连续）
+  // 重叠区：两趟复合（权重归一）。仅发生在很短的窗口内（见权重曲线），
+  //   且此时两者都已被缩放到**同一个窗口矩形**上 ⇒ 足迹一致，不会出现"错位重影"。
   RenderSurface sa, sb;
   if (!RenderPass(blockPass(), &sa)) return false;
   if (!RenderPass(panelPass(), &sb)) return false;
@@ -353,17 +368,24 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   const float prog = (float)((in.expandProgress <= 0) ? 0 : (in.expandProgress >= 1 ? 1 : in.expandProgress));
   const bool animating = prog < 0.999f;
 
-  // ---- 2026-10-15：形变期的几何 ----
-  // 形变**不做任何缩放**：窗口矩形由 FolderWindow 逐帧生长（中心铺开），
-  //   而内容（块 / 面板）一律按**真实屏幕位置**绘制，窗口只充当**取景框**。
-  //   ⇒ 观感是"窗口缓缓铺开，把面板一点点露出来"，而不是"内容被拉伸/两套内容错位重影"。
-  //
-  //   ⚠⚠ 首版让内容"铺满当帧窗口"（fill 变换），结果两趟各自按不同矩形缩放 ⇒
-  //     两套内容位置/比例都不同 ⇒ 重叠区出现**重影**（定序帧 p=0.25 可见双份图标）。
-  //     该做法已废弃；这里只保留"旧的内容缩放"作为**非形变**路径的向后兼容。
-  if (animating && !in.collapsed && !hasViewport) {
+  // ---- 2026-10-15：形变期的几何（用户口径「以原窗口为基础放大缩小」）----
+  // morphFillFrom 有效 ⇒ 把该矩形**映射到整个 viewport** ⇒ 内容随窗口一起缩放。
+  //   为什么这才是用户要的：曾试过"窗口作取景框、内容按真实位置绘制"（揭示模型），
+  //   观感是"帘子拉开、面板本来就在那儿"，用户否决 —— 要的是**整体放大**。
+  //   实测依据（mock-scaled-panel.py）：把面板缩到起点的 120×85，**看上去就是一个迷你文件夹**
+  //   （小圆角方 + 3×3 小图标）⇒ 单层缩放即可自然地从"原窗口"长成面板，无需交叉淡变、无重影。
+  const bool hasFill = (in.morphFillFrom.right > in.morphFillFrom.left &&
+                        in.morphFillFrom.bottom > in.morphFillFrom.top);
+  if (hasFill) {
+    const D2D1_RECT_F f = ToLocal(in.morphFillFrom, origin);
+    const float fw = f.right - f.left;
+    const float fh = f.bottom - f.top;
+    const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
+    const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
+    rt->SetTransform(D2D1::Matrix3x2F::Translation(-f.left, -f.top) *
+                     D2D1::Matrix3x2F::Scale(fx, fy));
+  } else if (animating && !in.collapsed && !hasViewport) {
     // 旧路径（无窗口生长时的"内容缩放"）：保留向后兼容，探针 --test-expand 仍走它。
-    // 缩放 0.92→1，绕**面板中心**（锚点不动，只有面板在长）
     const D2D1_RECT_F p = ToLocal(in.layout.panel, origin);
     const float cx = (p.left + p.right) / 2.0f;
     const float cy = (p.top + p.bottom) / 2.0f;
