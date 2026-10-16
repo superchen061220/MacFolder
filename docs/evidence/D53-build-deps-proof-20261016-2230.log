@@ -52,3 +52,5 @@ MacFolder · D53 附带发现：构建期"头文件依赖跟踪失效"（验证�
 本轮对 D53 自己已经这样做：全清重建后的 exe（sha256 6C841396…）复跑
 `run-gate.ps1` → test-widget 228/0 · test-render 90/0 · test-layout 68/0 → ALL GREEN
 （日志 docs/evidence/ANIM-scale-gate-d53clean-20261016-2222.log）。
+
+（说明·2026-10-16 后补）本日志引用的 %TEMP%\mfanim\* 临时脚本已随临时目录清理删除（单次性脚本）；本日志的**输出与结论原样保留**，可复核部分见 	ools/recheck/ 下的常驻脚本。
