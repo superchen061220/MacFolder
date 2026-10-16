@@ -2874,6 +2874,54 @@ int RunTestWidget(const std::wstring& outDir) {
                 std::to_wstring(gapR) + L"/" + std::to_wstring(gapB) +
                 L" 逐像素差=" + std::to_wstring(diffPx) +
                 L"（容差 8px：正常残余实测 1/3/3/3；缺陷态实测 13~33px）");
+
+      // ---- D49：**容器矩形**本身是否一致（不只比足迹）----
+      //   起因：我此前声称"静止收起态的容器是 `layout.icon`（块∪标签的紧包围盒 62x83），
+      //   而形变路径收敛到 `collapsedIconRect`（块 60x60）⇒ 两者不是同一个矩形"。
+      //   ⚠ 那个 62x83 其实是**不透明像素足迹**（= 块 ∪ 标签，标签画在块下方），
+      //     **不是容器矩形** —— 我把"足迹"当成了"容器"，属推断而非实测。
+      //   ⇒ 这里直接读**两条路径各自的容器审计矩形**来判定，不再靠足迹反推。
+      {
+        widget.SetGrowAnimForTest(true);
+        widget.rendererForTest().resetMorphAuditForTest();
+        RenderSurface fA;
+        const bool okA = widget.RenderToSurface(0.03, &fA);     // 形变路径收起端
+        const auto caA = widget.rendererForTest().morphContainerAuditForTest();
+        widget.SetGrowAnimForTest(false);
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        widget.rendererForTest().resetMorphAuditForTest();
+        RenderSurface fB;
+        const bool okB = widget.RenderToSurface(1.0, &fB);      // 静止收起态
+        const auto caB = widget.rendererForTest().morphContainerAuditForTest();
+        widget.SetExpanded(true);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        const bool have = okA && okB && caA.valid && caB.valid;
+        const int dL = have ? (int)std::lround(std::fabs(caA.l - caB.l)) : 9999;
+        const int dT = have ? (int)std::lround(std::fabs(caA.t - caB.t)) : 9999;
+        const int dR = have ? (int)std::lround(std::fabs(caA.r - caB.r)) : 9999;
+        const int dB = have ? (int)std::lround(std::fabs(caA.b - caB.b)) : 9999;
+        int dw = dL; if (dT > dw) dw = dT; if (dR > dw) dw = dR; if (dB > dw) dw = dB;
+        Row(L"     D49 容器矩形：形变收起端=(" + std::to_wstring((int)caA.l) + L"," +
+            std::to_wstring((int)caA.t) + L")-(" + std::to_wstring((int)caA.r) + L"," +
+            std::to_wstring((int)caA.b) + L") 静止=(" + std::to_wstring((int)caB.l) + L"," +
+            std::to_wstring((int)caB.t) + L")-(" + std::to_wstring((int)caB.r) + L"," +
+            std::to_wstring((int)caB.b) + L") 最大边差=" + std::to_wstring(dw) + L"px");
+        // 容差 6px，依据是**实测分解**（不是拍脑袋）：
+        //   · 形变端在 p=0.03 采样 ⇒ 窗口 96x96，而静止态 95x95（差 1px）；
+        //     容器按"窗口/viewport"比例映射 ⇒ 约 1px；
+        //   · 容器在 tt=0.03 处只收敛 97%（非 100%）⇒ 3% x (95-60) ≈ 1px；
+        //   · 两端各自 lround/ceil ⇒ 再 ~1px。合计 ~4px（实测 1/3/3/4）。
+        //   而"两条路径根本不是同一个矩形"会差 **20px 以上**（例如 60 宽 vs 95 宽的标签槽位）
+        //   ⇒ 阈值 6px 两侧余量都够，能区分"同源 + 采样残差"与"压根不同源"。
+        Check(L"D49 形变收起端容器矩形 ≈ 静止收起态容器矩形（两条路径同源，≤6px）",
+              have && dw <= 6,
+              L"最大边差=" + std::to_wstring(dw) + L"px（L" + std::to_wstring(dL) + L" T" +
+                  std::to_wstring(dT) + L" R" + std::to_wstring(dR) + L" B" +
+                  std::to_wstring(dB) + L"）形变端=" + std::to_wstring(caA.valid ? 1 : 0) +
+                  L" 静止端=" + std::to_wstring(caB.valid ? 1 : 0) +
+                  L"（实测正常 1/3/3/4；不同源会 ≥20px）");
+      }
     }
 
     // ---- (g) KI-128 对照：形变期**内容缩放模型**三选一，用真实渲染器出帧供人工复核 ----
