@@ -196,6 +196,20 @@ class Renderer {
   //   格高不够时"限行数"不足以避免越界（行数下限是 1，而一行 17.5px 在格高 85px 下也放不下）
   //   ⇒ 调用方按本函数给出的高度把行高/字号等比收缩，保证名称**始终落在格内**。
   static float NameAvailHeightPx(int cellH, int iconPx, float scale);
+
+  // ---- D36：展开态"内容块在格内的纵向几何"（单一真源）----
+  //   ⚠ 这两个函数是**唯一**允许推导"展开态纵向位移"的地方：产品绘制、探针断言、
+  //     LayoutEngine 的面板边距取值，三者都必须从这里取（KI-102 同族教训：
+  //     在第二处重新推导同一几何 ⇒ 产品改了而断言仍绿）。
+  //   ContentBlockHeightPx：格内"图标 + 间隙 + 一行名称"的纵向总高（px）。
+  static float ContentBlockHeightPx(float scale);
+  //   ExpandedIconOffsetY：把上述内容块在**格内**垂直居中后的图标顶偏移（px）。
+  //     旧口径"贴顶 + kCollapsedTopPadDip"是**收起态**语义，展开态不得沿用（D36 根因）。
+  static float ExpandedIconOffsetY(float cellH, float scale);
+  //   展开态"内容包络 → 面板边"的上/下留白（px）。**判据与绘制同源**：
+  //   探针断言"上下留白相等"时必须调这里，不能自己重写一遍算式（否则是同义反复的假绿）。
+  static float ExpandedInsetTopPx(int marginPx, float cellH, float scale);
+  static float ExpandedInsetBottomPx(int marginPx, float cellH, float scale);
   static constexpr int kIconDip = 48;
   static constexpr int kEmptyDashWDip = 192;
   static constexpr int kEmptyDashHDip = 92;

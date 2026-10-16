@@ -72,6 +72,19 @@ class Animator {
   // 供探针：用显式时间戳推进（虚拟时钟）
   bool AdvanceTo(double nowMs);
 
+  // ---- D35（2026-10-16 用户：「把缩小和放大的动画都锁定 60 帧」）----
+  //   **帧数锁定**：展开/收起都恰好推进 kFrameLockCount 帧，进度按"第几帧/总帧数"给出，
+  //   而不是按墙上时间。为什么这样更稳（用户的上一条诉求是"帧率不稳定、不流畅"）：
+  //     · 时间驱动下，某一帧慢了就只能"跳过一部分进度"⇒ 观感上丢帧、顿一下；
+  //     · 帧数驱动下，**每帧都是完整的一步**，动画永远走满 60 步；
+  //       若机器忙，总时长会变长，但**画面序列完全一致**（可复现，也能被断言钉死）。
+  //   进度曲线不变：still 取 `Ease(frameIndex / totalFrames)`，所以"先缓后匀"的手感保持。
+  static constexpr int kFrameLockCount = 60;
+  // 推进一帧（帧数锁定路径）。返回本帧画面是否改变；最后一帧返回 true 并落终态。
+  bool AdvanceFrame();
+  // 当前帧序号（0..kFrameLockCount）；未运行为 kFrameLockCount。
+  int frameIndex() const { return frameIndex_; }
+
   // ---- 缓动（2026-10-14 修正：真正的 CSS cubic-bezier 求值）----
   // Ease：按**当前动画类型**取曲线（展开/收起/翻页各自一条，见 UI-v4 §7 表）。
   //   注意它**不是纯函数**（依赖 kind_），探针要验"某条曲线本身"请用 EaseWith。
@@ -101,6 +114,8 @@ class Animator {
   double progress_ = 1.0;
   // Start 时缓存的有效时长（避免 AdvanceTo 每帧查一次 SPI_GETCLIENTAREAANIMATION）
   int durMs_ = 0;
+  // D35：帧数锁定路径的当前帧序号（0..kFrameLockCount）
+  int frameIndex_ = kFrameLockCount;
   // 动画总开关：-1 = 未指定（跟系统）、0 = 强制关、1 = 强制开（探针用）
   int animEnabledOverride_ = -1;
 };

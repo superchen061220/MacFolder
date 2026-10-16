@@ -116,6 +116,7 @@ void Animator::Start(AnimKind kind) {
   }
   running_ = true;
   progress_ = 0.0;
+  frameIndex_ = 0;      // D35：帧数锁定从第 0 帧起
   startMs_ = Now();
   // 本段动画的**有效时长**在 Start 时定一次：
   //   ⚠ `durationMs()` 内含 `SystemParametersInfo(SPI_GETCLIENTAREAANIMATION)` 查询，
@@ -128,15 +129,37 @@ void Animator::Stop() {
   running_ = false;
   kind_ = AnimKind::None;
   progress_ = 1.0;
+  frameIndex_ = kFrameLockCount;
 }
 
 void Animator::Finish() {
   running_ = false;
   progress_ = 1.0;
+  frameIndex_ = kFrameLockCount;
   // kind_ 保留（调用方要据此做收尾，例如把最终态落定），由下一次 Start 覆盖
 }
 
 bool Animator::Advance() { return AdvanceTo(Now()); }
+
+// ---- D35：帧数锁定推进（用户「把缩小和放大的动画都锁定 60 帧」）----
+//   每调用一次 = 画一帧，进度 = Ease(frameIndex / 60)。与墙钟无关 ⇒ 帧序列完全可复现。
+//   `Advance()`（时间驱动）仍保留：探针的虚拟时钟用例与翻页动画走它。
+bool Animator::AdvanceFrame() {
+  if (!running_) return false;         // 未运行 → 不该重绘
+  if (kFrameLockCount <= 0) { Finish(); return true; }
+  if (frameIndex_ >= kFrameLockCount) { Finish(); return true; }
+  ++frameIndex_;
+  const double x = frameIndex_ / (double)kFrameLockCount;
+  if (frameIndex_ >= kFrameLockCount) {
+    // 末帧：落终态（progress = 1）。先算再 Finish，保证"最后一帧 == 终态"。
+    progress_ = 1.0;
+    Finish();
+    progress_ = 1.0;
+    return true;
+  }
+  progress_ = Ease(x);
+  return true;
+}
 
 bool Animator::AdvanceTo(double nowMs) {
   if (!running_) return false;   // 未运行 → 画面无变化（零重绘的判据）

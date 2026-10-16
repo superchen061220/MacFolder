@@ -201,6 +201,34 @@ class LayoutEngine {
   //   85 × 96 / 120 = 68 DIP（68 × 1.25 = 85.0 ✓）⇒ 取 68。
   static constexpr int kTileStepDip = 68;   // 格边长 S（排版量）⇒ 120dpi 下 = 85px
   static constexpr int kPadMinDip = 8;      // 面板内边距硬下限（≈0.293R 的保守取整；防切圆角）
+  // ---- D36（2026-10-16 用户：「优化缩放过程中出现的不等距问题」）----
+  //   面板边距 M 的**取值依据**从"图形（图标）"改为"**内容块**（图标 + 间隙 + 一行名称）"。
+  //   为什么必须改（实测）：S=85、图标 60 时，格内真实内容高 = 60 + 5 + 18 = **83px**，
+  //     几乎占满格高。若 M 仍按 `⌈(S − 图标)/2⌉ = 13` 推，则
+  //       · 首行图标顶距面板顶 = M + 格内偏移 = 13 + 1 = 14
+  //       · 末行名称底距面板底 = M + (S − 内容块高 − 格内偏移) = 13 + 1 = 14
+  //     看似相等，但那个"格内偏移 1px"是内容**溢出格底后**被 Formula 掩盖的假象；
+  //     真正的不变量应是"**内容包络到面板边 == M**"。
+  //   ⇒ M = max(kPadMinDip, ⌈(S − 内容块高)/2⌉)，与 Renderer::ExpandedIconOffsetY 同源：
+  //       M 与"格内居中偏移"再次成为**同一个值**（v9 立下的规矩），只是参考量换成了内容块。
+  //   ⚠ 面板公式的**形状不变**（仍是 `2M + n×S`，仍是正方形）——只换 M 的依据，故不构成契约变更。
+  //   本机实测（120dpi）：S=85、内容块 83 ⇒ 需要 1px，被下限抬到 8 DIP = 10px
+  //     ⇒ 面板 = 2×10 + 3×85 = 275px（原 281），四边留白严格相等。
+  static constexpr int kContentNameGapDip = 4;   // 图标底 → 名称顶（与 Renderer 绘制处同值）
+  static constexpr int kContentNameLineDip = 14; // 一行名称行高（与 Renderer::kNameLineDip 同值）
+
+  // ---- D36：格内"内容块高"的**唯一实现**（px）----
+  //   内容块高 = 图标 + 图标→名称间隙 + 一行名称行高。
+  //   ⚠⚠ 为什么必须放在这里、且 Renderer 必须**调它**（我自己实测出来的教训）：
+  //     最初 Renderer 用 float 算式（`48*scale + 4*scale + 14*scale`）、
+  //     LayoutEngine 用整数算式（`g + ScaleDip(4) + ScaleDip(14)`）。两者在 120dpi 下
+  //     分别是 **82.5** 与 **83** —— 差 0.5px。本机 S=85 时被 `kPadMinDip` 下限吞掉了，
+  //     但对抗性输入（S=105/115/125/135 @120dpi）下它会**让 M 差 1px**（实测）。
+  //     ⇒ 两处各推一遍必然分叉（KI-102 同族）。现在只有这一个实现。
+  //   参数 graphicPx = 图形（块）边长 px —— 与调用方用于布局的是同一个量。
+  static int ContentBlockHeightPx(int graphicPx, UINT dpi) {
+    return graphicPx + ScaleDip(kContentNameGapDip, dpi) + ScaleDip(kContentNameLineDip, dpi);
+  }
   static constexpr int kAnchorGapDip = 8;   // 图标与面板之间的 8 DIP
   static constexpr int kFlipGapDip = 16;    // 翻转判据里的 "+16"
   static constexpr int kDotsSizeDip = 6;

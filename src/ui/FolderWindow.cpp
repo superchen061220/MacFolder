@@ -36,7 +36,11 @@ constexpr UINT kAnimTimerMs = 1;
 //       5 帧 × 8.3ms ≈ 41ms 看似更久，但**唤醒之间不再被量化拉长**（推帧期间 vsync 是连续的），
 //       实测见 docs/evidence/ANIM-jitter-*.log 的"最大间隔"列。
 //   guard 只负责让消息循环呼吸；进度仍由 QPC 决定（Animator）⇒ 多推几帧不改变时长，只是采样更密。
-constexpr int kFramesPerWake = 5;
+//   ⚠⚠ D35 起**置 1**（帧数锁定的必要前提，见 WM_TIMER 处的说明）：
+//     一次唤醒只推进**一帧**，帧间节奏由 `TickAnimation()` 内的 `DwmFlush()`（vsync）提供。
+//     置 >1 会让"一次唤醒连推 N 帧"，而这 N 帧之间没有 vsync 间隔 ⇒ 动画被压缩、观感更卡
+//     （实测：置 5 时 60 帧动画会在约 190ms 内冲完，而非 500ms）。
+constexpr int kFramesPerWake = 1;
 
 bool g_classRegistered = false;
 
@@ -434,9 +438,20 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
 //   修法：外框按**单一缩放因子**等比插值 ——
 //     `s = min(w0/w1, h0/h1) + (1 − min(w0/w1, h0/h1)) · p`，`w = w1·s`、`h = h1·s`。
 //     ⇒ 外框在整段动画里与终态**保持同一宽高比**，于是 contain 恰好铺满窗口（不再被某一轴卡住），
-//       **内容与外框同步增长**（同一 s）。两端保真不变：p=0 给 `w1·min(w0/w1,h0/h1)`（与旧实现
-//       在"较长的那一轴"上相等）、p=1 精确给 `to`。
-//     中心仍从起点中心平移到终点中心（"缓缓铺开"的口径不变，只改尺寸的插值方式）。
+//       **内容与外框同步增长**（同一 s）。p=1 精确给 `to`。
+//
+// ⚠⚠ 2026-10-16 用户上报（D38）：「过渡动画不完整，收缩时会到一个大小后立刻变成一格大小，
+//    中间无过程」。**实测复现**：展开 275x275 → #56(86x86) → 直接变 120x85。
+//    **根因（数学冲突）**：等比插值 `w = w1·s, h = h1·s` 在 `w1 == h1` 时恒有 `w == h`，
+//      ⇒ 只能到达**同宽高比**的端点；而当时两端是「收起 120x85（非方）↔ 展开 275x275（方）」
+//      ⇒ `p=0` 只给到 85x85、**到不了** 120x85 ⇒ 末段停住 + 硬跳 34px。
+//    **修法（用户选定「B」：把收起态做成正方形）** —— 这是**数学根治**，不是补丁：
+//      两端同比 ⇒ 等比插值自动闭合 ⇒ **端点逐值保真**，无需任何"末端补形变"。
+//      （登记一次走过的弯路：我先按"等比 + 末端补形变（kTailP=0.85）"做了补丁，
+//        能修端点但会引入末段宽高比 138% 的形变；用户提出"收起态做成正方形"才是正解，
+//        补丁已撤除，只留下本段注释作为记录。）
+//    ⚠ 与之配套的断言（D34/D38 当时**都没有**这类断言）：`GrowRect(0) == from`、
+//      `GrowRect(1) == to`（逐值）—— 见 --test-widget 的「D38 端点保真」一组。
 RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   if (p <= 0.0) return from;
   if (p >= 1.0) return to;
@@ -489,7 +504,15 @@ RECT FolderWindow::AnimatedWidgetRect(double progress) const {
 bool FolderWindow::TickAnimation() {
   if (!hwnd_) return false;
   const double t0 = anim_.Now();
-  if (!anim_.Advance()) return false;   // 未运行或无变化 → 不重绘（零重绘的判据）
+  // ---- D35（用户「把缩小和放大的动画都锁定 60 帧」）----
+  //   生长类动画（展开/收起）走**帧数锁定**：每帧推进 1/60，进度 = Ease(帧号/60)。
+  //   为什么换：时间驱动下"某帧慢了"只能跳过一段进度 ⇒ 观感丢帧；帧数驱动下每帧都是完整一步，
+  //     机器忙时总时长变长、但**帧序列完全一致**（可复现、可断言），这正是用户要的"稳定/流畅"。
+  //   翻页（Page）不涉及窗口生长，仍走时间驱动（它的时长契约与生长无关）。
+  const AnimKind kk = anim_.kind();
+  const bool growth = (kk == AnimKind::Expand || kk == AnimKind::Collapse);
+  const bool changed = growth ? anim_.AdvanceFrame() : anim_.Advance();
+  if (!changed) return false;   // 未运行或无变化 → 不重绘（零重绘的判据）
 
   // ---- 窗口生长（2026-10-15）：每帧把**窗口矩形**从块插值到展开包围盒 ----
   // 顺序很关键：**先改窗口尺寸/位置，再渲染** —— 否则这一帧会按旧尺寸出图，
@@ -1082,6 +1105,15 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //   对齐刷新（实测单帧 ~9.4ms），把**唤醒节拍**从帧节奏里剔除掉；
         //   guard 只负责让消息循环呼吸（单次占用上限 ≈28ms，与一个 30fps 帧同量级）。
         //   进度仍由 QPC 决定（Animator）⇒ 多推几帧不改变动画时长，只是采样更密。
+        // ---- D35 修正（用户「把缩小和放大的动画都锁定 60 帧」）----
+        //   ⚠ 上面"一次唤醒连推 kFramesPerWake 帧"的做法**与帧数锁定冲突**，必须改回**一唤醒一帧**：
+        //     帧数锁定的语义是"每画一帧就推进 1/60"，若一次唤醒连推 5 帧，
+        //     这 5 帧之间没有 vsync 间隔（DwmFlush 在 TickAnimation 内、但连推时会被连续调用）
+        //     ⇒ 动画会在 ~12 次唤醒内冲完（实测形态：由 500ms 缩到约 190ms），
+        //       而且观感是"每 15.6ms 突然跳 5 帧" —— 比原来更卡。
+        //   ⇒ 帧节拍改由 **DwmFlush（vsync）** 提供：一次唤醒画一帧、帧内等一个刷新周期，
+        //     于是 60 帧 @120Hz ≈ 500ms，与原来的时长契约自然吻合，且**每帧都是完整一步**。
+        //     `kFramesPerWake` 保留为常量但置 1（见其定义处的说明）。
         for (int i = 0; i < kFramesPerWake && anim_.running(); ++i) TickAnimation();
         if (!anim_.running()) KillTimer(hwnd_, kAnimTimerId);
         return 0;

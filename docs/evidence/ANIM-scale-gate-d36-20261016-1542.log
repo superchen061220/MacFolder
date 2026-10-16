@@ -1,0 +1,51 @@
+=== MacFolder gate run: tag=d36 at 2026-10-16 15:42:36 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 0E5778082402CE21B427AB71F17E59F214B405D71ACF409E652CE18EB403922C
+
+--- test-widget: exit=0 checks=189 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=2 checks=90 fail=21 非自证FAIL行=21 [RED]
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=220 期望=324 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=220 期望=336 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=220 期望=324 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=220 期望=336 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=288 期望=424 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=288 期望=436 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=356 期望=524 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=288 期望=436 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=275 期望=405 (dpi=120)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=275 期望=420 (dpi=120)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=85 期望=115
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=330 期望=486 (dpi=144)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=330 期望=504 (dpi=144)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=102 期望=138
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=440 期望=648 (dpi=192)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=440 期望=672 (dpi=192)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=136 期望=184
+--- test-layout: exit=2 checks=64 fail=21 非自证FAIL行=21 [RED]
+    FAIL 面板 3x3  实测=220x220 期望=324x336
+    FAIL 面板 4x4  实测=288x288 期望=424x436
+    FAIL 面板 5x4  实测=356x288 期望=524x436
+    FAIL 空态面板 224x136  实测=152x84
+    FAIL 居中放大包围盒 == 面板 324x336（不含 96+8 的偏移带）  实测=220x220
+    FAIL 格子 92 间距 8 内边距 16  cell0=(746,346)-(814,414) 68x68 cell1=(814,346)-(882,414) 68x68
+    FAIL 3x3 @96 dpi  实测=220x220 期望=324x336
+    FAIL 3x3 @120 dpi  实测=275x275 期望=405x420
+    FAIL 3x3 @144 dpi  实测=330x330 期望=486x504
+    FAIL 3x3 @192 dpi  实测=440x440 期望=648x672
+    FAIL D32 非方形格步 95×128@120 ⇒ 面板 = 2M + 3S 且**宽==高**（大框方形）  实测=275x275 期望=321x321（S=95 M=10）
+    FAIL D32 四边留白同值：Mx == My == 20（用户「上下和左右距离相等」）  Mx=10 My=10 期望=18
+    FAIL D32 横向节距 == 方形格边长 S（= min(95,128) = 95）  pitchX=85 S=95
+    FAIL D32 纵向节距 == 方形格边长 S（必须是 95，**不是** 128 —— 忘了取 min 就红）  pitchY=85 S=95（注入的纵向桌面格步是 128）
+    FAIL D32 格子是正方形（小框：格宽 == 格高 == S）  cell0=(920,511)-(1005,596) 85x85
+    FAIL D32 四边留白两轴相等（上下 == 左右）  左=10 上=10 期望=18
+    FAIL D32 只给横向格步 ⇒ 仍按方形排（纵向节距 == 横向 == 95）  pitchY=85 pitchX=85
+    FAIL D32 未给格步 ⇒ 面板逐值回退旧契约 324×336  实测=220x220
+    FAIL D32 未给格步 ⇒ 格子节距仍是旧的 92+8 = 100  pitch=68x68
+    FAIL D32 未给格步 ⇒ 格子边长仍是旧的 92  cell0=(746,346)-(814,414) 68x68
+    FAIL D32 非法格步 ⇒ 回退旧契约（不是把负格距当输入）  实测=220x220
+
+=== RESULT: RED (有门禁报红) ===

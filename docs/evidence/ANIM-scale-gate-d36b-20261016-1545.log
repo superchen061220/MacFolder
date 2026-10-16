@@ -1,0 +1,30 @@
+=== MacFolder gate run: tag=d36b at 2026-10-16 15:45:14 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = B1C8EA781CD978D4C43F0C5EBBAED8B12129F638DEACFBD165831661DF9A168B
+
+--- test-widget: exit=0 checks=189 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=2 checks=90 fail=21 非自证FAIL行=21 [RED]
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=220 期望=324 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=220 期望=336 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=220 期望=324 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=220 期望=336 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=288 期望=424 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=288 期望=436 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=356 期望=524 (dpi=96)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=288 期望=436 (dpi=96)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=68 期望=92
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=275 期望=405 (dpi=120)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=275 期望=420 (dpi=120)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=85 期望=115
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=330 期望=486 (dpi=144)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=330 期望=504 (dpi=144)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=102 期望=138
+    FAIL DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96  实测=440 期望=648 (dpi=192)
+    FAIL DPI 缩放：面板物理高 = PanelHeightDip × dpi/96  实测=440 期望=672 (dpi=192)
+    FAIL DPI 缩放：格子物理边长 = 92 DIP × dpi/96  实测=136 期望=184
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

@@ -314,28 +314,37 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
               std::to_wstring(expW) + L"x" + std::to_wstring(expH));
 
     // ---- A6 的直接判据：物理像素必须**精确**等于 DIP × dpi/96（"不错位"的可判定形式）----
-    //   3×3 的契约 DIP 是 324×336（面板）/ 324×440（包围盒）；这里用**公式**独立算一遍，
-    //   与 LayoutEngine 的输出对照 —— 若缩放漏乘或错乘 dpi/96，本断言必然报红。
-    //   复检补入理由：此前 A6 只有 LayoutEngine 的 DIP 等式断言，验不到"落屏真的按 DPI 缩放"。
+    //   ⚠⚠ 2026-10-16（D36 轮）**修正陈旧期望**：本段原先调 `PanelWidthDip()/PanelHeightDip()`
+    //     当作契约，但那两个函数是 **D32 之前的旧契约**（固定 92 DIP 格距 + 16 内边距）。
+    //     D33 起产品路径 = `面板 = 2M + n×S`，其中 S = kTileStepDip、M 由内容块高推（D36）。
+    //     ⇒ 旧式子与现行契约无关，本段在 D33 落地后就一直报红（21 条）。
+    //     现改为**按现行契约独立手算**（仍不调被测函数，保持 A6 原本的可反证意图：
+    //     "落屏真的按 dpi/96 缩放了吗"——若漏乘 dpi，下面的等式必然报红）。
     if (!c.empty) {
-      const int wantPanelW = (int)std::lround(
-          (double)LayoutEngine::PanelWidthDip(c.grid.cols) * (double)c.dpi / 96.0);
-      const int wantPanelH = (int)std::lround(
-          (double)LayoutEngine::PanelHeightDip(c.grid.rows) * (double)c.dpi / 96.0);
-      Check(L"DPI 缩放：面板物理宽 = PanelWidthDip × dpi/96",
+      const int S = LayoutEngine::ScaleDip(LayoutEngine::kTileStepDip, c.dpi);
+      const int gpx = LayoutEngine::ScaleDip(LayoutEngine::kIconDip, c.dpi);
+      const int contentH = gpx + LayoutEngine::ScaleDip(LayoutEngine::kContentNameGapDip, c.dpi) +
+                           LayoutEngine::ScaleDip(LayoutEngine::kContentNameLineDip, c.dpi);
+      int ref = (contentH < S) ? contentH : S;
+      int m = (S - ref + 1) / 2;
+      const int mn = LayoutEngine::ScaleDip(LayoutEngine::kPadMinDip, c.dpi);
+      if (m < mn) m = mn;
+      const int wantPanelW = 2 * m + c.grid.cols * S;
+      const int wantPanelH = 2 * m + c.grid.rows * S;
+      Check(L"DPI 缩放：面板物理宽 = 2M + 列数×S（S/M 按 dpi 换算）",
             (lay.panel.right - lay.panel.left) == wantPanelW,
             L"实测=" + std::to_wstring(lay.panel.right - lay.panel.left) + L" 期望=" +
-                std::to_wstring(wantPanelW) + L" (dpi=" + std::to_wstring(c.dpi) + L")");
-      Check(L"DPI 缩放：面板物理高 = PanelHeightDip × dpi/96",
+                std::to_wstring(wantPanelW) + L" (dpi=" + std::to_wstring(c.dpi) + L" S=" +
+                std::to_wstring(S) + L" M=" + std::to_wstring(m) + L")");
+      Check(L"DPI 缩放：面板物理高 = 2M + 行数×S（S/M 按 dpi 换算）",
             (lay.panel.bottom - lay.panel.top) == wantPanelH,
             L"实测=" + std::to_wstring(lay.panel.bottom - lay.panel.top) + L" 期望=" +
                 std::to_wstring(wantPanelH) + L" (dpi=" + std::to_wstring(c.dpi) + L")");
-      // 格子也必须是物理像素：92 DIP 的格子在 120/144/192 dpi 下分别是 115/138/184
-      const int wantTile = (int)std::lround(92.0 * (double)c.dpi / 96.0);
-      Check(L"DPI 缩放：格子物理边长 = 92 DIP × dpi/96",
-            (lay.cells[0].right - lay.cells[0].left) == wantTile,
+      // 格子也必须是物理像素：S DIP 的格子在 120/144/192 dpi 下按各自换算
+      Check(L"DPI 缩放：格子物理边长 = S DIP × dpi/96",
+            (lay.cells[0].right - lay.cells[0].left) == S,
             L"实测=" + std::to_wstring(lay.cells[0].right - lay.cells[0].left) + L" 期望=" +
-                std::to_wstring(wantTile));
+                std::to_wstring(S));
     }
 
     // 逐用例落 PNG（人工可看；预乘→直通换算已做）

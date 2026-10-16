@@ -67,11 +67,26 @@ namespace {
 //       末列图标右缘 = 面板右缘 − M ⇒ 四边留白严格相等；且中间列**正好对准面板中心**
 //       （因为 3 列等距、整体居中）。
 //   ⇒ M = max(kPadMinDip, ⌈(S−图形)/2⌉)。kPadDip 不再是边距来源（只作无格步时的回退值）。
+//
+// ---- D36（2026-10-16 用户：「优化缩放过程中出现的不等距问题」）----
+//   ⚠⚠ 上面那条 v9 口径**在展开态是错的**，因为它只把**图标**当成格内的内容：
+//     展开态的格子里是"图标 + 间隙 + **一行名称**"，实测内容块高 = 60 + 5 + 18 = 83px（S=85）
+//     —— 几乎占满格高。只按图标推 M 会让"内容包络"到面板边的距离**两轴不等**
+//     （实测终态帧：上 25 / 下 21，左右也差 4px）。
+//   ⇒ 参考量从"图形"换成"**内容块**"：M = max(kPadMinDip, ⌈(S − 内容块高)/2⌉)。
+//     于是"格内居中偏移 == M"这条 v9 立下的规矩**继续成立**（换的只是参考量），
+//     四边留白随之严格相等。面板公式的**形状不变**（仍是 `2M + n×S`）⇒ 非契约变更。
+//   ⚠ 内容块高**只有一处实现**（`LayoutEngine::ContentBlockHeightPx`），Renderer 也调它。
+//     最初我在 Renderer 另用 float 算式重推了一遍，实测在 120dpi 下与这里差 **0.5px**
+//     （82.5 vs 83）—— 本机被 kPadMinDip 下限吞掉，但对抗性输入（S=105…135 @120dpi）
+//     下会让 M 差 1px。这就是"两处各推一遍必然分叉"（KI-102 同族）的又一次实例。
 int PanelMarginPx(int step, int graphicPx, UINT dpi) {
   const int g = (graphicPx > 0) ? graphicPx : LayoutEngine::ScaleDip(LayoutEngine::kIconDip / 2, dpi);
   const int padPxTrunc = (int)((double)LayoutEngine::kPadDip * (double)dpi / 96.0);  // 无格步时的回退
   if (step <= 0) return padPxTrunc;
-  const int need = (step - g + 1) / 2;   // ⌈(step − 图形)/2⌉：格内居中偏移 == 理想边距
+  const int contentH = LayoutEngine::ContentBlockHeightPx(g, dpi);   // D36（唯一实现）
+  const int ref = (contentH < step) ? contentH : step;   // 内容比格还高时按格算（不产生负边距）
+  const int need = (step - ref + 1) / 2;   // ⌈(step − 内容块)/2⌉：格内居中偏移 == 理想边距
   int m = need;
   const int minPadPx = LayoutEngine::ScaleDip(LayoutEngine::kPadMinDip, dpi);
   if (m < minPadPx) m = minPadPx;        // 防切圆角的下限（见头文件推导）
@@ -175,15 +190,42 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   }
   out.collapsedIconRect = cBlock;
   out.collapsedLabelRect = cLabel;
+  // ---- D39（2026-10-16 用户选定「B」）：收起态包围盒做成**正方形** ----
+  //   为什么（数学根治，不是修饰）：`FolderWindow::GrowRect` 用**单一等比因子**插值
+  //     （`w = w1·s, h = h1·s`），这条式子在两端**宽高比相同**时天然端点保真；
+  //     而原来两端是「收起 120x85（非方）↔ 展开 275x275（方）」⇒ 等比**永远到不了**收起端，
+  //     `p=0` 只给到 85x85 ⇒ 收起末段"停住 + 硬跳 34px"（用户上报 D38）。
+  //   ⇒ 把收起态也做成**正方形**（边长 = **桌面格口** anchor 边长），两端同比 ⇒ 等比插值自动闭合，
+  //     **不再需要"末端补形变"**（D38 的补丁可以撤掉）。
+  //   ⚠⚠ 边长取 **格口（anchor 边长）**，不是 `kTileStepDip`：
+  //     · `kTileStepDip`（68 DIP = 85px）是**面板内部**的格边长（D33 排版量），
+  //       它与桌面网格已经**解耦**（D33 明确"不再跟桌面格步走"）—— 用它当挂件在桌面上的占位是错的；
+  //     · 用户选 B 的语义是"挂件恰好占**桌面一格**"，量就是**锚点格口**（B4k/D24 的既有语义）；
+  //     · 实测：真机格口 95px、探针注入 96 DIP→95px；面板内部格是 85px。两者不是一回事。
+  //   ⚠ 为什么不取"包围盒原来的宽 120"：那会让挂件纵向超出格口，吸附时盖住相邻格。
+  //   ⚠ 代价（如实登记）：标签最宽 96 DIP = 120px，而正方形只有 95px 宽 ⇒
+  //     若沿用"标签矩形固定 120px 宽"，标签会**左右各被裁 12.5px**（窗口是硬边界）。
+  //     ⇒ 因此把标签宽度**一并收进包围盒**，由渲染器现有的**末尾省略号**（D25）负责截断。
   {
-    RectD cu{(double)cBlock.left, (double)cBlock.top, (double)cBlock.right, (double)cBlock.bottom};
+    const int sq = anchorPx;   // 正方形边长 = 锚点格口（挂件恰好占桌面一格）
+    // 块在正方形内**水平居中 + 内容垂直居中**
+    const int contentH = (cHasLabel ? (cLabel.bottom - cBlock.top) : (cBlock.bottom - cBlock.top));
+    const int sqX = in.anchor.left;                    // 与锚点格口对齐（吸附语义）
+    const int sqY = cBlock.top + (contentH - sq) / 2;  // 内容在正方形内垂直居中
+    RECT sqRect{sqX, sqY, sqX + sq, sqY + sq};
+    // 宽度不足时把标签收进包围盒（否则会被窗口裁掉；截断交给渲染器的省略号）
     if (cHasLabel) {
-      cu.l = std::min(cu.l, (double)cLabel.left);
-      cu.t = std::min(cu.t, (double)cLabel.top);
-      cu.r = std::max(cu.r, (double)cLabel.right);
-      cu.b = std::max(cu.b, (double)cLabel.bottom);
+      cLabel.left = sqRect.left;
+      cLabel.right = sqRect.right;
+      out.collapsedLabelRect = cLabel;
     }
-    out.collapsedWidgetRect = ToRect(cu);
+    out.collapsedIconRect = cBlock;
+    out.collapsedWidgetRect = ToRect(RectD{(double)sqRect.left, (double)sqRect.top,
+                                           (double)sqRect.right, (double)sqRect.bottom});
+  }
+  if (cHasLabel) {
+    // 状态相关的展开态标签矩形也同步（收起态才用，语义与上方一致）
+    out.labelRect = cLabel;
   }
 
   // ---- 状态相关输出（展开态语义与改动前**逐值相同**）----

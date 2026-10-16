@@ -140,6 +140,53 @@ void Renderer::AuditContainer(float l, float t, float r, float b, float rx, floa
   ++impl_->auditDraws;
 }
 
+// ---- D36（2026-10-16 用户：「优化缩放过程中出现的不等距问题」）----
+//   **内容块高**：一个格子内"图标 + 间隙 + 名称行"占的纵向高度（px）。
+//   为什么必须单独抽出来、且**只能有一处实现**：
+//     展开态的"格内纵向偏移"与"面板边距 M"都必须由**这一个量**推出。此前两处各推一遍 ——
+//       · M 由 `⌈(S − 图标)/2⌉` 推（只考虑图标）；
+//       · iconOffY 却沿用**收起态**口径（块贴格顶、下方留名称）。
+//     两者依据不同的量 ⇒ 必然打架（KI-102 同族教训：不许在第二处重新推导同一几何）。
+//   实测（120dpi，S=85，图标 60）：内容块高 = 60 + 5 + 18 = 83px，几乎占满 85px 格高
+//     ⇒ 格内居中偏移 = ⌊(85 − 83)/2⌋ = 1px（内容几乎顶格）。
+//   为什么"8 DIP 内边距下限"没把它撑开：下限是约束**面板边距 M** 的，不是约束格内偏移的；
+//     M 在 D36 后由 `max(kPadMinDip, ⌈(S − 内容块高)/2⌉)` 推 ⇒ 本机 = max(10, 1) = 10px，
+//     而格内偏移 = 1px ⇒ 上留白 = 10 + 1 = 11、下留白 = 10 + 1 = 11（相等）。
+//   ⚠ 两处必须**同一个算式**：M 在 LayoutEngine（DIP 常量 → px），格内偏移在这里（scale）。
+//     为此 LayoutEngine 加了 kContentNameGapDip / kContentNameLineDip 两个常量与这里同值；
+//     改一处必须改两处，已在两侧注释互相点名（KI-102 同族教训）。
+float Renderer::ContentBlockHeightPx(float scale) {
+  // ⚠⚠ 不在这里重推算式，而是**换算成 px 后调 LayoutEngine 的唯一实现**
+  //   —— 我最初在这里写 float 算式，实测与引擎在 120dpi 下差 0.5px（82.5 vs 83），
+  //      对抗性输入下会让 M 差 1px（见 LayoutEngine.h 的 D36 注释）。
+  //   scale → dpi 反推：dpi = scale × 96（scale 就是 dpi/96，探针与产品都这么算）。
+  const UINT dpi = (UINT)(scale * 96.0f + 0.5f);
+  const int graphicPx = (int)((float)kIconDip * scale + 0.5f);   // = 桌面图形边长 px
+  return (float)LayoutEngine::ContentBlockHeightPx(graphicPx, dpi);
+}
+
+// 展开态"内容在格内的纵向偏移"（px）：把内容块在**格内**垂直居中。
+//   ⚠ 为什么不是"贴顶 + 6 DIP"：那是**收起态**口径（块贴格顶、下方留给名称与桌面标签行），
+//     展开态沿用它会让内容整体偏上 —— 实测终态帧上下留白 25 vs 21（mock 复算 +14px 偏差）。
+//   返回 = (格高 − 内容块高) / 2；格高不足时返回 0（内容顶到格顶，不产生负偏移）。
+float Renderer::ExpandedIconOffsetY(float cellH, float scale) {
+  const float off = (cellH - ContentBlockHeightPx(scale)) * 0.5f;
+  return (off > 0.0f) ? off : 0.0f;
+}
+
+// 展开态"内容包络到面板边的上/下留白"（px）——**判据用的量**，与绘制同源。
+//   为什么单独给出来：探针要断言"四边留白相等"，而它必须与绘制**用同一个算式**，
+//   否则就是"夹具自己算一遍、再与自己的算式比"（KI-102 同族：同义反复的假绿）。
+//   上留白 = M + 格内偏移；下留白 = M + (格高 − 格内偏移 − 内容块高)。
+float Renderer::ExpandedInsetTopPx(int marginPx, float cellH, float scale) {
+  return (float)marginPx + ExpandedIconOffsetY(cellH, scale);
+}
+float Renderer::ExpandedInsetBottomPx(int marginPx, float cellH, float scale) {
+  const float off = ExpandedIconOffsetY(cellH, scale);
+  const float below = cellH - off - ContentBlockHeightPx(scale);
+  return (float)marginPx + ((below > 0.0f) ? below : 0.0f);
+}
+
 // ---- D32 方形口径：条目名最多能放几行（1 = 单行末尾省略号）----
 //   判据是**真实格高**：图标顶偏移（kCollapsedTopPadDip）+ 图标高 + 图标到名称的间隙（4 DIP）
 //   之后剩下的高度里，能装下几个 `kNameLineDip` 行。
@@ -624,7 +671,18 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const bool hasCellOffset = (in.layout.cellOffsetPx > 0);
     const float iconOffX = hasCellOffset ? (float)in.layout.cellOffsetPx
                                          : ((cellW - iconPx) / 2.0f);
-    const float iconOffY = 6.0f * scale;
+    // ---- D36（用户：「优化缩放过程中出现的不等距问题」）----
+    //   ⚠ 旧值 `iconOffY = 6 DIP`（= kCollapsedTopPadDip）是**收起态**口径：
+    //     "块贴格顶、下方留给名称与桌面标签行"。展开态沿用它 ⇒ 内容整体偏上，
+    //     实测终态帧上下留白 25 vs 21（mock 复算偏差 +14px）—— 正是用户看到的"四周不等距"。
+    //   ⇒ 展开态改为"**内容块（图标＋间隙＋名称）在格内垂直居中**"，
+    //     实现抽到 `ExpandedIconOffsetY()`（单一真源，探针与引擎都从这里取）。
+    //   ⚠ 格高必须用**真实格子**的（cells[0]），不能用 cellW —— 方形口径下二者相等，
+    //     但非方形口径（回退路径）下不等；用错会让"居中"变成"按宽居中"。
+    const float cellH = (in.layout.cellCount > 0)
+                            ? (float)(in.layout.cells[0].bottom - in.layout.cells[0].top)
+                            : tileDip;
+    const float iconOffY = ExpandedIconOffsetY(cellH, scale);
     const int n = (int)in.items.size();
     // ---- KI-128 B：形变期走"单一内容趟"（下面的常规条目循环被跳过）----
     // 逐条目把图标矩形从"微预览位"插值到"面板格位"，并让条目名在后段淡入。
@@ -666,9 +724,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const float micro = tileW / 4.0f, mgap = tileW / 24.0f, mpad = tileW / 12.0f;
       const float mSpan = 3.0f * micro + 2.0f * mgap;
       // ⚠ iconPx / tileDip 复用上面已声明的同名变量（不要再声明一份 —— /W4 会报 C4456 遮蔽）
-      // 名称：**后段**淡入（t 0.70→0.92）。为什么不从头淡入：名称在起点态**不存在**，
-      //   过早出现会与"图标飞向网格位"抢注意力，且那时图标还小、字号不匹配。
-      const float na = (float)((t - 0.70) / 0.22);
+      // ---- 名称淡入区间（D37，2026-10-16 用户：「因为内部下方显示文字，让收缩时会产生
+      //      下方间距大的问题」）----
+      //   原区间 t 0.70→0.92 ⇒ **前 85% 的时间里名称完全不画**，而外框按**含名称的最终布局**
+      //   长大 ⇒ "名称该占的那段高度"全程空着、落在下方 ⇒ 实测下距比上距大 **23~26px**
+      //   （逐帧量：p005…p085 共 17 帧 dTB<−8；p085→p090 名称出现时 dTB 从 −23 骤跳到 +5）。
+      //   ⇒ 提前到 t 0.40→0.66：名称在"图标已经接近落位"之后、动画结束之前就补齐，
+      //     让内容包络的**下缘**尽早到达最终位置，消除那段空白。
+      //   ⚠ 为什么不更早（例如 0.10）：名称在起点态**不存在**，过早出现会与"图标飞向格位"
+      //     抢注意力，且那时图标还很小、字号不匹配 —— 原注释的判断仍然成立，只是 0.70 太晚。
+      const float na = (float)((t - 0.40) / 0.26);
       const float nameAlpha = (na < 0.0f) ? 0.0f : ((na > 1.0f) ? 1.0f : na);
       const int cnt = (in.layout.itemsOnPage > 0) ? in.layout.itemsOnPage : 9;
       for (int i = 0; i < cnt && i < 9 && i < n; ++i) {

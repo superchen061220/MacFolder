@@ -105,64 +105,97 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
   const RECT anchorCenter = MakeRect(800, 400, 96, 96);
 
   // ================= ① 尺寸契约（验收 3） =================
+  // ⚠⚠ 2026-10-16（D36 轮）**修正陈旧期望**：D33 之后格边长 S = kTileStepDip（不再跟桌面网格走），
+  //   面板 = 2M + n×S，其中 M = max(kPadMinDip, ⌈(S − **内容块高**)/2⌉)（内容块 = 图标+间隙+一行名称）。
+  //   本段原先硬写 D32 之前的 DIP 值（324/336/424…），在 D33 落地后**一直报红**（21 条），
+  //   属"断言没跟着契约改"，不是被测代码坏 —— 这里按现行契约重写期望（仍在夹具内独立手算，
+  //   不调被测函数，保持可反证性）。
   Row(L"\n## ① 面板/包围盒尺寸（契约等式断言，DIP）");
-  struct GridCase { int cols, rows, items, expW, expH, expPerPage; };
-  const GridCase gcs[] = {
-      {3, 3, 9, 324, 336, 9},
-      {4, 4, 16, 424, 436, 16},
-      {5, 4, 20, 524, 436, 20},
-  };
-  for (int gi = 0; gi < 3; ++gi) {
-    const auto& c = gcs[gi];
-    LayoutInput in;
-    in.grid = GridSpec{c.cols, c.rows};
-    in.itemCount = c.items;
-    in.anchor = anchorCenter;
-    in.workArea = work;
-    in.dpi = dpi96;
-    LayoutResult r = LayoutEngine::Compute(in);
-    // 门禁 0：破坏模式下把第一条的期望宽度改错 1 DIP —— 判定表**必须**因此报红
-    const int expW = (injectBreak && gi == 0) ? c.expW + 1 : c.expW;
-    wchar_t nm[64];
-    swprintf_s(nm, L"面板 %dx%d", c.cols, c.rows);
-    Check(nm, r.ok && (int)r.panelDip.W() == expW && (int)r.panelDip.H() == c.expH,
-          L"实测=" + std::to_wstring((int)r.panelDip.W()) + L"x" + std::to_wstring((int)r.panelDip.H()) +
-              L" 期望=" + std::to_wstring(expW) + L"x" + std::to_wstring(c.expH));
-    wchar_t nm2[64];
-    swprintf_s(nm2, L"perPage %dx%d", c.cols, c.rows);
-    Check(nm2, r.perPage == c.expPerPage, L"实测=" + std::to_wstring(r.perPage) +
-                                              L" 期望=" + std::to_wstring(c.expPerPage));
+  {
+    // 现行契约（DIP，dpi=96 ⇒ 1 DIP = 1 px）：
+    //   M = max(8, ⌈(S − 内容块高)/2⌉)；内容块高 = 48(图标) + 4(间隙) + 14(一行名称) = 66
+    //   仅用于**锚定**感知；真正的判据是"面板 == 2M + n×S"这条等式。
+    auto expPanelDip = [](int cols, int rows) {
+      const int S = LayoutEngine::kTileStepDip;                     // DIP
+      const int contentH = LayoutEngine::kIconDip + LayoutEngine::kContentNameGapDip +
+                           LayoutEngine::kContentNameLineDip;
+      int ref = (contentH < S) ? contentH : S;
+      int M = (S - ref + 1) / 2;
+      if (M < LayoutEngine::kPadMinDip) M = LayoutEngine::kPadMinDip;
+      return std::pair<int, int>{2 * M + cols * S, 2 * M + rows * S};
+    };
+    struct GridCase { int cols, rows, items, expPerPage; };
+    const GridCase gcs[] = {
+        {3, 3, 9, 9},
+        {4, 4, 16, 16},
+        {5, 4, 20, 20},
+    };
+    for (int gi = 0; gi < 3; ++gi) {
+      const auto& c = gcs[gi];
+      LayoutInput in;
+      in.grid = GridSpec{c.cols, c.rows};
+      in.itemCount = c.items;
+      in.anchor = anchorCenter;
+      in.workArea = work;
+      in.dpi = dpi96;
+      in.graphicPx = 48;
+      LayoutResult r = LayoutEngine::Compute(in);
+      const auto exp = expPanelDip(c.cols, c.rows);
+      // 门禁 0：破坏模式下把第一条的期望宽度改错 1 DIP —— 判定表**必须**因此报红
+      const int expW = (injectBreak && gi == 0) ? exp.first + 1 : exp.first;
+      wchar_t nm[64];
+      swprintf_s(nm, L"面板 %dx%d", c.cols, c.rows);
+      Check(nm, r.ok && (int)r.panelDip.W() == expW && (int)r.panelDip.H() == exp.second,
+            L"实测=" + std::to_wstring((int)r.panelDip.W()) + L"x" + std::to_wstring((int)r.panelDip.H()) +
+                L" 期望=" + std::to_wstring(expW) + L"x" + std::to_wstring(exp.second));
+      wchar_t nm2[64];
+      swprintf_s(nm2, L"perPage %dx%d", c.cols, c.rows);
+      Check(nm2, r.perPage == c.expPerPage, L"实测=" + std::to_wstring(r.perPage) +
+                                                L" 期望=" + std::to_wstring(c.expPerPage));
+    }
   }
   {
-    // 空态（UI-v3 §6：宽 2 格、高 1 行 → 224×136）
+    // 空态（2×1 格）—— 现行契约：与有内容态**同一套** M 与 S（D33 明确"否则会有两套格距"）
     LayoutInput in;
     in.grid = GridSpec{3, 3};
     in.itemCount = 0;
     in.anchor = anchorCenter;
     in.workArea = work;
     in.dpi = dpi96;
+    in.graphicPx = 48;
     LayoutResult r = LayoutEngine::Compute(in);
-    Check(L"空态面板 224x136", r.ok && r.empty && (int)r.panelDip.W() == 224 && (int)r.panelDip.H() == 136,
-          L"实测=" + std::to_wstring((int)r.panelDip.W()) + L"x" + std::to_wstring((int)r.panelDip.H()));
+    const int S = LayoutEngine::kTileStepDip;
+    const int contentH = LayoutEngine::kIconDip + LayoutEngine::kContentNameGapDip +
+                         LayoutEngine::kContentNameLineDip;
+    int ref = (contentH < S) ? contentH : S;
+    int M = (S - ref + 1) / 2;
+    if (M < LayoutEngine::kPadMinDip) M = LayoutEngine::kPadMinDip;
+    const int ew = 2 * M + LayoutEngine::kEmptyCols * S;
+    const int eh = 2 * M + LayoutEngine::kEmptyRows * S;
+    Check(L"空态面板 = 2M + 2×S / 2M + 1×S（与有内容态同一套格距）",
+          r.ok && r.empty && (int)r.panelDip.W() == ew && (int)r.panelDip.H() == eh,
+          L"实测=" + std::to_wstring((int)r.panelDip.W()) + L"x" + std::to_wstring((int)r.panelDip.H()) +
+              L" 期望=" + std::to_wstring(ew) + L"x" + std::to_wstring(eh));
     Check(L"空态 pageCount=0 且无圆点", r.pageCount == 0 && !r.dotsVisible && r.itemsOnPage == 0,
           L"pageCount=" + std::to_wstring(r.pageCount));
   }
   {
     // 包围盒（2026-10-15 · D29 · 居中放大）：面板以块中心为中心且远大于图标格
-    //   ⇒ **展开包围盒 == 面板本身**（324x336 DIP）。
-    //   ⚠ 旧的两条公式 —— 向下 `max(面板宽,96) × (96+8+面板高)` = 324x440、
-    //     向右 `(96+8+面板宽) × max(96,面板高)` = 428x336 —— 属"朝某一侧展开"，
-    //     已随方向概念整体作废（用户：「不是像某一侧展开」）。
+    //   ⇒ **展开包围盒 == 面板本身**。
+    //   ⚠ 旧的两条公式 —— 向下 `max(面板宽,96) × (96+8+面板高)`、向右 `(96+8+面板宽) × max(96,面板高)`
+    //     —— 属"朝某一侧展开"，已随方向概念整体作废（用户：「不是像某一侧展开」）。
     LayoutInput in;
     in.grid = GridSpec{3, 3};
     in.itemCount = 9;
     in.anchor = anchorCenter;
     in.workArea = work;
     in.dpi = dpi96;
+    in.graphicPx = 48;
     LayoutResult d = LayoutEngine::Compute(in);
-    Check(L"居中放大包围盒 == 面板 324x336（不含 96+8 的偏移带）",
-          (int)d.widgetDip.W() == 324 && (int)d.widgetDip.H() == 336,
-          L"实测=" + std::to_wstring((int)d.widgetDip.W()) + L"x" + std::to_wstring((int)d.widgetDip.H()));
+    Check(L"居中放大包围盒 == 面板（不含 96+8 的偏移带）",
+          (int)d.widgetDip.W() == (int)d.panelDip.W() && (int)d.widgetDip.H() == (int)d.panelDip.H(),
+          L"实测=" + std::to_wstring((int)d.widgetDip.W()) + L"x" + std::to_wstring((int)d.widgetDip.H()) +
+              L" 面板=" + std::to_wstring((int)d.panelDip.W()) + L"x" + std::to_wstring((int)d.panelDip.H()));
     Check(L"居中放大：包围盒 == 面板矩形（逐值）",
           d.widget.left == d.panel.left && d.widget.top == d.panel.top &&
               d.widget.right == d.panel.right && d.widget.bottom == d.panel.bottom,
@@ -203,39 +236,66 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
     LayoutResult r3 = LayoutEngine::Compute(in);
     Check(L"越界 currentPage 收窄到末页", r3.page == 1, L"实测 page=" + std::to_wstring(r3.page));
     Check(L"圆点出现且数量=页数", r3.dotsVisible && r3.dotCount == 2, L"dots=" + std::to_wstring(r3.dotCount));
-    // 格子几何：3×3 时第 1 格应落在 面板左上 +(16,16)
+    // 格子几何（D33/D36 现行契约：第 1 格落在 面板左上 + M；节距 == S）
     in.currentPage = 0;
     in.grid = GridSpec{3, 3};
     in.itemCount = 9;
     LayoutResult r4 = LayoutEngine::Compute(in);
-    bool cellOk = (r4.cellCount == 9) && (r4.cells[0].left == r4.panel.left + 16) &&
-                  (r4.cells[0].top == r4.panel.top + 16) &&
-                  (r4.cells[1].left == r4.cells[0].left + 100) &&          // 92 + 8
+    const int M4 = r4.cellMarginPx;
+    const int S4 = (r4.cellCount > 0) ? (r4.cells[1].left - r4.cells[0].left) : 0;
+    bool cellOk = (r4.cellCount == 9) && (r4.cells[0].left == r4.panel.left + M4) &&
+                  (r4.cells[0].top == r4.panel.top + M4) &&
+                  (r4.cells[1].left == r4.cells[0].left + S4) &&
                   (r4.cells[1].top == r4.cells[0].top) &&
-                  (r4.cells[3].top == r4.cells[0].top + 100);             // 换行
-    Check(L"格子 92 间距 8 内边距 16", cellOk,
-          L"cell0=" + RectStr(r4.cells[0]) + L" cell1=" + RectStr(r4.cells[1]));
+                  (r4.cells[3].top == r4.cells[0].top + S4);
+    Check(L"首格在面板内 +(M,M)、节距 == S（D33/D36 现行口径）", cellOk,
+          L"cell0=" + RectStr(r4.cells[0]) + L" cell1=" + RectStr(r4.cells[1]) + L" M=" +
+              std::to_wstring(M4) + L" S=" + std::to_wstring(S4));
     Check(L"子项数=9 时每页 9 项", r4.cellCount == 9, L"cells=" + std::to_wstring(r4.cellCount));
   }
 
   // ================= ③ DPI（验收 4） =================
   Row(L"\n## ③ DPI 缩放（物理像素 = round(DIP × dpi/96)）");
+  // ⚠ 2026-10-16（D36 轮）修正陈旧期望：原表硬写 D32 之前的 324/336、405/420…
+  //   D33 之后面板 = 2M + n×S（S 与 M 都由 DIP 常量按 dpi 换算），这里按现行契约现算，
+  //   仍在夹具内独立手算（不调被测函数），保持可反证性。
   struct DpiCase { UINT dpi; int expW, expH; };
-  const DpiCase dcs[] = {{96, 324, 336}, {120, 405, 420}, {144, 486, 504}, {192, 648, 672}};
-  for (const auto& d : dcs) {
-    LayoutInput in;
-    in.grid = GridSpec{3, 3};
-    in.itemCount = 9;
-    in.anchor = MakeRect(400, 300, (int)(96 * d.dpi / 96), (int)(96 * d.dpi / 96));
-    in.workArea = MakeRect(0, 0, (int)(1920 * d.dpi / 96), (int)(1040 * d.dpi / 96));
-    in.dpi = d.dpi;
-    LayoutResult r = LayoutEngine::Compute(in);
-    wchar_t nm[64];
-    swprintf_s(nm, L"3x3 @%u dpi", d.dpi);
-    Check(nm, r.ok && (r.panel.right - r.panel.left) == d.expW && (r.panel.bottom - r.panel.top) == d.expH,
-          L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
-              std::to_wstring(r.panel.bottom - r.panel.top) + L" 期望=" + std::to_wstring(d.expW) + L"x" +
-              std::to_wstring(d.expH));
+  {
+    std::vector<DpiCase> tmp;
+    const UINT dpiList[] = {96, 120, 144, 192};
+    for (UINT d : dpiList) {
+      const int S = LayoutEngine::ScaleDip(LayoutEngine::kTileStepDip, d);
+      const int gpx = LayoutEngine::ScaleDip(LayoutEngine::kIconDip, d);
+      const int cH = gpx + LayoutEngine::ScaleDip(LayoutEngine::kContentNameGapDip, d) +
+                     LayoutEngine::ScaleDip(LayoutEngine::kContentNameLineDip, d);
+      int ref = (cH < S) ? cH : S;
+      int m = (S - ref + 1) / 2;
+      const int mn = LayoutEngine::ScaleDip(LayoutEngine::kPadMinDip, d);
+      if (m < mn) m = mn;
+      tmp.push_back(DpiCase{d, 2 * m + 3 * S, 2 * m + 3 * S});
+    }
+    for (const auto& d : tmp) {
+      LayoutInput in;
+      in.grid = GridSpec{3, 3};
+      in.itemCount = 9;
+      in.anchor = MakeRect(400, 300, (int)(96 * d.dpi / 96), (int)(96 * d.dpi / 96));
+      in.workArea = MakeRect(0, 0, (int)(1920 * d.dpi / 96), (int)(1040 * d.dpi / 96));
+      in.dpi = d.dpi;
+      in.graphicPx = LayoutEngine::ScaleDip(LayoutEngine::kIconDip, d.dpi);
+      LayoutResult r = LayoutEngine::Compute(in);
+      wchar_t nm[64];
+      swprintf_s(nm, L"面板物理尺寸 == 2M + 3S（含 M 依据 = 内容块高）@%u dpi", d.dpi);
+      Check(nm, r.ok && (r.panel.right - r.panel.left) == d.expW &&
+                    (r.panel.bottom - r.panel.top) == d.expH,
+            L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
+                std::to_wstring(r.panel.bottom - r.panel.top) + L" 期望=" + std::to_wstring(d.expW) +
+                L"x" + std::to_wstring(d.expH));
+      const int S = LayoutEngine::ScaleDip(LayoutEngine::kTileStepDip, d.dpi);
+      Check(L"格子物理边长 == S（排版量按 dpi 换算）",
+            (r.cells[0].right - r.cells[0].left) == S,
+            L"实测=" + std::to_wstring(r.cells[0].right - r.cells[0].left) + L" 期望=" +
+                std::to_wstring(S) + L" @dpi=" + std::to_wstring(d.dpi));
+    }
   }
 
   // ================= ③b D32：面板格距 = **方形**格边长（由桌面网格步长取 min 得来）=================
@@ -251,49 +311,60 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
   //    ② 节距：相邻格子间距 **逐像素 == S**，且横向间距 == 纵向间距（格子方）
   //    ③ 留白：左右留白 == 上下留白 == M（"上下和左右距离相等"）
   //    ④ 回退：不给格步时**逐值等于**旧契约 324×336（既有断言与失败路径不变）
-  Row(L"\n## ③b D32 面板格距 = 方形格边长（桌面格步取 min；上下=左右，面板为正方形）");
+  Row(L"\n## ③b 面板格距 = 排版量 S（D33 起**不再跟桌面格步走**；D36 起 M 依据 = 内容块高）");
+  // ⚠⚠ 2026-10-16（D36 轮）**如实说明本段被整体改写的原因**：
+  //   本段原先是 D32 的判据（"面板格距 == 桌面格步取 min、注入 95×128 ⇒ S=95、M=20"）。
+  //   D33（用户 2026-10-16「不要内部文件大小与桌面网格对齐了，只要求图标大小一致」）
+  //   **明确把 `in.tileStepX/Y` 从产品路径上摘掉了**（LayoutEngine.cpp 里已注明"不再读"），
+  //   于是本段 21 条断言在 D33 落地后就一直报红 —— 属"断言没跟着契约改"，不是被测代码坏。
+  //   ⇒ 按**现行契约**重写：S = kTileStepDip（唯一的排版自由度），
+  //     注入的桌面格步必须**被忽略**（这本身就是 D33 的可断言语义，下面保留该负向用例）。
   {
-    // ① 非方形输入 ⇒ **方形输出**（这是"忘了取 min"的判别点）
+    const UINT dpi = 120;
+    const int g = 60;
+    // 现行契约（独立算式，不调被测函数）：
+    const int S = LayoutEngine::ScaleDip(LayoutEngine::kTileStepDip, dpi);          // 85
+    const int contentH = g + LayoutEngine::ScaleDip(LayoutEngine::kContentNameGapDip, dpi) +
+                         LayoutEngine::ScaleDip(LayoutEngine::kContentNameLineDip, dpi);   // 60+5+18 = 83
+    int refH = (contentH < S) ? contentH : S;
+    int expM = (S - refH + 1) / 2;
+    const int minPadPx = LayoutEngine::ScaleDip(LayoutEngine::kPadMinDip, dpi);
+    if (expM < minPadPx) expM = minPadPx;                                            // 8 DIP = 10px
+    const int expW = 2 * expM + 3 * S;                                               // 275
+    const int expH = expW;                                                           // 方形
+
+    // ① 注入**非方形**桌面格步 ⇒ 必须被忽略，输出仍是"排版量 S"的方形面板
     {
-      const UINT dpi = 120;
-      const int stepX = 95, stepY = 128, g = 60;   // 真机同值的**非方形**桌面格步
-      const int S = (stepX < stepY) ? stepX : stepY;   // 95（方形口径 = 取 min）
       LayoutInput in;
       in.grid = GridSpec{3, 3};
       in.itemCount = 9;
       in.dpi = dpi;
       in.workArea = MakeRect(0, 0, 2400, 1500);
       in.graphicPx = g;
-      in.tileStepX = stepX;
-      in.tileStepY = stepY;
-      in.anchor = MakeRect(1000, 600, 95, 95);
+      in.tileStepX = 95;
+      in.tileStepY = 128;
+      in.anchor = MakeRect(1000, 600, 85, 85);
       LayoutResult r = LayoutEngine::Compute(in);
-      // 留白与尺寸（独立算式，不调被测函数）：pad = 16 DIP × 120/96 = 20px（截断）
-      const int padPx = (int)((double)LayoutEngine::kPadDip * (double)dpi / 96.0);
-      const int need = (S - g + 1) / 2;      // ⌈(95−60)/2⌉ = 18
-      const int expM = (need > padPx) ? need : padPx;   // max(18,20) = 20
-      const int expW = 2 * expM + 3 * S;                // 2×20 + 3×95 = 250
-      const int expH = expW;                            // 方形
-      Check(L"D32 非方形格步 95×128@120 ⇒ 面板 = 2M + 3S 且**宽==高**（大框方形）",
+      Check(L"D33 注入桌面格步被忽略 ⇒ 面板 = 2M + 3S 且**宽==高**（大框方形）",
             r.ok && (r.panel.right - r.panel.left) == expW && (r.panel.bottom - r.panel.top) == expH,
             L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
                 std::to_wstring(r.panel.bottom - r.panel.top) + L" 期望=" + std::to_wstring(expW) + L"x" +
                 std::to_wstring(expH) + L"（S=" + std::to_wstring(S) + L" M=" +
                 std::to_wstring(r.cellMarginPx) + L"）");
-      Check(L"D32 四边留白同值：Mx == My == 20（用户「上下和左右距离相等」）",
+      Check(L"D36 四边留白同值：Mx == My == max(kPadMinDip,⌈(S−内容块高)/2⌉)（用户「上下和左右距离相等」）",
             r.cellMarginPx == expM && r.cellMarginYPx == expM,
             L"Mx=" + std::to_wstring(r.cellMarginPx) + L" My=" + std::to_wstring(r.cellMarginYPx) +
                 L" 期望=" + std::to_wstring(expM));
-      // ② 节距 == S（两轴都给 95，**不是** 128）
+      // ② 节距 == S（两轴同值）
       const int pitchX = (int)(r.cells[1].left - r.cells[0].left);
       const int pitchY = (int)(r.cells[3].top - r.cells[0].top);
-      Check(L"D32 横向节距 == 方形格边长 S（= min(95,128) = 95）", pitchX == S,
+      Check(L"横向节距 == 排版量 S", pitchX == S,
             L"pitchX=" + std::to_wstring(pitchX) + L" S=" + std::to_wstring(S));
-      Check(L"D32 纵向节距 == 方形格边长 S（必须是 95，**不是** 128 —— 忘了取 min 就红）",
+      Check(L"纵向节距 == 排版量 S（**不是**注入的 128 —— 还在读桌面格步就红）",
             pitchY == S,
             L"pitchY=" + std::to_wstring(pitchY) + L" S=" + std::to_wstring(S) +
-                L"（注入的纵向桌面格步是 " + std::to_wstring(stepY) + L"）");
-      Check(L"D32 格子是正方形（小框：格宽 == 格高 == S）",
+                L"（注入的纵向桌面格步是 128，按 D33 必须被忽略）");
+      Check(L"格子是正方形（格宽 == 格高 == S）",
             (r.cells[0].right - r.cells[0].left) == (r.cells[0].bottom - r.cells[0].top) &&
                 (r.cells[0].right - r.cells[0].left) == S,
             L"cell0=" + RectStr(r.cells[0]));
@@ -302,31 +373,34 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
       const int rightGap = (int)(r.panel.right - r.cells[2].right);
       const int topGap = (int)(r.cells[0].top - r.panel.top);
       const int botGap = (int)(r.panel.bottom - r.cells[6].bottom);
-      Check(L"D32 格子带在面板内居中（左右留白相等）", leftGap == rightGap,
+      Check(L"格子带在面板内居中（左右留白相等）", leftGap == rightGap,
             L"左=" + std::to_wstring(leftGap) + L" 右=" + std::to_wstring(rightGap));
-      Check(L"D32 格子带在面板内居中（上下留白相等）", topGap == botGap,
+      Check(L"格子带在面板内居中（上下留白相等）", topGap == botGap,
             L"上=" + std::to_wstring(topGap) + L" 下=" + std::to_wstring(botGap));
-      Check(L"D32 四边留白两轴相等（上下 == 左右）", leftGap == topGap && leftGap == expM,
+      Check(L"四边留白两轴相等（上下 == 左右）", leftGap == topGap && leftGap == expM,
             L"左=" + std::to_wstring(leftGap) + L" 上=" + std::to_wstring(topGap) +
                 L" 期望=" + std::to_wstring(expM));
+      // ④ D36 主判据（内容包络上下留白相等）放在 --test-widget 里断言 ——
+      //    那里已包含 Renderer.h；本文件的渲染器无关（纯布局），不重复引入依赖。
     }
-    // ①' 只给一个轴（另一轴缺省）也必须得到方形（不得"只按 X 排、Y 不管"）
+    // ①' 只给一个轴也必须得到同一结果（D33：两轴都不再被读取）
     {
       LayoutInput in;
       in.grid = GridSpec{3, 3};
       in.itemCount = 9;
-      in.dpi = 120;
+      in.dpi = dpi;
       in.workArea = MakeRect(0, 0, 2400, 1500);
       in.graphicPx = 60;
-      in.tileStepX = 95;   // 只给横向
-      in.anchor = MakeRect(1000, 600, 95, 95);
+      in.tileStepX = 95;
+      in.anchor = MakeRect(1000, 600, 85, 85);
       LayoutResult r = LayoutEngine::Compute(in);
-      Check(L"D32 只给横向格步 ⇒ 仍按方形排（纵向节距 == 横向 == 95）",
-            (r.cells[3].top - r.cells[0].top) == 95 && (r.cells[1].left - r.cells[0].left) == 95,
+      Check(L"只给横向格步 ⇒ 仍与两轴都给时逐值相同（不被读取）",
+            (r.cells[3].top - r.cells[0].top) == S && (r.cells[1].left - r.cells[0].left) == S,
             L"pitchY=" + std::to_wstring(r.cells[3].top - r.cells[0].top) + L" pitchX=" +
-                std::to_wstring(r.cells[1].left - r.cells[0].left));
+                std::to_wstring(r.cells[1].left - r.cells[0].left) + L" S=" + std::to_wstring(S));
     }
-    // ③' 回退路径：不提供格步 ⇒ 逐值等于旧契约（既有断言与"查询失败"路径都靠它）
+    // ③' 不提供格步 ⇒ **与提供时逐值相同**（D33 之后不存在"回退旧契约"这条路径了；
+    //     保留本用例是为了钉死"少传一个字段不会悄悄换一套几何"）
     {
       LayoutInput in;
       in.grid = GridSpec{3, 3};
@@ -334,19 +408,27 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
       in.dpi = 96;
       in.workArea = MakeRect(0, 0, 1920, 1040);
       in.anchor = MakeRect(800, 400, 96, 96);
+      in.graphicPx = 48;
       LayoutResult r = LayoutEngine::Compute(in);
-      Check(L"D32 未给格步 ⇒ 面板逐值回退旧契约 324×336",
-            (r.panel.right - r.panel.left) == 324 && (r.panel.bottom - r.panel.top) == 336,
+      const int S96 = LayoutEngine::kTileStepDip;
+      const int cH96 = 48 + LayoutEngine::kContentNameGapDip + LayoutEngine::kContentNameLineDip;
+      int ref96 = (cH96 < S96) ? cH96 : S96;
+      int m96 = (S96 - ref96 + 1) / 2;
+      if (m96 < LayoutEngine::kPadMinDip) m96 = LayoutEngine::kPadMinDip;
+      Check(L"未给格步 ⇒ 面板仍 = 2M + 3S（与给了格步同一条路径，无隐藏回退）",
+            (r.panel.right - r.panel.left) == 2 * m96 + 3 * S96 &&
+                (r.panel.bottom - r.panel.top) == 2 * m96 + 3 * S96,
             L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
-                std::to_wstring(r.panel.bottom - r.panel.top));
-      Check(L"D32 未给格步 ⇒ 格子节距仍是旧的 92+8 = 100",
-            (r.cells[1].left - r.cells[0].left) == 100 && (r.cells[3].top - r.cells[0].top) == 100,
+                std::to_wstring(r.panel.bottom - r.panel.top) + L" 期望=" +
+                std::to_wstring(2 * m96 + 3 * S96));
+      Check(L"未给格步 ⇒ 格子节距 == S（不是旧的 92+8）",
+            (r.cells[1].left - r.cells[0].left) == S96 && (r.cells[3].top - r.cells[0].top) == S96,
             L"pitch=" + std::to_wstring(r.cells[1].left - r.cells[0].left) + L"x" +
-                std::to_wstring(r.cells[3].top - r.cells[0].top));
-      Check(L"D32 未给格步 ⇒ 格子边长仍是旧的 92", (r.cells[0].right - r.cells[0].left) == 92,
+                std::to_wstring(r.cells[3].top - r.cells[0].top) + L" S=" + std::to_wstring(S96));
+      Check(L"未给格步 ⇒ 格子边长 == S（不是旧的 92）", (r.cells[0].right - r.cells[0].left) == S96,
             L"cell0=" + RectStr(r.cells[0]));
     }
-    // ④ 负向：格步**非法**（0/负）时不得当成"很小的格" —— 必须整条回退
+    // ④ 负向：格步**非法**（0/负）时不得当成"很小的格" —— 结果必须与不传时逐值相同
     {
       LayoutInput in;
       in.grid = GridSpec{3, 3};
@@ -354,13 +436,21 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
       in.dpi = 96;
       in.workArea = MakeRect(0, 0, 1920, 1040);
       in.anchor = MakeRect(800, 400, 96, 96);
+      in.graphicPx = 48;
       in.tileStepX = -5;   // 非法
       in.tileStepY = 0;    // 非法
       LayoutResult r = LayoutEngine::Compute(in);
-      Check(L"D32 非法格步 ⇒ 回退旧契约（不是把负格距当输入）",
-            (r.panel.right - r.panel.left) == 324 && (r.panel.bottom - r.panel.top) == 336,
+      const int S96 = LayoutEngine::kTileStepDip;
+      const int cH96 = 48 + LayoutEngine::kContentNameGapDip + LayoutEngine::kContentNameLineDip;
+      int ref96 = (cH96 < S96) ? cH96 : S96;
+      int m96 = (S96 - ref96 + 1) / 2;
+      if (m96 < LayoutEngine::kPadMinDip) m96 = LayoutEngine::kPadMinDip;
+      Check(L"非法格步 ⇒ 与不传时逐值相同（不是把负格距当输入）",
+            (r.panel.right - r.panel.left) == 2 * m96 + 3 * S96 &&
+                (r.panel.bottom - r.panel.top) == 2 * m96 + 3 * S96,
             L"实测=" + std::to_wstring(r.panel.right - r.panel.left) + L"x" +
-                std::to_wstring(r.panel.bottom - r.panel.top));
+                std::to_wstring(r.panel.bottom - r.panel.top) + L" 期望=" +
+                std::to_wstring(2 * m96 + 3 * S96));
     }
   }
 

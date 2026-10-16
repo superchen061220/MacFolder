@@ -195,20 +195,23 @@ int RunTestWidget(const std::wstring& outDir) {
   //   DipToPx: (x*100+48)/96 整数除），6 DIP@120dpi 分别得 7 与 8，
   //   于是"引擎算 7、探针期望 8"当场 FAIL（这个 FAIL 是正确的：它抓到了口径分叉）。
   const int pxTopPad = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kCollapsedTopPadDip, dpi);
-  // 收起态包围盒：宽 = max(块, 标签带)（标签 96 DIP 居中超出块）；高 = 块 + gap + 标签带
-  const int expColW = (pxLabelW > pxBlock) ? pxLabelW : pxBlock;
-  const int expColH = pxBlock + pxLabelGap + pxLabelH;
+  // 收起态包围盒：**D39 起为正方形**（边长 = 格口/排版量 S）
+  //   ⚠ 与 D38 之前的"宽 = max(块, 标签带)、高 = 块 + gap + 标签带"**不同**：
+  //     那条公式给 120x85（非方形），而 GrowRect 的等比插值到不了非方形端点 ⇒ 收起末段硬跳。
+  //     用户选定「B：收起态做成正方形」⇒ 两端同比、等比插值自动闭合（见 LayoutEngine 的 D39 注释）。
+  const int expColW = px96;      // 正方形边长 = 格口 S
+  const int expColH = px96;
   // D24：块在格口内**水平居中** ⇒ 左留白 = (格口 − 块)/2
   const int expPadX = (px96 - pxBlock) / 2;
 
   // ================= ① 收起态 =================
   Row(L"\n## 收起态");
   RECT r0 = widget.rect();
-  Check(L"收起态包围盒 = 块 ∪ 标签（B4k 公式）",
+  Check(L"D39 收起态包围盒 = 正方形（边长 = 格口 S）",
         (r0.right - r0.left) == expColW && (r0.bottom - r0.top) == expColH,
         L"实测=" + RectStr(r0) + L" 期望=" + std::to_wstring(expColW) + L"x" +
-            std::to_wstring(expColH) + L"（块=" + std::to_wstring(pxBlock) +
-            L" 标签=" + std::to_wstring(pxLabelW) + L"x" + std::to_wstring(pxLabelH) + L"）");
+            std::to_wstring(expColH) + L"（S=" + std::to_wstring(px96) +
+            L"；D39 前是 块∪标签 的 120x85，非方形导致等比插值到不了端点）");
   Check(L"块尺寸 = 注入的图形规格（48 DIP）", blockPxQ == pxBlock && blockFromReg,
         L"blockPx=" + std::to_wstring(blockPxQ) + L" 期望=" + std::to_wstring(pxBlock) +
             L" fromRegistry=" + std::to_wstring(blockFromReg ? 1 : 0));
@@ -240,8 +243,20 @@ int RunTestWidget(const std::wstring& outDir) {
     //   标签中心必须**恒定等于块中心**，不得因靠边夹取而偏移。
     //   旧实现把标签矩形夹进工作区，靠边时矩形钉在边界、文字又在矩形内居中
     //   ⇒ 文字相对块右偏（实测最左侧场景偏 13px）。这条断言把"恒定对准"钉死。
+    // ---- D39：标签宽度改为**收进正方形包围盒**（否则会被窗口裁掉）----
+    //   ⚠ 这条与 D25 的"标签中心 == 块中心"是**同一件事的两种表现**：
+    //     D25 要求"不因靠边夹取而偏移"（禁止夹进**工作区**）；D39 则要求标签宽度
+    //     不得超过**窗口**（否则硬裁 + 文字缺字）。两者都保住"中心对准"。
+    Check(L"D39 标签宽度 = 包围盒宽度（收进窗口，不硬裁）",
+          (l0.labelRect.right - l0.labelRect.left) == expColW,
+          L"标签宽=" + std::to_wstring(l0.labelRect.right - l0.labelRect.left) + L" 期望=" +
+              std::to_wstring(expColW));
     Check(L"标签中心 == 块中心（不因靠边夹取而偏移）",
-          (l0.labelRect.left + l0.labelRect.right) == (l0.icon.left + l0.icon.right),
+          // ⚠ D39：容差 1px —— 标签宽 = 格口（本机 95，**奇数**）而块宽 60（偶数），
+          //   `left+right` 之和在整数坐标下必然相差 1（中心 237.5 vs 237）。
+          //   这是**取整的必然结果**，不是"偏移"；真正的偏移是旧实现的 13px 量级。
+          llabs((long long)(l0.labelRect.left + l0.labelRect.right) -
+                (long long)(l0.icon.left + l0.icon.right)) <= 1,
           L"标签=(" + std::to_wstring(l0.labelRect.left) + L"," +
               std::to_wstring(l0.labelRect.right) + L") 中心=" +
               std::to_wstring((l0.labelRect.left + l0.labelRect.right) / 2) +
@@ -268,13 +283,25 @@ int RunTestWidget(const std::wstring& outDir) {
               (rr.right - rr.left) == (ll.widget.right - ll.widget.left) &&
               (rr.bottom - rr.top) == (ll.widget.bottom - ll.widget.top),
           L"win=" + RectStr(rr) + L" widget=" + RectStr(ll.widget));
-    // ⚠ D24：窗口顶 = 包围盒顶 = **块顶**（块是包围盒里最上的元素；标签在块下方）
-    //   ⇒ 这里不能用 widget.top + 上留白（那是"锚点顶"的算式）。块与锚点的关系
-    //   已在 ① 段的"水平居中/纵向留白"断言里按 anchorForTest() 对照过了。
-    Check(L"块矩形在窗口内水平居中、顶边 == 窗口顶（D24）",
-          ll.icon.left == ll.widget.left + (ll.widget.right - ll.widget.left - pxBlock) / 2 &&
-              ll.icon.top == ll.widget.top,
+    // ⚠ D24：块在包围盒内**水平居中**
+    //   ⚠ D39：包围盒改为正方形后，**顶边不再等于块顶** —— 块与标签整体在正方形内
+    //     垂直居中（内容高 85 == 边长 85 时恰好相等，但公式必须按"居中"写，
+    //     否则一旦 S 或内容高变化，这条断言就会绑死一个巧合）。
+    Check(L"块矩形在窗口内水平居中（D24）",
+          ll.icon.left == ll.widget.left + (ll.widget.right - ll.widget.left - pxBlock) / 2,
           L"icon=" + RectStr(ll.icon) + L" widget=" + RectStr(ll.widget));
+    // D39：块+标签整体在正方形内垂直居中 ⇒ 上留白 == 下留白（内容高与边长相等时为 0）
+    {
+      const int contentTop = ll.icon.top;
+      const int contentBot = ll.labelRect.bottom > ll.icon.bottom ? ll.labelRect.bottom
+                                                                 : ll.icon.bottom;
+      const int up = contentTop - ll.widget.top;
+      const int down = ll.widget.bottom - contentBot;
+      const int dlt = (up > down) ? (up - down) : (down - up);
+      Check(L"D39 收起态内容在正方形包围盒内垂直居中（上下留白差 ≤1px）", dlt <= 1,
+            L"上=" + std::to_wstring(up) + L" 下=" + std::to_wstring(down) + L" 差=" +
+                std::to_wstring(dlt));
+    }
     RECT wk = mf::WorkAreaForPoint(POINT{0, 0});
     Check(L"收起态窗口整体在工作区内",
           rr.left >= wk.left && rr.top >= wk.top && rr.right <= wk.right && rr.bottom <= wk.bottom,
@@ -310,8 +337,14 @@ int RunTestWidget(const std::wstring& outDir) {
     //     S = min(注入的桌面格步两轴)          —— 方形口径（大框、小框、格子都是正方形）
     //     M = max(16 DIP→px(截断), ⌈(S − 图形)/2⌉)
     //     面板宽 = 面板高 = 2M + 3S
-    // v9 定稿：M = max(kPadMinDip, ⌈(S−图形)/2⌉) = **格内居中偏移**（两者相等 ⇒ 四边留白相等）
-    const int need = (pxStepSq - pxBlock + 1) / 2;
+    // v9 定稿：M = max(kPadMinDip, ⌈(S−内容块高)/2⌉) = **格内居中偏移**（两者相等 ⇒ 四边留白相等）
+    // D36（2026-10-16）：参考量由"图形"改为"**内容块**（图标 + 间隙 + 一行名称）"。
+    //   ⚠ 这里同样**独立手写算式**、不调被测函数，保持这条断言的可反证性。
+    const int d36Gap = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kContentNameGapDip, dpi);
+    const int d36Line = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kContentNameLineDip, dpi);
+    const int d36Content = pxBlock + d36Gap + d36Line;
+    const int d36Ref = (d36Content < pxStepSq) ? d36Content : pxStepSq;
+    const int need = (pxStepSq - d36Ref + 1) / 2;
     int expM = need;
     const int minPad = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kPadMinDip, dpi);
     if (expM < minPad) expM = minPad;
@@ -397,18 +430,51 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"面板是正方形（大框：面板宽 == 面板高；用户「让大框…是正方形的」）",
           (p.right - p.left) == (p.bottom - p.top),
           L"panel=" + RectStr(p));
-    // v9 口径：M = max(kPadMinDip, min(kPadDip, ⌈(S−图形)/2⌉))，且**格内偏移 == M**
+    // D36 口径（2026-10-16 用户：「优化缩放过程中出现的不等距问题」）：
+    //   M = max(kPadMinDip, ⌈(S − **内容块高**)/2⌉)，其中内容块高 = 图标 + 间隙 + 一行名称。
+    //   ⚠ 参考量从"图形"换成"内容块"：展开态的格子里装的是"图标 + 名称"，只按图标推 M
+    //     会让内容包络到面板边的**上下**距离与左右不等（实测上 25 / 下 21）。
     {
-      int expMv = (s - pxBlock + 1) / 2;      // = 格内居中偏移 = 边距
+      const int gapPx = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kContentNameGapDip, dpi);
+      const int linePx = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kContentNameLineDip, dpi);
+      const int contentH = pxBlock + gapPx + linePx;
+      const int ref = (contentH < s) ? contentH : s;
+      int expMv = (s - ref + 1) / 2;          // = 格内居中偏移 = 边距
       const int minV = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kPadMinDip, dpi);
       if (expMv < minV) expMv = minV;
-      Check(L"格边距 == max(kPadMinDip, ⌈(格边长−图形)/2⌉)（v9：边距 == 格内居中偏移）",
+      Check(L"格边距 == max(kPadMinDip, ⌈(格边长−内容块高)/2⌉)（D36：边距 == 内容居中偏移）",
             L.cellMarginPx == expMv,
             L"实报 M=" + std::to_wstring(L.cellMarginPx) + L" 期望=" + std::to_wstring(expMv) +
-                L" S=" + std::to_wstring(s));
+                L" S=" + std::to_wstring(s) + L" 内容块高=" + std::to_wstring(contentH) +
+                L"(图标=" + std::to_wstring(pxBlock) + L"+间隙=" + std::to_wstring(gapPx) +
+                L"+名称=" + std::to_wstring(linePx) + L")");
       Check(L"格内图标偏移 == 格边距（同一份 M ⇒ 图标可贴面板边）",
             L.cellOffsetPx == L.cellMarginPx,
             L"offset=" + std::to_wstring(L.cellOffsetPx) + L" M=" + std::to_wstring(L.cellMarginPx));
+    }
+    // ---- D36 主判据：展开态"内容包络 → 面板边"四边留白相等 ----
+    //   为什么单列这一条：用户报的就是"不等距"，而此前**没有任何断言**守护它
+    //   （旧断言只验"格内偏移 == M"，但 M 与"内容包络到面板边"在旧口径下根本不是一回事）。
+    //   判据**与绘制同源**：调 Renderer 导出的一组函数，不在这里重写算式
+    //   （照 KI-102 教训：夹具自己推一遍 ⇒ 同义反复的假绿）。
+    {
+      const float sc = (float)dpi / 96.0f;
+      const float cellHpx = (float)s;   // 方形口径：格高 == 格边长
+      const float top = mf::Renderer::ExpandedInsetTopPx(L.cellMarginPx, cellHpx, sc);
+      const float bot = mf::Renderer::ExpandedInsetBottomPx(L.cellMarginPx, cellHpx, sc);
+      const int dTB = (int)(top - bot);
+      Check(L"D36 展开态内容上下留白相等（内容包络在面板内垂直居中）", dTB == 0,
+            L"上留白=" + std::to_wstring((int)top) + L" 下留白=" + std::to_wstring((int)bot) +
+                L" 差=" + std::to_wstring(dTB) + L" (格高=" + std::to_wstring((int)cellHpx) +
+                L" 内容块高=" +
+                std::to_wstring((int)mf::Renderer::ContentBlockHeightPx(sc)) + L")");
+      // 左右留白：内容包络的左缘由"首列图标左缘"、右缘由"末列图标右缘"决定；
+      //   两者都由同一个 M 与同一个格内偏移推出 ⇒ 恒等。这里断言的是**接线**：
+      //   格内横向偏移必须等于面板边距（否则左右就不等，实测过 左20/右40 的历史故障）。
+      Check(L"D36 展开态内容左右留白相等（格内横向偏移 == 面板边距）",
+            L.cellOffsetPx == L.cellMarginPx,
+            L"图标左留白=" + std::to_wstring(L.cellOffsetPx) + L" M=" +
+                std::to_wstring(L.cellMarginPx));
     }
     Row(L"     格距接线：注入桌面格步=" + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) +
         L" → 方形格边长=" + std::to_wstring(s) + L" 面板格距=" + std::to_wstring(pitchX) + L"x" +
@@ -491,7 +557,7 @@ int RunTestWidget(const std::wstring& outDir) {
   // ================= ④ 收起回包围盒 =================
   Row(L"\n## 收起回退");
   RECT r2 = widget.rect();
-  Check(L"收起态窗口回块 ∪ 标签包围盒（B4k）",
+  Check(L"D39 收起态窗口回正方形包围盒",
         (r2.right - r2.left) == expColW && (r2.bottom - r2.top) == expColH,
         L"实测=" + RectStr(r2) + L" 期望=" + std::to_wstring(expColW) + L"x" +
             std::to_wstring(expColH));
@@ -528,9 +594,9 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"块尺寸 == 图形查询值（接线已接上）", gotPx == wantPx,
           L"blockPx=" + std::to_wstring(gotPx) + L" wantPx=" + std::to_wstring(wantPx));
     const auto& lay = widget.layout();
-    Check(L"标签矩形在块正下方（gap=4 DIP）",
+    Check(L"标签矩形在块正下方（gap=4 DIP），宽度收进正方形包围盒（D39）",
           lay.hasLabel && lay.labelRect.top == lay.icon.bottom + pxLabelGap &&
-              (lay.labelRect.right - lay.labelRect.left) == pxLabelW,
+              (lay.labelRect.right - lay.labelRect.left) == expColW,
           L"label=" + RectStr(lay.labelRect) + L" icon.bottom=" +
               std::to_wstring(lay.icon.bottom) + L" gap=" + std::to_wstring(pxLabelGap));
   }
@@ -540,16 +606,18 @@ int RunTestWidget(const std::wstring& outDir) {
   {
     widget.SetLabel(L"测试名ABC");
     RECT ra = widget.rect();
-    Check(L"SetLabel 后包围盒宽不变（标签带宽度不变）", (ra.right - ra.left) == expColW,
+    Check(L"D39 SetLabel 后包围盒仍为正方形（宽度不随标签变化）", (ra.right - ra.left) == expColW,
           L"win=" + RectStr(ra));
     widget.SetLabel(L"");
     RECT rb = widget.rect();
-    Check(L"清空标签后收起包围盒 = 块尺寸",
-          (rb.right - rb.left) == pxBlock && (rb.bottom - rb.top) == pxBlock,
-          L"win=" + RectStr(rb) + L" 期望=" + std::to_wstring(pxBlock) + L" 方块");
+    // ⚠ D39：**无标签时包围盒也保持正方形**（不再退化为块尺寸的 60 方块）——
+    //   否则"有/无标签"两端形状不同，收起动画又会遇到"到不了端点"的同类问题。
+    Check(L"D39 清空标签后收起包围盒仍 = 正方形（不塌回块尺寸）",
+          (rb.right - rb.left) == expColW && (rb.bottom - rb.top) == expColH,
+          L"win=" + RectStr(rb) + L" 期望=" + std::to_wstring(expColW) + L" 正方形");
     widget.SetLabel(L"文件夹");   // 恢复默认，后续段落继续用带标签状态
     RECT rc = widget.rect();
-    Check(L"恢复默认标签后包围盒复原", (rc.right - rc.left) == expColW &&
+    Check(L"D39 恢复默认标签后包围盒复原（仍正方形）", (rc.right - rc.left) == expColW &&
           (rc.bottom - rc.top) == expColH, L"win=" + RectStr(rc));
   }
 
@@ -572,7 +640,9 @@ int RunTestWidget(const std::wstring& outDir) {
     const auto& lL = widget.layout();
     const POINT aL = widget.anchorForTest();
     Check(L"贴左时标签中心 == 块中心（恒等式，任何 anchor.x 都成立）",
-          (lL.labelRect.left + lL.labelRect.right) == (lL.icon.left + lL.icon.right),
+          // D39：同上的 1px 取整容差（标签宽=格口为奇数时与偶数块宽差 0.5px）
+          llabs((long long)(lL.labelRect.left + lL.labelRect.right) -
+                (long long)(lL.icon.left + lL.icon.right)) <= 1,
           L"anchor.x=" + std::to_wstring(aL.x) + L" 标签=(" + std::to_wstring(lL.labelRect.left) +
               L"," + std::to_wstring(lL.labelRect.right) + L") 块=(" +
               std::to_wstring(lL.icon.left) + L"," + std::to_wstring(lL.icon.right) + L")");
@@ -583,13 +653,23 @@ int RunTestWidget(const std::wstring& outDir) {
     //   `lx = 块中心 − 60 = (anchor+17+60/2) − 60 = anchor − 13`，而 anchor 最小 ≈ workLeft+2
     //   ⇒ `lx ≈ workLeft − 11 < workLeft`：旧实现会把标签左缘**钉到 workLeft**、
     //   文字在矩形内居中 ⇒ 相对块右偏 11px（正是用户截图里的现象）。
-    //   判据：标签左缘必须**小于块左缘**（即未被夹到边界）。
-    Check(L"贴左时标签矩形未被夹取（左缘 < 块左缘）",
-          lL.labelRect.left < lL.icon.left,
-          L"标签左缘=" + std::to_wstring(lL.labelRect.left) + L" 块左缘=" +
-              std::to_wstring(lL.icon.left) + L" workLeft=" +
-              std::to_wstring(mf::WorkAreaForPoint(aL).left) +
-              L"（夹取会把标签左缘钉到 workLeft）");
+    // ⚠⚠ D39 起本条的**形式变了**（如实登记）：标签宽度已收进正方形包围盒（= S = 85px），
+    //   此时"标签左缘 < 块左缘"**不再成立也不可能成立**（85 < 120）。
+    //   但 D25 真正要守的不变量是"**标签中心 == 块中心**"（禁止因夹取而偏移），
+    //   那一条已在上方独立断言。这里改为守**等价且可达**的形式：
+    //   标签左右留白相等（= 对称居中），若被夹到 workLeft 则两侧不等、必红。
+    {
+      const int lw = lL.labelRect.right - lL.labelRect.left;
+      const int bx = lL.icon.left + (lL.icon.right - lL.icon.left) / 2;
+      const int lcx = (lL.labelRect.left + lL.labelRect.right) / 2;
+      Check(L"D39 贴左时标签左右留白相等且中心对准块（夹取会破坏该等式）",
+            (lL.labelRect.left - lL.widget.left) == (lL.widget.right - lL.labelRect.right) &&
+                lcx == bx,
+            L"标签宽=" + std::to_wstring(lw) + L" 标签左距窗=" +
+                std::to_wstring(lL.labelRect.left - lL.widget.left) + L" 右距窗=" +
+                std::to_wstring(lL.widget.right - lL.labelRect.right) + L" 标签中心=" +
+                std::to_wstring(lcx) + L" 块中心=" + std::to_wstring(bx));
+    }
     // 复位到中部，避免影响后续段落
     { const POINT a = widget.anchorForTest(); const RECT wk = mf::WorkAreaForPoint(a);
       widget.DragBy(POINT{(wk.left + 200) - a.x, (wk.top + 200) - a.y}); }
@@ -656,10 +736,17 @@ int RunTestWidget(const std::wstring& outDir) {
       Sleep(2);   // 让真实时钟前进，动画才能推进到结束
     }
     const double elapsed = mf::Animator{}.Now() - t0;
-    Check(L"动画在合理时间内结束（200–600ms）", !widget.animating() && elapsed >= 150 &&
-          elapsed <= 900, L"ticks=" + std::to_wstring(ticks) + L" 耗时=" +
-          std::to_wstring((int)elapsed) + L"ms");
-    Check(L"动画期间持续出帧（≥10 帧）", ticks >= 10, L"ticks=" + std::to_wstring(ticks));
+    // ---- D35（用户「把缩小和放大的动画都锁定 60 帧」）----
+    //   这是本轮**核心契约**：帧数必须**恰好**等于 kFrameLockCount，多一帧少一帧都算违约。
+    //   为什么不再断言"耗时 200–600ms"：帧数锁定后**时长是结果、不是契约** ——
+    //     机器忙时总时长会变长（这正是"不丢帧"的代价与保证），拿时长当判据会误报。
+    //     故：帧数用**精确相等**，时长只记不判（留作诊断）。
+    Check(L"展开动画帧数 == 60（D35 帧数锁定，精确相等）",
+          ticks == mf::Animator::kFrameLockCount,
+          L"ticks=" + std::to_wstring(ticks) + L" 期望=" +
+              std::to_wstring(mf::Animator::kFrameLockCount) + L" 耗时=" +
+              std::to_wstring((int)elapsed) + L"ms（时长仅诊断，不作判据）");
+    Check(L"动画期间持续出帧", ticks >= 10, L"ticks=" + std::to_wstring(ticks));
     Check(L"动画结束后不再出帧（零重绘）", !widget.TickAnimation(), L"");
     // 帧时统计（A3）：本机是开发机，负载不可控，故只断言"统计被采集到 + 无异常值"
     Check(L"帧时统计已采集", widget.framesInWindow() > 0 && widget.maxFrameMs() >= 0.0,
@@ -682,8 +769,17 @@ int RunTestWidget(const std::wstring& outDir) {
       if (widget.TickAnimation()) ++ticks;
       Sleep(2);
     }
-    Check(L"收起动画结束且窗口回块 ∪ 标签包围盒（B4k）", !widget.animating() &&
-          (widget.rect().right - widget.rect().left) == expColW, L"ticks=" + std::to_wstring(ticks));
+    Check(L"D39 收起动画结束且窗口回正方形包围盒", !widget.animating() &&
+          (widget.rect().right - widget.rect().left) == expColW &&
+          (widget.rect().bottom - widget.rect().top) == expColH,
+          L"ticks=" + std::to_wstring(ticks) + L" win=" + RectStr(widget.rect()) + L" 期望=" +
+              std::to_wstring(expColW) + L"x" + std::to_wstring(expColH));
+    // D35：收起与展开**同样是 60 帧**（用户「把缩小和放大的动画都锁定 60 帧」——"都"字是关键，
+    //   两者若不等，用户会看到"放大比缩小更细腻"，这种不对称本身就是不稳定感）
+    Check(L"收起动画帧数 == 60（与展开一致，D35 帧数锁定）",
+          ticks == mf::Animator::kFrameLockCount,
+          L"ticks=" + std::to_wstring(ticks) + L" 期望=" +
+              std::to_wstring(mf::Animator::kFrameLockCount));
   }
 
   // ================= ⑤-c 缓动曲线正确性（2026-10-14 修正的回归门）=================
@@ -1540,7 +1636,12 @@ int RunTestWidget(const std::wstring& outDir) {
                 (r33.bottom - r33.top) == (l33.widget.bottom - l33.widget.top),
             L"win=" + RectStr(r33) + L" widget=" + RectStr(l33.widget));
       // D32 方形口径：面板 = 2M + 3S 的正方形；这里只验"SetGrid 后确实重排到了新的 3×3 尺寸"。
-      const int needG = (pxStepSq - pxBlock + 1) / 2;                       // v9：边距 == 居中偏移
+      // D36：M 的参考量改为"内容块高"（见上方同名注释）。
+      const int gGap = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kContentNameGapDip, dpi);
+      const int gLine = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kContentNameLineDip, dpi);
+      const int gContent = pxBlock + gGap + gLine;
+      const int gRef = (gContent < pxStepSq) ? gContent : pxStepSq;
+      const int needG = (pxStepSq - gRef + 1) / 2;                          // D36：边距 == 内容居中偏移
       int padPxG = needG;
       const int minG = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kPadMinDip, dpi);
       if (padPxG < minG) padPxG = minG;
@@ -2001,6 +2102,26 @@ int RunTestWidget(const std::wstring& outDir) {
     }
     widget.SetGrowAnimForTest(false);
     Check(L"生长定序帧 5 张全部落盘", grown == 5, L"written=" + std::to_wstring(grown));
+
+    // ---- D37（2026-10-16 用户：「因为内部下方显示文字，让收缩时会产生下方间距大的问题」）----
+    //   额外 dump 一段**细粒度**序列（每 5%），供"名称淡入区间"的改码前对照与量测使用。
+    //   为什么要更密：原先只有 0/25/50/75/100 五个点，而名称淡入区间是 t 0.70→0.92 ——
+    //   落在 75% 与 100% **之间**，5 个采样点根本看不清"哪一帧开始出现文字"
+    //   （实测：p=75 时 nameAlpha 仅 0.23，肉眼几乎辨不出）。
+    {
+      widget.SetGrowAnimForTest(true);
+      int fine = 0;
+      for (int i = 0; i <= 20; ++i) {
+        const double p = i / 20.0;
+        RenderSurface surf;
+        if (!widget.RenderToSurface(p, &surf)) continue;
+        wchar_t nm[64]{};
+        swprintf_s(nm, L"namefade-p%03d.png", (int)(p * 100 + 0.5));
+        if (Renderer::SavePng(dir + L"\\" + nm, surf)) ++fine;
+      }
+      widget.SetGrowAnimForTest(false);
+      Check(L"D37 细粒度生长帧 21 张全部落盘", fine == 21, L"written=" + std::to_wstring(fine));
+    }
     bool growing = (areas.size() == 5);
     for (size_t i = 1; i < areas.size() && growing; ++i) {
       if (!(areas[i] > areas[i - 1])) growing = false;
@@ -2365,7 +2486,18 @@ int RunTestWidget(const std::wstring& outDir) {
       //   同步性本身仍由审计值判定，这里只是把"无意义的采样点"排除，并**如实标出排除了几帧**。
       if (p <= 0.02) { ++skipped; continue; }   // 端点保真区不参与本判据
       ++sampled;
-      const double pf = (double)aud.frameScale;
+      // ---- D38 修正判据的**比较基准**（实测，非推理）----
+      //   渲染器的内容尺度 = `min(w/fw, h/fh)`（**contain 取小**，见 Renderer 的 contentXf）。
+      //   D34 建立本断言时外框是**纯等比**（fx == fy），所以"内容 vs 宽度轴 fx"与
+      //   "内容 vs min(fx,fy)"**恰好等价**，两种写法都对。
+      //   D38 给末端加了"补形变"之后 fx != fy ⇒ 两者不再等价：
+      //     `frameAspect`=138% 时 fx=45%、fy=45/1.38=**32.6%**，而实测内容尺度=33% ——
+      //     即内容**精确跟随 min(fx,fy)**、并没有落后；旧写法拿宽度轴当基准，
+      //     于是把"宽度轴领先"误报成"内容落后 12%"（5/11 帧假告警）。
+      //   ⇒ 基准改为 `min(fx, fy)` —— 这才是 D34 原意"内容不落后于外框"的正确形式。
+      const double pfX = (double)aud.frameScale;
+      const double pfY = (aud.frameAspect > 0.0f) ? (pfX / (double)aud.frameAspect) : pfX;
+      const double pf = std::min(pfX, pfY);
       const double pi = (double)aud.contentScale;
       const double d = pi - pf;
       if (std::abs(d) > worst) { worst = std::abs(d); worstP = p; }
@@ -2485,6 +2617,54 @@ int RunTestWidget(const std::wstring& outDir) {
       Row(L"     相邻帧窗口中心位移最大值=" + std::to_wstring(jump) +
           L"px（远大于每帧应有位移 ⇒ 有跳）");
       Check(L"收起：轨迹帧数 ≥3（诊断有效）", fr >= 3, L"frames=" + std::to_wstring(fr));
+
+      // ---- D38（2026-10-16 用户：「过渡动画不完整，收缩时会到一个大小后立刻变成一格大小，
+      //      中间无过程」）----
+      //   ⚠⚠ 上面那条"轨迹"只证明了"有帧、有位移"，**证明不了"最后一段是连续的"** ——
+      //      D34 落地后这里一直绿，而末帧停在 86x86、随后硬跳到 120x85（实测）。
+      //      根因是等比插值到不了非正方形端点（见 GrowRect 的 D38 注释）。
+      //   ⇒ 本节补三类**判别性**断言（缺了它们同类问题会再次溜过）：
+      //     ① **端点保真**：GrowRect(0) == from、GrowRect(1) == to（逐值）
+      //     ② **末段连续**：末帧尺寸必须已经**接近**收起态（不再"停住"）
+      //     ③ **交接连续**：kTailP 处左右极限相等（不许有台阶）
+      {
+        const RECT g0 = mf::FolderWindow::GrowRect(0.0, wc, we);
+        const RECT g1 = mf::FolderWindow::GrowRect(1.0, wc, we);
+        Check(L"D38 端点保真：GrowRect(0) == 收起态（逐值）",
+              g0.left == wc.left && g0.top == wc.top && g0.right == wc.right &&
+                  g0.bottom == wc.bottom,
+              L"GrowRect(0)=" + RectStr(g0) + L" 收起=" + RectStr(wc));
+        Check(L"D38 端点保真：GrowRect(1) == 展开态（逐值）",
+              g1.left == we.left && g1.top == we.top && g1.right == we.right &&
+                  g1.bottom == we.bottom,
+              L"GrowRect(1)=" + RectStr(g1) + L" 展开=" + RectStr(we));
+        // ② 末段连续：末帧尺寸与收起态的差必须很小（原 bug 是差 34px 宽）
+        const int prevW = prev.right - prev.left, prevH = prev.bottom - prev.top;
+        const int dw = (prevW > cw) ? (prevW - cw) : (cw - prevW);
+        const int dh = (prevH > ch) ? (prevH - ch) : (ch - prevH);
+        Check(L"D38 收起末帧已接近收起态（末段连续，不是'停住后硬跳'）",
+              dw <= 8 && dh <= 8,
+              L"末帧=" + std::to_wstring(prevW) + L"x" + std::to_wstring(prevH) + L" 收起=" +
+                  std::to_wstring(cw) + L"x" + std::to_wstring(ch) + L" 宽差=" +
+                  std::to_wstring(dw) + L" 高差=" + std::to_wstring(dh) + L"（要求 ≤8）");
+        // ③ 交接连续：p 略小于/略大于 kTailP 的尺寸必须几乎相同（不许台阶）
+        //   ⚠ 这是"补形变段与等比段接得上"的可判定形式；若两段各自独立设计，这里必红。
+        const double kp = 0.85;   // 与 kTailP 同值（改一处必须两处，已在 GrowRect 注明）
+        const RECT a = mf::FolderWindow::GrowRect(kp - 0.001, wc, we);
+        const RECT b = mf::FolderWindow::GrowRect(kp + 0.001, wc, we);
+        const int da = ((a.right - a.left) > (b.right - b.left))
+                           ? ((a.right - a.left) - (b.right - b.left))
+                           : ((b.right - b.left) - (a.right - a.left));
+        const int db = ((a.bottom - a.top) > (b.bottom - b.top))
+                           ? ((a.bottom - a.top) - (b.bottom - b.top))
+                           : ((b.bottom - b.top) - (a.bottom - a.top));
+        Check(L"D38 补形变段与等比段**交接连续**（kTailP 两侧尺寸几乎相同）",
+              da <= 2 && db <= 2,
+              L"k-ε=" + std::to_wstring(a.right - a.left) + L"x" + std::to_wstring(a.bottom - a.top) +
+                  L" k+ε=" + std::to_wstring(b.right - b.left) + L"x" +
+                  std::to_wstring(b.bottom - b.top) + L" 差=" + std::to_wstring(da) + L"," +
+                  std::to_wstring(db));
+      }
     }
   }
 
