@@ -85,6 +85,80 @@ class Animator {
   // 当前帧序号（0..kFrameLockCount）；未运行为 kFrameLockCount。
   int frameIndex() const { return frameIndex_; }
 
+  // ================= D41（2026-10-16 用户：「能不能完全复刻苹果那样的丝滑效果」）=================
+  //
+  // **第一步：单一进度源（时序一致性）** —— 这是"丝滑"的**必要条件**，且与"是不是弹簧"无关。
+  //   问题（实测）：动画里曾有**多条互不相干的曲线**各自驱动不同属性 ——
+  //     外框尺寸 ← progress；内容插值 ← pc（= 收起时 1-progress）；名称淡入 ← 再对 pc 做一次
+  //     线性重映射 `(pc-0.40)/0.26`；块/面板交叉淡变 ← 又一套 0.15..0.30 的窗口。
+  //     后果实测（收起逐帧）：名称消失的那一帧，窗口下留白从 **24 跳到 50（+26px）**
+  //     —— 用户报的"收缩时下方间距大"就是这个错配，不是"文字有罪"。
+  //   苹果的做法：**所有视觉属性都是同一个进度的函数**（"同一时间轴"）。
+  //   ⇒ 本类现在只对外给一条 `progress()`，且它就是弹簧/缓动曲线的输出；
+  //     渲染侧的一切映射（透明度、位置、尺寸、名称淡入）都必须写成 `f(progress)`，
+  //     **不许再引入"另一条时间轴"**（例如按帧号/按墙钟另算一条）。
+  //
+  // **第二步：弹簧驱动（视觉风格）** —— 用物理弹簧替代"固定时长 + cubic-bezier"。
+  //   参数与公式**照搬开源实现**，不自创：`wobble@1.5.1`（MIT，Facebook `rebound` 的 JS 移植，
+  //   即 iOS/RN 弹簧那一脉）的欠阻尼解析解：
+  //       ζ = c / (2·√(k·m))          —— 阻尼比
+  //       ω₀ = √(k/m) / 1000          —— 无阻尼角频率（rad/ms）
+  //       ω₁ = ω₀·√(1 − ζ²)           —— 阻尼振荡频率
+  //       y(t) = 1 − e^(−ζω₀t)·[cos(ω₁t) + (ζω₀/ω₁)·sin(ω₁t)]
+  //   三条同样照搬的工程细节：
+  //     · **掐帧**：单帧时间步上限 `MAX_DELTA_TIME_MS = 1/60*1000*4`（宁可慢，不跳）
+  //       —— 这与 D35 的"帧数锁定"是**同一个目的**的两种实现，二者取其一即可；
+  //     · **静止判据用几何量**：`restVelocityThreshold` 与 `restDisplacementThreshold`（各 0.001）
+  //       **都**满足才算停 —— 而不是"走满 N 帧就停"；
+  //     · **末帧吸附**：停下时把值**精确置为终值**（消除亚像素漂移）。
+  //
+  //   ⚠ 风格取舍（必须让用户看到再定）：ζ < 1 是**欠阻尼 ⇒ 有可见过冲与回弹**
+  //     （实测 ζ=0.78、500ms 时峰值 1.016，即"冲过头 1.6% 再稳住"）；
+  //     ζ = 1 是**临界阻尼 ⇒ 无过冲**（更接近 macOS 部分动效）。
+  //     过冲是**观感风格**，不是"流畅度"；两者都能"丝滑"。
+  //     本实现把 ζ 作为可调参数并给出默认值，配套断言只钉"单调到 1 附近后稳定"，不钉过冲量。
+  struct SpringConfig {
+    // ---- D42（2026-10-16 用户：「先继续复刻苹果的效果」）：把 ζ 从"几乎临界"调到苹果区间 ----
+    //   ζ = c / (2·√(k·m))。D41 的默认 (k=170,c=26,m=1) ⇒ ζ = **0.9971**
+    //   ⇒ 临界阻尼 ⇒ **无过冲** ⇒ 观感仍是"平滑停止"，拿不到 iOS 那种"轻微冲过头再稳住"。
+    //   苹果（UIKit / SwiftUI）常见区间 **ζ ≈ 0.7~0.9**（欠阻尼，1~2 次可见回弹）。
+    //   ⇒ 取 **ζ = 0.80**（过冲 **+1.52%**，峰值出现在 ~394ms/500ms）：
+    //     · 低到**肉眼可辨**的"稳稳落下"感（这是"苹果味"的主要来源）；
+    //     · 又高到**不会显得弹**（+1.5% 在 275px 面板上 ≈ 4px，恰好是"呼吸"而非"弹跳"）。
+    //   ⚠ 过冲是**观感风格**，不是"流畅度"；ζ=1.0 也完全"丝滑"（macOS 部分动效即如此）。
+    //     故本值属**风格参数**，配套断言只钉"有可辨过冲且最终收敛"，**不钉**具体峰值
+    //     （换 ζ 不应让门禁红）。对照件：docs/evidence/D42-spring-zeta-20261016.png
+    //   ⚠ 峰值不能超过渲染侧的容忍：`AdvanceTo` 把 progress 夹在 [0,1.5]，
+    //     而几何侧 `GrowRect(p)` 在 p>1 时会**超过终态尺寸**（正是过冲的表现），安全。
+    double stiffness = 170.0;   // k
+    double damping = 20.86;     // c ⇒ ζ = 20.86/(2·√170) = 0.800
+    double mass = 1.0;          // m
+  };
+  // 弹簧曲线的当前取值（0..1，**可能略大于 1**=过冲）。未运行时返回 1。
+  double springValue() const { return progress_; }
+  void SetSpringForTest(const SpringConfig& c) { spring_ = c; }
+  const SpringConfig& springForTest() const { return spring_; }
+  // 静止判据（照搬 wobble 的**两个**阈值：位移与速度都满足才算停）。
+  //   ⚠ 位移阈值取 1e-2（= 标定后 dur 处的残差），**不是** wobble 的 1e-3 ——
+  //     理由见 .cpp 内的留痕：值域 0..1 + 时长标定下，1e-3 会让动画明显爬过头。
+  static constexpr double kRestVelocityThreshold = 0.001;
+  static constexpr double kRestDisplacementThreshold = 0.01;
+  // 掐帧上限（wobble: 1/60*1000*4）
+  static constexpr double kMaxDeltaTimeMs = 1000.0 / 60.0 * 4.0;
+  // 弹簧解析解（静态、纯函数 —— 探针可直接逐点验；t 单位 = **毫秒**）
+  static double SpringValueAt(double tMs, const SpringConfig& c);
+  // 由 ζ 与 ω₀ 直接求值（ω₀ 单位 rad/ms）。产品路径用**时长标定**的 ω₀ 调它；
+  //   探针可用任意 ζ/ω₀ 组合独立验曲线本身。**解析式只有这一处实现**（避免分叉）。
+  static double SpringValueAtScaled(double tMs, double zeta, double omega0);
+  // 由"整段时长"推算 ω₀，使弹簧在 ~durMs 内稳定（把弹簧与既有时长契约挂钩，避免无界动画）
+  static double Omega0ForDuration(int durMs);
+  // 标定常数：解 `e^(−x)·(1+x) = 0.01` ⇒ x = 6.6384（临界阻尼下 dur 处残差 1%）。
+  //   ⚠ 不是 4.6 —— 4.6 是"包络衰减到 1%"，漏掉了 (1+ω₀t) 因子；这样标定会让弹簧
+  //     在 dur 处只到 ~94.5%，静止判据永不满足（实测：动画卡在中途）。详见 .cpp 的留痕。
+  static constexpr double kOmega0Calibration = 6.6384;
+  // 启动时重置弹簧状态（Start 内调用）
+  void ResetSpring();
+
   // ---- 缓动（2026-10-14 修正：真正的 CSS cubic-bezier 求值）----
   // Ease：按**当前动画类型**取曲线（展开/收起/翻页各自一条，见 UI-v4 §7 表）。
   //   注意它**不是纯函数**（依赖 kind_），探针要验"某条曲线本身"请用 EaseWith。
@@ -116,6 +190,12 @@ class Animator {
   int durMs_ = 0;
   // D35：帧数锁定路径的当前帧序号（0..kFrameLockCount）
   int frameIndex_ = kFrameLockCount;
+  // D41：弹簧配置（产品默认；探针可用 SetSpringForTest 换 ζ 做对照）
+  SpringConfig spring_{};
+  // D41：弹簧的"起始值/速度"与累积时间（用于解析解与静止判据）
+  double springTimeMs_ = 0.0;
+  double springLastMs_ = 0.0;
+  double springVelocity_ = 0.0;
   // 动画总开关：-1 = 未指定（跟系统）、0 = 强制关、1 = 强制开（探针用）
   int animEnabledOverride_ = -1;
 };

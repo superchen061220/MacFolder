@@ -1,0 +1,16 @@
+=== MacFolder gate run: tag=d42 at 2026-10-16 17:02:58 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = B2B35D48639434F0ED79D55DA9393B30ED99AD5C2225DC9B3803D3F5269A1D43
+
+--- test-widget: exit=2 checks=197 fail=7 非自证FAIL行=7 [RED]
+    FAIL 真实路径 展开 @ x=0.200000（Start+AdvanceTo 而非直接调求解器）  实测=0.428738 期望=0.383562
+    FAIL 真实路径 展开 @ x=0.400000（Start+AdvanceTo 而非直接调求解器）  实测=0.843394 期望=0.744419
+    FAIL 真实路径 展开 @ x=0.600000（Start+AdvanceTo 而非直接调求解器）  实测=1.000000 期望=0.908328
+    FAIL 真实路径 展开 @ x=0.800000（Start+AdvanceTo 而非直接调求解器）  实测=1.015135 期望=0.969561
+    FAIL 真实路径 收起 @ x=0.500000（Start+AdvanceTo 而非直接调求解器）  实测=0.943205 期望=0.845025
+    FAIL 真实路径 翻页 @ x=0.200000（Start+AdvanceTo 而非直接调求解器）  实测=0.428738 期望=0.383562
+    FAIL 真实路径 翻页 @ x=0.500000（Start+AdvanceTo 而非直接调求解器）  实测=0.943205 期望=0.845025
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

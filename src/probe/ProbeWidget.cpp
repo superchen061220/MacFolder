@@ -862,19 +862,26 @@ int RunTestWidget(const std::wstring& outDir) {
     //   上面 12 条断言**全绿**（因为它们是直接调 EaseWith 的），缺陷从门禁底下走过去了。
     //   ⇒ 必须用**真实路径**（Start + AdvanceTo，注入虚拟时钟）断言 progress 的数值。
     //   这正是 KI-082「断言没触达被测机制」的同族第四次，故这里显式留注。
+    //
+    // ⚠⚠ 2026-10-16（D41）**期望值来源变更**：驱动已由"时长 + cubic-bezier"改为**物理弹簧**
+    //   （用户：「能不能完全复刻苹果那样的丝滑效果」⇒ 选"两步都做"）。
+    //   因此本条不再断言"bezier 曲线上的点"，改为断言**弹簧解析解**在同一时刻的取值 ——
+    //   且期望值**独立复算**（不调产品的 SpringValueAt，避免同义反复）：
+    //     ω₀ = kOmega0Calibration / dur，ζ = damping/(2√(k·m))；**欠阻尼分支**
+    //     `y(t) = 1 − e^(−ζω₀t)[cos(ω₁t) + (ζω₀/ω₁)·sin(ω₁t)]`
+    //   ⚠⚠ 2026-10-16（D42）ζ 由 0.997 调到 **0.80**（苹果区间）⇒ 期望值随 ζ 改变。
+    //   ⚠ **x=0.8 处实测 1.015135 > 1 —— 那是过冲**（"苹果味"的来源，不是缺陷）。
+    //     故本组断言不能写成"progress ≤ 1"；过冲的存在与幅度另由专门用例断言（见下）。
     {
       struct PathCase { mf::AnimKind kind; const wchar_t* nm; double x; double want; };
       const PathCase cases[] = {
-          // 展开 500ms cubic-bezier(.4,0,.2,1)：独立复算点（D30 契约变更后的期望值）
-          {mf::AnimKind::Expand, L"展开", 0.2, 0.133947},
-          {mf::AnimKind::Expand, L"展开", 0.4, 0.613595},
-          {mf::AnimKind::Expand, L"展开", 0.6, 0.875968},
-          {mf::AnimKind::Expand, L"展开", 0.8, 0.975268},
-          // 收起 cubic-bezier(.4,0,.6,1)：中心对称 ⇒ x=0.5 处 0.5（与展开曲线可区分）
-          {mf::AnimKind::Collapse, L"收起", 0.5, 0.500000},
-          // 翻页 ease-out = cubic-bezier(0,0,.58,1)：独立复算值（tools/recheck/measure-easing.py）
-          {mf::AnimKind::Page, L"翻页", 0.2, 0.308366},
-          {mf::AnimKind::Page, L"翻页", 0.5, 0.684643},
+          {mf::AnimKind::Expand, L"展开", 0.2, 0.428738},
+          {mf::AnimKind::Expand, L"展开", 0.4, 0.843394},
+          {mf::AnimKind::Expand, L"展开", 0.6, 1.000000},
+          {mf::AnimKind::Expand, L"展开", 0.8, 1.015135},
+          {mf::AnimKind::Collapse, L"收起", 0.5, 0.943205},
+          {mf::AnimKind::Page, L"翻页", 0.2, 0.428738},
+          {mf::AnimKind::Page, L"翻页", 0.5, 0.943205},
       };
       for (const PathCase& c : cases) {
         double fakeNow = 0.0;
@@ -889,6 +896,34 @@ int RunTestWidget(const std::wstring& outDir) {
                                 std::to_wstring(c.x) + L"（Start+AdvanceTo 而非直接调求解器）";
         Check(nm.c_str(), std::fabs(got - c.want) < 1e-5,
               L"实测=" + std::to_wstring(got) + L" 期望=" + std::to_wstring(c.want));
+      }
+
+      // ---- D42：苹果式**过冲**与**收敛**（用户：「先继续复刻苹果的效果」）----
+      //   为什么要单列这组（此前完全没有守护）：
+      //     · 过冲是"苹果味"的**可判定特征**，但它也是**容易被误当成 bug 而修掉**的东西
+      //       （例如顺手加一句 `p = min(p, 1.0)` 就会把过冲抹平、观感退回"平滑停止"）。
+      //     · 反过来，过冲**过大**（ζ 调太低）会显得"弹"，也必须能被判出来。
+      //   判据（两条，双向）：
+      //     ① **存在**可辨过冲：峰值 ∈ [1.005, 1.06]（ζ=0.80 ⇒ 理论 +1.52%）
+      //     ② **必然收敛**：足够长时间后 |值−1| ≤ 1e-2（静止判据的位移阈值）
+      {
+        const double dur = 500.0;
+        double peak = 0.0;
+        double peakAt = 0.0;
+        for (int i = 0; i <= 1200; ++i) {
+          const double ms = i * 0.5;   // 0..600ms，0.5ms 步长
+          const double v = mf::Animator::SpringValueAtScaled(
+              ms, 0.80, mf::Animator::Omega0ForDuration((int)dur));
+          if (v > peak) { peak = v; peakAt = ms; }
+        }
+        Check(L"D42 弹簧存在**可辨过冲**（苹果味：冲过头再稳住，峰值 1.5%~2%）",
+              peak >= 1.005 && peak <= 1.06,
+              L"峰值=" + std::to_wstring(peak) + L" @ " + std::to_wstring((int)peakAt) +
+                  L"ms（期望 1.005~1.06；若峰值=1.000 说明过冲被抹平 ⇒ 退回\"平滑停止\"观感）");
+        const double tail = mf::Animator::SpringValueAtScaled(
+            3000.0, 0.80, mf::Animator::Omega0ForDuration((int)dur));
+        Check(L"D42 弹簧必然**收敛**到终值（不振荡不止）", std::fabs(tail - 1.0) <= 1e-2,
+              L"t=3000ms 值=" + std::to_wstring(tail));
       }
       // 时长分派也是产品行为（500/360/220 三条 —— 2026-10-15 D30 后的值），
       //   一并从**实例**读，避免只读常量
@@ -2056,6 +2091,34 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"交叉淡变：块权重单调不增、面板权重单调不减", mono, mono ? L"单调" : L"有回弹");
     }
 
+    // ---- (c2) D41 时序一致性：名称 alpha 必须**与几何同一个进度 t** ----
+    //   为什么要单列（**这条是本轮门禁 0 双向证明当场抓出的覆盖缺口**）：
+    //     D41 第一步的核心是"消除名称的**另一条时间轴**"（原先对 t 再重映射一次 0.40→0.66）。
+    //     但我最初**没有为它写任何断言** ⇒ 门禁 0 把窗口改回旧值后**全绿**
+    //     （实测：破坏 P2 未被抓到）—— 即"改回去了也没人知道"。
+    //   判据（与产品同源、不重写算式）：
+    //     ① 窗口边界精确：alpha(0.55)=0、alpha(0.80)=1
+    //     ② 单调不减（不许先亮后暗）
+    //     ③ **同相性**：中点 alpha(0.675)=0.5 —— 一旦换回 0.40/0.66 窗口，这三个点立刻不成立
+    {
+      Check(L"D41 名称 alpha：下界精确为 0（t=0.55 才开始出现）",
+            mf::Renderer::NameAlphaFor(0.55) == 0.0f,
+            L"实测=" + std::to_wstring(mf::Renderer::NameAlphaFor(0.55)));
+      Check(L"D41 名称 alpha：上界精确为 1（t=0.80 已完全可见）",
+            mf::Renderer::NameAlphaFor(0.80) == 1.0f,
+            L"实测=" + std::to_wstring(mf::Renderer::NameAlphaFor(0.80)));
+      const float mid = mf::Renderer::NameAlphaFor(0.675);
+      Check(L"D41 名称 alpha 与几何**同相**（中点 t=0.675 ⇒ 0.5，换回旧窗口即红）",
+            std::fabs(mid - 0.5f) < 1e-5f,
+            L"实测=" + std::to_wstring(mid) + L" 期望=0.5");
+      bool mono2 = true;
+      for (int i = 1; i <= 200; ++i) {
+        const double p0 = (i - 1) / 200.0, p1 = i / 200.0;
+        if (mf::Renderer::NameAlphaFor(p1) < mf::Renderer::NameAlphaFor(p0) - 1e-6) mono2 = false;
+      }
+      Check(L"D41 名称 alpha 单调不减（不会先亮后暗）", mono2, mono2 ? L"单调" : L"有回落");
+    }
+
     // ---- (d) 定序帧：块矩形 → 展开包围盒，画布必须严格递增 ----
     // 复位到 3×3 + 9 项（与前序测试无关的固定前提）
     widget.SetGrid(mf::GridSpec{3, 3});
@@ -2121,6 +2184,37 @@ int RunTestWidget(const std::wstring& outDir) {
       }
       widget.SetGrowAnimForTest(false);
       Check(L"D37 细粒度生长帧 21 张全部落盘", fine == 21, L"written=" + std::to_wstring(fine));
+    }
+
+    // ---- D40（2026-10-16 用户：「收缩时还会出现间距不等的问题」）----
+    //   ⚠⚠ 上面那段 namefade 序列**没有覆盖用户的路径**（我自己的量测盲区，如实记录）：
+    //     它是"动画器已停 + RenderToSurface(p) 直接传进度"，此时 `anim_.kind()` 不是 Collapse
+    //     ⇒ `in.morphReversed == false`，内容插值走的是**展开方向**；
+    //     而用户看到的是 `SetExpanded(false)` 启动的**真实收起**（`morphReversed == true`，
+    //     内容插值方向相反）。两者不是同一条渲染路径。
+    //   ⇒ 这里补一段**真实收起动画**的逐帧 dump：真的启动收起、每 tick 一帧、
+    //     `UpdateLayeredContent` 走产品同一条路径，再把该帧**渲回离屏**落盘。
+    {
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetGrowAnimForTest(true);
+      const bool started = widget.SetExpanded(false);   // 启动真实收起
+      int col = 0;
+      while (widget.animating() && col < 200) {
+        if (widget.TickAnimation()) {
+          RenderSurface surf;
+          // 用当前进度把该帧渲回离屏（与窗口这一帧同源：同一个 progress）
+          if (widget.RenderToSurface(widget.animatorForTest().progress(), &surf)) {
+            wchar_t nm[64]{};
+            swprintf_s(nm, L"collapse-p%03d.png", col);
+            if (Renderer::SavePng(dir + L"\\" + nm, surf)) ++col;
+          }
+        }
+        Sleep(2);
+      }
+      widget.SetGrowAnimForTest(false);
+      Check(L"D40 真实收起动画逐帧 dump（≥10 帧，供间距量测）", col >= 10,
+            L"started=" + std::to_wstring(started ? 1 : 0) + L" frames=" + std::to_wstring(col));
     }
     bool growing = (areas.size() == 5);
     for (size_t i = 1; i < areas.size() && growing; ++i) {

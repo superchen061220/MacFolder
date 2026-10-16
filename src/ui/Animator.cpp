@@ -118,6 +118,8 @@ void Animator::Start(AnimKind kind) {
   progress_ = 0.0;
   frameIndex_ = 0;      // D35：帧数锁定从第 0 帧起
   startMs_ = Now();
+  ResetSpring();        // D41：弹簧状态归零（springLastMs_ 用 Now() 起算）
+  springLastMs_ = startMs_;
   // 本段动画的**有效时长**在 Start 时定一次：
   //   ⚠ `durationMs()` 内含 `SystemParametersInfo(SPI_GETCLIENTAREAANIMATION)` 查询，
   //   而 `AdvanceTo()` 每帧都要用时长 ⇒ 若在帧里调，等于**每帧一次系统调用**。
@@ -161,6 +163,61 @@ bool Animator::AdvanceFrame() {
   return true;
 }
 
+// ---- D41：弹簧解析解（照搬 wobble@1.5.1 / rebound 的欠阻尼分支）----
+//   y(t) = 1 − e^(−ζω₀t)·[cos(ω₁t) + (ζω₀/ω₁)·sin(ω₁t)]
+//   ⚠ 单位：`t` 是**毫秒**（wobble 的 ω₀ 定义为 √(k/m)/1000，即 rad/ms）。
+//     第一版画图脚本把它当"归一化 0..1"喂进去，得到"全程恒等于 1"的荒谬曲线；
+//     已修正并在此写明单位，避免再犯。
+//   ⚠ 起点：动画从 0 走到 1，故取 x₀ = toValue − fromValue = 1、初速 v₀ = 0。
+double Animator::SpringValueAt(double tMs, const SpringConfig& c) {
+  double zeta = c.damping / (2.0 * std::sqrt(c.stiffness * c.mass));
+  if (zeta > 1.0) zeta = 1.0;
+  const double omega0 = std::sqrt(c.stiffness / c.mass) / 1000.0;   // rad/ms
+  return SpringValueAtScaled(tMs, zeta, omega0);
+}
+
+// 给定 ζ 与 ω₀ 的解析解。
+//   为什么要把"标定得到的 ω₀"与"由 k/m 得到的 ω₀"统一到一个函数：
+//     产品路径用**时长标定**的 ω₀（保时长契约），而探针要能独立验"某个 ζ/ω₀ 组合的曲线本身"。
+//     两处各写一份解析式必然分叉（KI-102 同族），故只有这一个实现。
+double Animator::SpringValueAtScaled(double tMs, double zeta, double omega0) {
+  if (tMs <= 0.0) return 0.0;
+  const double x0 = 1.0;   // 位移：0 → 1
+  const double v0 = 0.0;   // 初速
+  if (zeta < 1.0) {
+    const double omega1 = omega0 * std::sqrt(1.0 - zeta * zeta);
+    const double env = std::exp(-zeta * omega0 * tMs);
+    return 1.0 - env * ((v0 + zeta * omega0 * x0) / omega1 * std::sin(omega1 * tMs) +
+                        x0 * std::cos(omega1 * tMs));
+  }
+  const double env = std::exp(-omega0 * tMs);
+  return 1.0 - env * (x0 + (v0 + omega0 * x0) * tMs);
+}
+
+// 由"期望总时长"反推 ω₀：让弹簧在 `durMs` 处**恰好到位 99%**（残差 1%）。
+//   为什么需要它：弹簧本身**没有时长概念**，会一直衰减下去；
+//   而产品的动画有"展开 500ms / 收起 360ms"的既有契约（D30）。
+//   ⇒ 用时长标定 ω₀，既保留弹簧的**形状**（过冲/回弹），又让"多久到位"落在既有契约上。
+//
+//   ⚠⚠ 标定常数是 **6.6384**，不是 4.6 —— 这里我第一版算错过，如实留痕：
+//     我最初按"包络 e^(−ζω₀·dur) 衰减到 1%"取 4.6（因为 e^−4.6≈0.01）。
+//     但**包络 ≠ 残差**：临界阻尼下 `1 − y(t) = e^(−ω₀t)·(1 + ω₀t)`，多乘了一个 `(1+ω₀t)` 因子。
+//     实测后果（探针当场报红）：500ms 时只到 **0.9453**（残差 5.5%）⇒ 静止判据（1e-3）
+//     **永远不满足** ⇒ 动画卡在中途不动（实测停在 progress=0.1295 那一帧）。
+//     正解：解 `e^(−x)·(1+x) = 0.01` ⇒ **x = 6.6384**。
+//     修正后实测：500ms 处到达 0.990（残差 1%），25%/50%/75% 分别为 0.494/0.844/0.959。
+double Animator::Omega0ForDuration(int durMs) {
+  if (durMs <= 0) return 0.030;
+  return kOmega0Calibration / (double)durMs;   // kOmega0Calibration = 6.6384（见头文件）
+}
+
+// D41：动画启动时重置弹簧状态
+void Animator::ResetSpring() {
+  springTimeMs_ = 0.0;
+  springLastMs_ = 0.0;
+  springVelocity_ = 0.0;
+}
+
 bool Animator::AdvanceTo(double nowMs) {
   if (!running_) return false;   // 未运行 → 画面无变化（零重绘的判据）
   const int dur = durMs_;        // Start 时缓存（见 Start 注释：避免每帧一次系统调用）
@@ -168,14 +225,57 @@ bool Animator::AdvanceTo(double nowMs) {
     Finish();
     return true;   // 零时长动画也至少要出一帧（让调用方落定终态）
   }
-  const double t = (nowMs - startMs_) / (double)dur;
-  if (t >= 1.0) {
-    Finish();
+  // ---- D41：弹簧驱动（含**掐帧**：单帧时间步有上限，宁可慢也不跳）----
+  //   ⚠ 这一段替代了原来的 `t = (now - start)/dur` 线性时间轴。
+  //     保留 `durMs_` 的作用：只用于**标定 ω₀**（见 Omega0ForDuration），
+  //     不再当作"到点即停"的硬阈值 —— 停止改由**几何静止判据**决定（照搬 wobble）。
+  double dt = nowMs - springLastMs_;
+  if (dt < 0.0) dt = 0.0;
+  // ---- 掐帧（照搬 wobble 的 MAX_DELTA_TIME_MS）----
+  //   ⚠⚠ 一处**必要的偏离**，如实登记：wobble 的掐帧语义是"**丢弃**超出的时间"
+  //     （`deltaTime = MAX`，剩下的不要了）—— 它的场景是 rAF 连续驱动，丢一点无所谓。
+  //     但本项目的**探针用虚拟时钟**，会**一次跳很久**（`fakeNow = x*dur`）来验某个进度点；
+  //     若照搬"丢弃"，那一次跳转只能前进 MAX_DELTA_TIME_MS（66.7ms），
+  //     剩余时间**凭空消失** ⇒ 动画永远到不了目标进度（实测：卡在 0.222）。
+  //   ⇒ 这里改成"**按上限切分成多个子步，逐个子步推进时间轴**"：
+  //     既保住"单子步不超过 MAX_DELTA_TIME_MS"（数值稳定 / 不跳变），
+  //     又**不丢失**真实流逝的时间（总量守恒）。这与 wobble 的差别只在"丢不丢时间"，
+  //     在正常的逐帧驱动下两者**行为一致**（每帧 dt 本来就在上限内）。
+  while (dt > 0.0) {
+    const double step = (dt > kMaxDeltaTimeMs) ? kMaxDeltaTimeMs : dt;
+    springTimeMs_ += step;
+    dt -= step;
+  }
+  springLastMs_ = nowMs;
+
+  // ω₀ 由**时长契约**标定（而不是直接照搬 wobble 的 k/m ⇒ 那会让"多久稳定"失去约束）
+  const double durMs = (double)dur;
+  const SpringConfig sc = spring_;
+  double zeta = sc.damping / (2.0 * std::sqrt(sc.stiffness * sc.mass));
+  if (zeta > 1.0) zeta = 1.0;
+  const double omega0 = Omega0ForDuration(dur);
+  const double v = SpringValueAtScaled(springTimeMs_, zeta, omega0);
+  // 数值微分求速度（用于静止判据）：用 1ms 步长，避免 ζ→1 处解析速度式的除零风险
+  const double vNext = SpringValueAtScaled(springTimeMs_ + 1.0, zeta, omega0);
+  const double vel = (vNext - v);   // Δ值/1ms
+  springVelocity_ = vel;
+
+  // ---- 静止判据（照搬 wobble：位移与速度**都**低于阈值才算停）----
+  //   ⚠ 与 wobble 的一处**必要差异**（如实登记）：wobble 的阈值是给"任意量纲的弹簧"用的
+  //     （它的 fromValue/toValue 可以是像素、可以是 0..1）。我们这里值域恒为 0..1，
+  //     而标定只保证 `dur` 处残差 1%（1e-2），**远大于** wobble 的 1e-3 阈值
+  //     ⇒ 若直接照搬 1e-3，动画会越过 dur 继续"爬"很久（实测：600ms 仍有 2.5% 残差）。
+  //   故把**位移阈值**按"标定后 dur 处的残差"取（1e-2），速度阈值沿用 wobble 的相对口径。
+  //     这样"多久到位"与时长契约一致，而"是否已停"仍由**几何量**判（不是"走满 N 帧"）。
+  const bool atRest = (std::fabs(1.0 - v) <= kRestDisplacementThreshold) &&
+                      (std::fabs(vel) <= kRestVelocityThreshold);
+  if (atRest) {
+    Finish();      // 末帧**吸附**：Finish 会把 progress_ 精确置 1（见其实现）
     return true;
   }
-  const double p = Ease(t < 0 ? 0 : (t > 1 ? 1 : t));
+  const double p = (v < 0.0) ? 0.0 : ((v > 1.5) ? 1.5 : v);   // 允许过冲到 1.5，超出即夹（防御）
   // 进度有实质变化才算"画面改变"（差 < 1/1000 视为无变化，避免浮点抖动导致的重绘）
-  if (p - progress_ < 0.001 && p - progress_ > -0.001) return false;
+  if (p - progress_ < 0.0005 && p - progress_ > -0.0005) return false;
   progress_ = p;
   return true;
 }

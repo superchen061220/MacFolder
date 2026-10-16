@@ -1,0 +1,45 @@
+=== D41/D42 gate proof at 2026-10-16 17:09:31 ===
+
+--- 控制组：未破坏时门禁必须全绿 ---
+  test-widget: exit=0 checks=203 fail=0 非自证FAIL=0
+  [OK] 控制组全绿
+
+--- P1 把过冲抹平（顺手 p = min(p,1.0)）—— 苹果味退回"平滑停止" ---
+  注入完成：sha256 E562E8CD596B -> FA75419E14FC
+  构建成功
+  test-widget: exit=2 checks=203 fail=1 非自证FAIL=1
+      FAIL 真实路径 展开 @ x=0.800000（Start+AdvanceTo 而非直接调求解器）  实测=1.000000 期望=1.015135
+  [OK] 破坏被抓到，且命中指定断言（含「真实路径」）
+  还原：sha256 逐字节一致
+
+--- P2 名称 alpha 退回"另一条时间轴"（对 t 二次重映射） ---
+  注入完成：sha256 E7F81783C9F0 -> F8E339E58373
+  构建成功
+  test-widget: exit=2 checks=203 fail=2 非自证FAIL=2
+      FAIL D41 名称 alpha：下界精确为 0（t=0.55 才开始出现）  实测=0.576923
+      FAIL D41 名称 alpha 与几何**同相**（中点 t=0.675 ⇒ 0.5，换回旧窗口即红）  实测=1.000000 期望=0.5
+  [OK] 破坏被抓到，且命中指定断言（含「同相」）
+  还原：sha256 逐字节一致
+
+--- P3 掐帧改成 wobble 的"丢弃时间"（虚拟时钟下时间凭空消失） ---
+  注入完成：sha256 E562E8CD596B -> B63CED6740E4
+  构建成功
+  test-widget: exit=2 checks=203 fail=6 非自证FAIL=6
+      FAIL 真实路径 展开 @ x=0.200000（Start+AdvanceTo 而非直接调求解器）  实测=0.242642 期望=0.428738
+      FAIL 真实路径 展开 @ x=0.400000（Start+AdvanceTo 而非直接调求解器）  实测=0.242642 期望=0.843394
+      FAIL 真实路径 展开 @ x=0.600000（Start+AdvanceTo 而非直接调求解器）  实测=0.242642 期望=1.000000
+      FAIL 真实路径 展开 @ x=0.800000（Start+AdvanceTo 而非直接调求解器）  实测=0.242642 期望=1.015135
+      FAIL 真实路径 收起 @ x=0.500000（Start+AdvanceTo 而非直接调求解器）  实测=0.387840 期望=0.943205
+      FAIL 真实路径 翻页 @ x=0.500000（Start+AdvanceTo 而非直接调求解器）  实测=0.679604 期望=0.943205
+  [OK] 破坏被抓到，且命中指定断言（含「真实路径」）
+  还原：sha256 逐字节一致
+
+--- 还原后：门禁必须回绿 ---
+  test-widget: exit=0 checks=203 fail=0 非自证FAIL=0
+  [OK] 还原后回绿
+
+--- 源文件 sha256（最终态）---
+  Animator.cpp  E562E8CD596B1F2472C55918D2A72E9CA2CE6C18924AF15C8C2913E4EF7EF5F3
+  Renderer.cpp  E7F81783C9F0B501E870C6DFBF2E42F73CCD7BDDEBFBD8B35279602AC743B055
+
+=== RESULT: PROOF PASS（失败计 0）===

@@ -821,6 +821,14 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
     if (r.right > r.left && r.bottom > r.top) {
       in.viewportOverride = r;          // 本帧窗口矩形（位图尺寸必须与之一致）
       in.morphBlockRect = layout_.collapsedWidgetRect;   // 形变起点（块∪标签）
+      // ---- D40 夹具修正（2026-10-16，实测抓出）----
+      //   ⚠⚠ 这里**必须**与 UpdateLayeredContent 同款地设置 `morphReversed`，
+      //     否则探针出的是"反方向"的画面（内容交接方向与窗口生长方向相反）。
+      //   实测证据：漏掉本行时，收起序列的前 34 帧**完全没有名称**、第 34 帧才突然出现，
+      //     与代码模型（收起应"名称一开始可见、逐渐淡出"）**正好相反** ——
+      //     即"夹具与被测对象分叉"（KI-088/KI-102 同族）的又一次实例。
+      //   判据只能取自**与产品同向**的帧，故此处补齐。
+      in.morphReversed = (anim_.running() && anim_.kind() == AnimKind::Collapse);
     }
   }
   return renderer_.Render(in, surface);
