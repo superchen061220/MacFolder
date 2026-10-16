@@ -1,0 +1,9 @@
+=== MacFolder gate run: tag=d43f at 2026-10-16 18:59:33 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 30590D2AE0A4B624B9989D9FD29D6AB18B68373CC8CACD9C57EAC7FB371B043B
+
+--- test-widget: exit=0 checks=204 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: ALL GREEN ===

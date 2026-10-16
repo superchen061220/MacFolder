@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=d43g at 2026-10-16 19:06:16 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = B06E82B8FCC1C35B2CB693EAD7D107BA5E6F9EEA8F778F26FE0EBAF64347109D
+
+--- test-widget: exit=2 checks=204 fail=1 非自证FAIL行=1 [RED]
+    FAIL D43 形变路径终点 ≈ 静止收起态（尺寸连续，不出现'铺满→块'硬切）  形变(p=0.05)=275x275 静止=95x95 尺寸差=180x180 差异像素=-1（修复前：末帧铺满 95x95 vs 静止 62x83 ⇒ 差 33px，硬切）
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

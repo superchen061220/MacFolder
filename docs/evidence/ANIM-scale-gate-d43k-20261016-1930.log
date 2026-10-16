@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=d43k at 2026-10-16 19:30:02 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 5D7782F0E55D69EB4D76A044143A153EC2347ECEF1B83FEA8450D6E08BB8B09B
+
+--- test-widget: exit=2 checks=204 fail=1 非自证FAIL行=1 [RED]
+    FAIL D43 形变路径收起端足迹 == 静止收起态（容器不再'铺满→块'硬切）  形变足迹=(0,0)-(274,274) n=74550 静止足迹=(16,4)-(77,86) n=3969 四边差=16/4/197/188（修复前：末帧铺满 95x95 vs 静止 62x83 ⇒ 差 13~33px）
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

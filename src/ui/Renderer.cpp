@@ -316,6 +316,18 @@ float Renderer::NameAlphaFor(double t) {
   return (float)((t - 0.55) / 0.25);
 }
 
+// ---- D43：收起端**标签**透明度（与几何同一个 t）----
+//   与 NameAlphaFor 管的是**不同的东西**，故不合并：
+//     NameAlphaFor → 展开态的"条目名"（t 0.55→0.80 淡入）
+//     LabelAlphaFor → 收起态的"块下方标签"（t 0.00→0.45 淡入，方向相反）
+//   ⚠ t=0 必须返回 **1.0**：那是收起端，画面要**逐字节等于**静态收起态（A 方案的目标）。
+//     若返回 0，末帧仍缺 123 个白字像素 ⇒ 硬切只剩最后一块。
+float Renderer::LabelAlphaFor(double t) {
+  if (t <= 0.0) return 1.0f;
+  if (t >= 0.45) return 0.0f;
+  return (float)((0.45 - t) / 0.45);
+}
+
 void Renderer::BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
                              float wa, float wb, RenderSurface* out) {
   if (!out) return;
@@ -561,12 +573,21 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   //   （小圆角方 + 3×3 小图标）⇒ 单层缩放即可自然地从"原窗口"长成面板，无需交叉淡变、无重影。
   const bool hasFill = (in.morphFillFrom.right > in.morphFillFrom.left &&
                         in.morphFillFrom.bottom > in.morphFillFrom.top);
+  // ---- D43：容器几何按形变进度 t 从"面板"收敛到"收起态的块" ----
+  //   （实现在下方 `containerRect` 处；这里只说明**为什么不能改 fillSrc**）
+  //   ⚠⚠ 我第一版把收敛写进 `fillSrc`，结果容器仍被 fillXf **拉伸铺满**整个窗口
+  //     （视觉是一团圆糊满，实测 edgeMin=0、不透明 7327 vs 目标 3969）—— 因为
+  //     `fillXf` 的语义就是"把 fillSrc 逐轴铺满窗口"，改小源矩形只会被重新拉满。
+  //   ⇒ `fillSrc` 保持 `in.morphFillFrom` 不变；收敛只作用于**画下去的矩形**
+  //     （`containerRect`，窗口坐标）+ 该帧改用 Identity 变换画容器。
+  RECT fillSrc = in.morphFillFrom;
   // ⚠ fill 参数提到**函数作用域**（原来 scoped 在 if 里）：形变期"收起趟"要复用
   //   **面板的变换**去画同一个容器，并在画完后把本趟自己的变换恢复回来（KI-124）。
   D2D1::Matrix3x2F fillXf = D2D1::Matrix3x2F::Identity();
   D2D1::Matrix3x2F contentXf = D2D1::Matrix3x2F::Identity();   // 内容用（可能与 fill 不同，见下）
   if (hasFill) {
-    const D2D1_RECT_F f = ToLocal(in.morphFillFrom, origin);
+    // D43：用**收敛后**的矩形算变换（与 drawPanelContainer 同一个源，避免分叉）
+    const D2D1_RECT_F f = ToLocal(fillSrc, origin);
     const float fw = f.right - f.left;
     const float fh = f.bottom - f.top;
     const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
@@ -618,9 +639,77 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   //   两条不同半径的轮廓（KI-116）。唯一同时满足"无空白 + 唯一"的做法是：
   //   **两趟画同一个圆角矩形（同局部几何 + 同变换）** ⇒ 归一权重合成后仍是那一个容器。
   //   审计也在这里发生：传进去的就是**真正画下去的那个矩阵**（不另算一份，照 KI-102 教训）。
+  //
+  // ---- D43（2026-10-16 用户：「收缩时会到一个大小后立刻变成一格大小，中间无过程」）----
+  //   容器几何与圆角半径**已在上面按形变进度 t 收敛**（面板 → 块），这里只用收敛后的
+  //   `fillSrc` / `radiusDip` 作画 —— 与 fillXf 同源，避免"两处各算一份"的分叉。
+  // ---- D43：容器几何按形变进度 t 从"面板"收敛到"收起态的块" ----
+  //   t = 1 → 面板（展开端，与静止展开态一致）
+  //   t = 0 → 块  （收起端，与静止收起态一致）
+  //   ⇒ 两端都**精确落在各自的静止态**上，末帧不再硬切。
+  //
+  //   ⚠⚠ 实现要点（我第一版在这里栽过，如实留痕）：
+  //     容器是经 `curXf`（= fillXf，把 fillSrc **逐轴铺满窗口**）画下去的。
+  //     若只把 `fillSrc` 改小，容器仍被**拉伸铺满**整个窗口 ⇒ 视觉是"一团圆糊满"，
+  //     而不是"缩小的块"（实测 edgeMin=0、不透明 7327 vs 目标 3969）。
+  //     ⇒ 正确做法：收敛**画下去的矩形本身**（`containerRect`，窗口坐标），
+  //       并把该帧的容器变换改成 **Identity + 居中**，让矩形按自己的尺寸落在窗口里。
+  //       这样 t→0 时容器就是"块在窗口中的位置与大小"，与静态收起态逐像素一致。
+  //   ⚠ 只改容器，**不碰图标插值**（实测图标带早已逐值收敛；上一轮误判去改图标，越改越偏）。
+  RECT containerRect = in.layout.panel;   // 窗口坐标（供画容器 + 审计）
+  float radiusDip = (float)kPanelRadiusDip;
+  bool containerConverged = false;        // true ⇒ 该帧用 Identity 画容器
+  if (hasFill && in.morphSingleContent && in.morphT > 0.0) {
+    const double tt = (in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT);
+    const RECT blk = in.layout.collapsedIconRect;
+    if (blk.right > blk.left && blk.bottom > blk.top && tt < 0.999) {
+      // ---- 把"块"映射到**当前窗口** ----
+      //   ⚠⚠ 块（collapsedIconRect）与 viewportOverride 在**同一套 layout 坐标**里，
+      //     所以正确做法是"块相对 viewport 的偏移"按 viewport 尺寸缩放到窗口 ——
+      //     我第一版错把它当"面板局部坐标"再乘面板→窗口的 kx/ky，结果容器被缩小过多
+      //     （实测 49x76 vs 目标 62x83，像素只有目标的 40%）。
+      const RECT& vp = in.viewportOverride;
+      const float vpw = (float)(vp.right - vp.left);
+      const float vph = (float)(vp.bottom - vp.top);
+      const float kx = (vpw > 0.0f) ? ((float)w / vpw) : 1.0f;   // viewport → 窗口
+      const float ky = (vph > 0.0f) ? ((float)h / vph) : 1.0f;
+      // 块相对 viewport 的偏移（layout 坐标）→ 乘 kx/ky 得窗口坐标
+      const float exL = (float)(blk.left - vp.left) * kx;
+      const float exT = (float)(blk.top - vp.top) * ky;
+      const float exR = (float)(blk.right - vp.left) * kx;
+      const float exB = (float)(blk.bottom - vp.top) * ky;
+      // 收敛：从"铺满窗口"插值到"块映射到窗口后的矩形"
+      const float mL = 0.0f, mT = 0.0f, mR = (float)w, mB = (float)h;
+      const float u = (float)(1.0 - tt);
+      containerRect = RECT{
+          (LONG)std::lround(mL + (exL - mL) * u), (LONG)std::lround(mT + (exT - mT) * u),
+          (LONG)std::lround(mR + (exR - mR) * u), (LONG)std::lround(mB + (exB - mB) * u)};
+      // 圆角半径：与**静态收起态同源** —— 那里用 `块宽/4`（60px 块 ⇒ 15px）。
+      //   ⚠ 不是 kCollapsedRadiusDip（24 DIP）—— 那个是给"块∪标签包围盒"用的；
+      //     混用会让终点容器与静态态半径不一致（实测画面偏圆）。
+      const float blkW = (float)(blk.right - blk.left);
+      const float radiusAtEnd = blkW / 4.0f;              // px（与静态路径同式）
+      radiusDip = (float)(kPanelRadiusDip * scale * tt + radiusAtEnd * (1.0 - tt));
+      containerConverged = true;
+    }
+  }
+  const float radiusDipFinal = radiusDip;
+
   auto drawPanelContainer = [&](const D2D1::Matrix3x2F& xf) {
     rt->SetTransform(xf);
-    const D2D1_ROUNDED_RECT panelRR = RoundedLocal(in.layout.panel, origin, kPanelRadiusDip * scale);
+    // ⚠ 半径单位：容器画在**窗口坐标**（Identity）时要用 px；
+    //   经 fillXf（局部→窗口）时要用 DIP×scale。故这里按是否收敛分别处理。
+    const float radiusPx = containerConverged ? radiusDipFinal : radiusDipFinal * scale;
+    // ⚠⚠ 两套坐标系，别混（我第一版就在这里错）：
+    //   · 收敛分支（containerConverged）：containerRect 已是**窗口坐标** ⇒ **不减 origin**，
+    //     且该帧用 Identity 变换 ⇒ 直接用。
+    //   · 未收敛（静止/普通展开态）：containerRect = in.layout.panel，是 **layout 坐标**
+    //     ⇒ 必须减 origin（RoundedLocal 的既有语义），且变换是 curXf/fillXf。
+    const D2D1_RECT_F cr = containerConverged
+        ? RectF((float)containerRect.left, (float)containerRect.top,
+                (float)containerRect.right, (float)containerRect.bottom)
+        : ToLocal(containerRect, origin);
+    const D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(cr, radiusPx, radiusPx);
     {
       D2D1_GRADIENT_STOP stops[2]{};
       stops[0].position = 0.0f;
@@ -648,7 +737,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float y0 = pl.left * xf._12 + pl.top * xf._22 + xf._32;
     const float x1 = pl.right * xf._11 + pl.bottom * xf._21 + xf._31;
     const float y1 = pl.right * xf._12 + pl.bottom * xf._22 + xf._32;
-    const float rr = kPanelRadiusDip * scale;
+    // 审计半径必须与**真正画下去的**一致（D43 起半径随形变收敛；不同步会报出与画面
+    //   不符的半径 ⇒ 假告警）。同样按"是否走 Identity"区分单位。
+    const float rr = containerConverged ? radiusDipFinal : radiusDipFinal * scale;
     AuditContainer(x0, y0, x1, y1, rr * (xf._11 < 0 ? -xf._11 : xf._11),
                    rr * (xf._22 < 0 ? -xf._22 : xf._22));
   };
@@ -656,7 +747,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
 
   if (!in.collapsed) {
     // ================= 面板 =================
-    drawPanelContainer(curXf);   // 容器：始终用"逐轴铺满"的变换（KI-124 要求铺满窗口）
+    // D43：容器收敛时用 **Identity + 已收敛的窗口坐标矩形**画（否则会被 fillXf 重新拉满）
+    drawPanelContainer(containerConverged ? D2D1::Matrix3x2F::Identity() : curXf);
     // 内容（条目）改用 contentXf：Fill 时与上面相同；Contain/Cover 时是等比+居中（KI-128）
     rt->SetTransform(hasFill ? contentXf : curXf);
 
@@ -796,6 +888,38 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
             }
             brush->SetColor(Rgba(255, 255, 255, nameAlpha * (it.missing ? 0.60f : 1.0f)));
             rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), lay.Get(), brush.Get());
+          }
+        }
+      }
+      // ---- D43：收起端补画**块下方标签**，让形变终点 == 静态收起态 ----
+      //   实测差异（p057 vs 收起态）：图标带**已逐值相同**（49x45，列带/行带全同），
+      //   唯二差的两项是 ① 容器足迹（上面已按 t 收敛）② 标签（白字 2 vs 125 像素）。
+      //   本段补 ②；几何取 collapsedLabelRect（与静态路径同源，不另算）。
+      //   ⚠ 不在这段改图标 —— 上一轮误判"图标没收敛"去改它，结果越改越偏。
+      {
+        const float la = LabelAlphaFor((double)t);
+        const RECT& lr = in.layout.collapsedLabelRect;
+        if (la > 0.01f && lr.right > lr.left && !in.label.empty()) {
+          const float lx = (float)(lr.left - origin.left);
+          const float ly = (float)(lr.top - origin.top);
+          const float lw = (float)(lr.right - lr.left);
+          const float lh = (float)(lr.bottom - lr.top);
+          ComPtr<IDWriteTextLayout> ll;
+          if (SUCCEEDED(impl_->dwrite->CreateTextLayout(
+                  in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(), lw, lh,
+                  ll.GetAddressOf()))) {
+            ComPtr<IDWriteInlineObject> ell;
+            if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->labelFormat.Get(),
+                                                                    ell.GetAddressOf()))) {
+              DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+              ll->SetTrimming(&tr, ell.Get());
+            }
+            // 1px 深色投影 + 白字（与静态收起态同一套画法，保证终点可逐字节比对）
+            const float o = 1.0f * scale;
+            brush->SetColor(Rgba(0, 0, 0, 0.85f * la));
+            rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), ll.Get(), brush.Get());
+            brush->SetColor(Rgba(255, 255, 255, la));
+            rt->DrawTextLayout(D2D1::Point2F(lx, ly), ll.Get(), brush.Get());
           }
         }
       }

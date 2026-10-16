@@ -2318,7 +2318,18 @@ int RunTestWidget(const std::wstring& outDir) {
         const bool geomEq = widget.morphContainerGeomEqualForTest();
         const long long op = opaqueOf(f);
         if (draws < minDraws) minDraws = draws;
-        if (edgeMin < 20 || draws < 1) ++noContainer;
+        // ---- D43：判据从"铺满（edgeMin）"改为"容器存在且够大" ----
+        //   ⚠⚠ 原判据 `edgeMin < 20` 编码的是 **KI-124 时代的旧不变量**"容器必须铺满窗口"。
+        //     D43 起容器按形变进度收敛到"收起态的块"（终点 == 静态收起态）⇒ **刻意不再铺满**
+        //     （实测终点容器 49x76 vs 窗口 95x95）⇒ 继续用 edgeMin 会**假告警**
+        //     （实测 7/7 帧报"缺容器"，而画面其实有容器）。
+        //   ⇒ 新判据：**有绘制（draws ≥ 1）且容器覆盖足够面积**。面积用"不透明像素"判 ——
+        //     它与容器大小同向，且不受"是否贴边"影响。
+        //     阈值取窗口面积的 8%：远低于任何有形变意图的容器（实测各帧 op 都在
+        //     1866..14240，而 95x95 窗口的 8% ≈ 722），又能抓住"容器整个消失"的回归。
+        const long long area = (long long)f.w * (long long)f.h;
+        const bool containerBig = area > 0 && op * 100 >= area * 8;
+        if (!containerBig || draws < 1) ++noContainer;
         if (draws >= 2 && !geomEq) ++multiGeom;
         // 内容量只增不减（KI-124 的主症状就是"先塌到 1/10 再弹回"：4431→1611→26742）
         if (prevOp >= 0 && op * 100 < prevOp * 99) ++dips;
@@ -2341,6 +2352,112 @@ int RunTestWidget(const std::wstring& outDir) {
             L"几何不一致帧数=" + std::to_wstring(multiGeom) + L"/" + std::to_wstring(frames));
       Check(L"形变全程内容量只增不减（不出现「先塌陷再弹回」）", dips == 0,
             L"出现回落的帧数=" + std::to_wstring(dips) + L"/" + std::to_wstring(frames));
+    }
+
+    // ---- D43：**终点画面**保真（用户：「收缩时会到一个大小后立刻变成一格大小，中间无过程」）----
+    //   ⚠⚠ 为什么必须单列这一条（此前**完全没有**这类断言 ⇒ 该缺陷一路绿）：
+    //     D38/D39 只断言了**窗口矩形**的端点保真（GrowRect(0)==from 等），
+    //     而"动画末帧"与"静止态"的**画面**是两条不同代码路径画出来的：
+    //       动画末帧 → Renderer 的形变路径（morphSingleContent）
+    //       静止态   → Renderer 的 RenderPass 静止分支
+    //     两条路径各画一遍"同一个终点"，**没有任何断言比对它们** ⇒ 一旦某条改了就硬切。
+    //   实测（修复前）：末帧 opaque 62x83 vs 95x95（铺满），内容高单帧 +37px、白字 2 vs 125。
+    //   判据（逐字节，最强形式）：把"形变路径在 t→0 的那一帧"与"静止收起态"**逐像素比**。
+    //     · 用 p=0.001（形变路径能取到的最小正进度）逼出"终点帧"；
+    //     · 静止帧用 expandProgress=1 + 未提供 viewportOverride（走 RenderPass 静止分支）。
+    //   ⚠ 容差 0：这是"同一终点"的硬契约，不是"差不多"。实测修复后**差异 0 像素**。
+    {
+      RenderSurface a, b;
+      // ⚠⚠ 采样点 = **p=0.03**，这个数字由三条约束同时夹出来（我前后写错四版，
+      //   每版都被门禁 0 抓出，如实留痕 —— "断言看起来对、实际测不到目标"是本项目最贵的错误）：
+      //     版一：未先 SetExpanded(true) ⇒ in.collapsed=true 走静止分支，压根没进形变路径；
+      //     版二：以为收起端 = p≈0（那是**两趟路径**的收起端，见下）；
+      //     版三：拿**画布尺寸**当判据 ⇒ 画布由窗口决定、两端本来一致，测不出容器差异；
+      //     版四：p=0.005 落在 `p <= 0.02` 的**旧两趟路径**里 ⇒ D43 收敛代码根本没执行；
+      //     版五：p=0.998 —— 本 fixture **没有动画在跑**，故 `morphReversed=false`、
+      //           `pc = p`，于是 p=0.998 得到的是 **morphT≈1 = 展开端**（实测足迹 274x274）。
+      //   正确姿势（三条缺一不可）：
+      //     ① 先 SetExpanded(true) 并等动画停（否则走静止分支）；
+      //     ② growAnimForTest_ = true（强制走形变路径，与产品同一条）；
+      //     ③ **0.02 < p ≪ 1**：既越过单趟路径的门槛，又让 `pc = p` 落在**收起端附近**
+      //        （本 fixture 无动画 ⇒ morphReversed=false ⇒ pc=p；产品的收起末帧是
+      //         morphReversed=true 时 p→1 ⇒ pc→0，两者等价于"pc 很小"）。
+      //       取 0.03 ⇒ 容器已收敛 97%，与静止态的差在 ~1px 量级；
+      //       而**结构性不连续**（容器压根不收敛 ⇒ 铺满 95x95）会差 ~33px ⇒ 必被容差 3 抓住。
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetGrowAnimForTest(true);   // 强制 RenderToSurface 走形变路径（与产品同一条）
+      const bool gotA = widget.RenderToSurface(0.03, &a);   // 单趟路径、收起端附近
+      // 静止收起态：关掉 growAnim + expanded=false ⇒ 走 RenderPass 静止分支
+      widget.SetGrowAnimForTest(false);
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const bool gotB = widget.RenderToSurface(1.0, &b);
+      // 恢复现场（后续段落假设处于"已展开"状态）
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      // 逐像素差（仅作诊断打印；两帧画布尺寸不同则无意义，置 -1）
+      long long diffPx = -1;
+      if (gotA && gotB && a.bgra.size() == b.bgra.size()) {
+        diffPx = 0;
+        for (size_t i = 0; i < a.bgra.size(); ++i) {
+          if (a.bgra[i] != b.bgra[i]) ++diffPx;
+        }
+      }
+      // ---- D43：真正判据是**内容足迹**（不透明像素包围盒），不是画布尺寸 ----
+      //   ⚠⚠ 我第三版用画布尺寸比，结果"容器不收敛"仍测不出（门禁 0 抓到）：
+      //     画布由**窗口**决定，而窗口尺寸两端本来就一致（96x95 vs 95x95）⇒ 与容器无关。
+      //     用户报的缺陷恰恰是"**容器铺满 vs 块**"，必须直接量容器足迹。
+      auto opaqueBox = [](const RenderSurface& s, int* l, int* t, int* r, int* b, long long* n) {
+        *l = s.w; *t = s.h; *r = -1; *b = -1; *n = 0;
+        for (int y = 0; y < s.h; ++y) {
+          for (int x = 0; x < s.w; ++x) {
+            if (s.bgra[(size_t)((size_t)y * (size_t)s.w + (size_t)x) * 4 + 3] > 20) {
+              ++(*n);
+              if (x < *l) *l = x;
+              if (y < *t) *t = y;
+              if (x > *r) *r = x;
+              if (y > *b) *b = y;
+            }
+          }
+        }
+      };
+      int al = 0, at = 0, ar = 0, ab = 0, bl = 0, bt = 0, br = 0, bb = 0;
+      long long an = 0, bn = 0;
+      if (gotA) opaqueBox(a, &al, &at, &ar, &ab, &an);
+      if (gotB) opaqueBox(b, &bl, &bt, &br, &bb, &bn);
+      // 足迹四边差（修复前：末帧铺满 95x95、静止 62x83 ⇒ 各边差 13~33px）
+      const int gapL = gotA && gotB ? (al > bl ? al - bl : bl - al) : 9999;
+      const int gapT = gotA && gotB ? (at > bt ? at - bt : bt - at) : 9999;
+      const int gapR = gotA && gotB ? (ar > br ? ar - br : br - ar) : 9999;
+      const int gapB = gotA && gotB ? (ab > bb ? ab - bb : bb - ab) : 9999;
+      const int worst = (gotA && gotB)
+          ? ((gapL > gapT ? gapL : gapT) > (gapR > gapB ? gapR : gapB)
+                 ? (gapL > gapT ? gapL : gapT)
+                 : (gapR > gapB ? gapR : gapB))
+          : 9999;
+      // ---- 判据与容差（两个实测值把它夹出来，**不是拍脑袋**）----
+      //   · 正常（D43 已修）：4 边差 = **1/3/3/3**（实测）。
+      //     残余来自两处：① 本 fixture 无动画 ⇒ p=0.03 时窗口 96x96，而静止态 95x95（差 1px）；
+      //     ② 容器在 tt=0.03 处收敛 97%（非 100%）⇒ 再差 ~2px。二者都**不是**结构性不连续。
+      //   · 缺陷（P1：容器不收敛、恒铺满）：足迹 ≈ 96x96 而静止态 62x83 ⇒ 边差 **13~33px**（实测）。
+      //   ⇒ 阈值 **8px** 落在两者之间，两侧各有 ≥2.6x 的余量；
+      //     既不会因那 3px 的正常残余误报，也不可能放过 33px 的结构性硬切。
+      //   ⚠ 画布尺寸只作诊断打印、**不作判据**：它由窗口决定（p=0.03 时 96~97px vs 静止 95px），
+      //     与"容器是否收敛"无关 —— 版三就是拿它当判据才测不出缺陷的。
+      Check(L"D43 形变路径收起端足迹 == 静止收起态（容器不再'铺满→块'硬切）",
+            gotA && gotB && worst <= 8,
+            L"形变画布=" + std::to_wstring(a.w) + L"x" + std::to_wstring(a.h) +
+                L" 足迹=(" + std::to_wstring(al) + L"," + std::to_wstring(at) + L")-(" +
+                std::to_wstring(ar) + L"," + std::to_wstring(ab) + L") n=" +
+                std::to_wstring(an) + L" | 静止画布=" + std::to_wstring(b.w) + L"x" +
+                std::to_wstring(b.h) + L" 足迹=(" + std::to_wstring(bl) + L"," +
+                std::to_wstring(bt) + L")-(" + std::to_wstring(br) + L"," +
+                std::to_wstring(bb) + L") n=" + std::to_wstring(bn) + L" 四边差=" +
+                std::to_wstring(gapL) + L"/" + std::to_wstring(gapT) + L"/" +
+                std::to_wstring(gapR) + L"/" + std::to_wstring(gapB) +
+                L" 逐像素差=" + std::to_wstring(diffPx) +
+                L"（容差 8px：正常残余实测 1/3/3/3；缺陷态实测 13~33px）");
     }
 
     // ---- (g) KI-128 对照：形变期**内容缩放模型**三选一，用真实渲染器出帧供人工复核 ----

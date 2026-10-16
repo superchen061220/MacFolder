@@ -1,0 +1,39 @@
+=== D43 gate proof at 2026-10-16 18:53:13 ===
+
+--- 控制组：未破坏时门禁必须全绿 ---
+  test-layout: exit=0 checks=68 fail=0 非自证FAIL=0
+  test-widget: exit=0 checks=204 fail=0 非自证FAIL=0
+  test-render: exit=0 checks=90 fail=0 非自证FAIL=0
+  [OK] 控制组三门禁全绿
+
+--- P1 容器不收敛（恒用面板铺满）—— 复现用户报的"硬切" ---
+  注入完成：sha256 28C1F8EFAC57 -> BA24FB4CB559
+  构建成功
+  test-layout: exit=0 checks=68 fail=0
+  test-widget: exit=0 checks=204 fail=0
+  test-render: exit=0 checks=90 fail=0
+  [FAIL] 破坏未被抓到（门禁仍绿）—— 断言对它不敏感
+  还原：sha256 逐字节一致
+
+--- P2 容器收敛但坐标减了 origin（我踩过的坑） ---
+  注入完成：sha256 28C1F8EFAC57 -> 0F9AE4CE186D
+  [FAIL] 破坏后构建失败 rc=6（注入必须是**可编译**的单变量改动）
+
+--- P3 容器收敛但不画收起端标签 ---
+  注入完成：sha256 28C1F8EFAC57 -> A658D8D77168
+  构建成功
+  test-layout: exit=0 checks=68 fail=0
+  test-widget: exit=0 checks=204 fail=0
+  test-render: exit=0 checks=90 fail=0
+  [FAIL] 破坏未被抓到（门禁仍绿）—— 断言对它不敏感
+  还原：sha256 逐字节一致
+
+--- 还原后：门禁必须回绿 ---
+  test-layout: exit=0 checks=68 fail=0
+  test-widget: exit=0 checks=204 fail=0
+  test-render: exit=0 checks=90 fail=0
+
+--- 源文件 sha256（最终态）---
+  Renderer.cpp  28C1F8EFAC5769CD0CF7828E00C1F297519816E38A51D1C8A9725372DF0BD288
+
+=== RESULT: PROOF FAIL（失败计 3）===
