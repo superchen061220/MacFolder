@@ -181,8 +181,12 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   RECT cLabel{};
   const bool cHasLabel = (in.label != nullptr && in.label[0] != L'\0');
   if (cHasLabel) {
-    const int labelW = Scale((double)kLabelMaxWDip, in.dpi);
-    const int labelH = Scale((double)kLabelHeightDip, in.dpi);
+    // ⚠ D56（KI-176 清零 warning）：`Scale()` 返回 double，**隐式**赋给 `const int` 报 C4244
+    //   （"可能丢失数据"）。这里用**显式转换**消警告 —— 语义与改动前**逐值相同**（截断）。
+    //   ⚠ 刻意**不**改成 `(int)(Scale(...) + 0.5)`：那会改几何（个别 DPI 下标签高 1px），
+    //     属"顺手改产品行为"，超出本项范围；要不要统一成四舍五入口径是独立议题（需自己的证据）。
+    const int labelW = (int)Scale((double)kLabelMaxWDip, in.dpi);
+    const int labelH = (int)Scale((double)kLabelHeightDip, in.dpi);
     const int cx = (cBlock.left + cBlock.right) / 2;   // ← 块的实际中心（恒定）
     const int lx = cx - labelW / 2;                     // ← 不夹：保证文字与块永远对准
     const int ly = cBlock.bottom + (int)(Scale((double)kLabelGapDip, in.dpi) + 0.5);

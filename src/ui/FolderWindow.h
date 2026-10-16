@@ -102,6 +102,8 @@ class FolderWindow {
     //   只清一处会让样本跨动画串段，把上一段的尾巴算进本段（KI-166 同族夹具盲区）。
     frameSampleCount_ = 0;
     timerWakeDrives_ = 0;   // D54：节拍源计数同源清零（见 timerWakeDrivesForTest）
+    paintHandled_ = 0;      // KI-179（D56）：WM_PAINT 审计同源清零（见 paintHandledForTest）
+    lastPaintProgress_ = -1.0;
   }
   long long framesInWindow() const { return framesInWindow_; }
   long long overBudgetFrames() const { return overBudgetFrames_; }
@@ -191,19 +193,29 @@ class FolderWindow {
   //   progress=1 → 终态；0..1 → 动画中间态。
   bool RenderToSurface(double expandProgress, RenderSurface* surface);
 
-  // 供探针（KI-121/KI-124）：**上一次 RenderToSurface 那一帧**实际画了几个容器、几何是否一致。
+  // 供探针（KI-121/KI-124）：**上一次 RenderToSurface 那一帧**实际画了几个容器。
   //   直接转给 Renderer 的审计（记录点在真正绘制容器的调用处，不是另算一份）。
+  //   ⚠ KI-177（D56）：`morphContainerGeomEqualForTest()` 已删除（两趟复合删除后恒为真，永远绿）。
   int morphContainerDrawsForTest() const { return renderer_.morphContainerDrawsForTest(); }
-  bool morphContainerGeomEqualForTest() const { return renderer_.morphContainerGeomEqualForTest(); }
   // D34：形变期"外框尺度 vs 内容尺度"审计（判"内外缩放是否同步"，见 Renderer.h 的 MorphScaleAudit）
   Renderer& rendererForTest() { return renderer_; }
   const Renderer& rendererForTest() const { return renderer_; }
   // 供探针（KI-128）：切换形变期**内容**的缩放模型，出"现状 / 等比内缩 / 等比裁切"三组真实帧做对照。
-  //   产品默认 = Fill（= 逐轴铺满，与改动前逐字节一致）；这个钩子只被 --test-widget 使用。
+  //   产品默认 = Contain；这个钩子只被 --test-widget 使用。
   void SetMorphScaleForTest(RenderInput::MorphScale m) { morphScaleForTest_ = m; }
   RenderInput::MorphScale morphScaleForTest() const { return morphScaleForTest_; }
-  // 供探针（KI-128 B）：形变期是否走"单一内容趟"（产品默认 **开**）。关掉可出"旧两趟"对照帧。
-  void SetMorphSingleContentForTest(bool on) { morphSingleContentForTest_ = on; }
+  // ⚠ KI-177（D56）：`SetMorphSingleContentForTest()` 已删除（两趟复合路径与其对照段落一并删除）。
+
+  // ---- KI-179（D56 · D55 复检整改）：动画中途 WM_PAINT 的**进度审计** ----
+  // 为什么必须有（D55 复检实测）：D54 顺带修的"WM_PAINT 按当前进度重绘"**没有任何断言** ——
+  //   把该处改回恒按终态 1.0，三支门禁（237/90/68）**全绿**（known-issues §49 KI-179）。
+  // 为什么这样记才有判别力（照 KI-102 的纪律）：在 WM_PAINT 分支里，**同一个变量**既传给
+  //   `UpdateLayeredContent(...)` 又被记进 `lastPaintProgress_` ⇒ "改回恒 1.0"必然改变记账值。
+  //   若另算一份（例如照旧写 `anim_.progress()` 记帐、只把调用改成 1.0），断言就会**假绿**。
+  int paintHandledForTest() const { return paintHandled_; }
+  double lastPaintProgressForTest() const { return lastPaintProgress_; }
+  // 投递一条 WM_PAINT（只投递、不注入系统输入；供探针在动画中途触发重绘路径）。
+  bool PostPaintForTest() { return hwnd_ != nullptr && PostMessageW(hwnd_, WM_PAINT, 0, 0) != FALSE; }
 
   // ---- 测试钩子：强制进入 / 退出"捕获兜底"模式（仅供探针）----
   // 为什么需要它：兜底路径**只在真实激活被系统拒绝时**才生效（后台进程/前台锁）。
@@ -343,6 +355,9 @@ class FolderWindow {
   int frameSampleCount_ = 0;
   // D54：节拍源计数（"WM_TIMER 唤醒时动画仍在跑"的次数；见 timerWakeDrivesForTest 的说明）
   int timerWakeDrives_ = 0;
+  // ---- KI-179（D56）：WM_PAINT 的进度审计（见 paintHandledForTest 的说明）----
+  int paintHandled_ = 0;              // WM_PAINT 被处理的次数
+  double lastPaintProgress_ = -1.0;   // 本处**真正传给** UpdateLayeredContent 的进度
   // D54：自走帧循环的防重入标志。循环内会泵消息 ⇒ 可能再次派发 WM_TIMER、
   //   或派发"动画期间又点了一下图标"的消息（后者会让 Animator 改方向，**不**需要递归）。
   bool animFrameLoopActive_ = false;
@@ -352,8 +367,7 @@ class FolderWindow {
   bool growAnimForTest_ = false;
   // 形变期内容缩放模型。默认值 = **产品默认**（KI-128 后为 Contain）；探针只把它当"三模型对照"的开关。
   RenderInput::MorphScale morphScaleForTest_ = RenderInput::MorphScale::Contain;
-  // 形变期是否走"单一内容趟"（KI-128 B）。默认 = 产品默认 = 开；探针关掉可出对照帧。
-  bool morphSingleContentForTest_ = true;
+  // ⚠ KI-177（D56）：`morphSingleContentForTest_` 已删除（两趟复合路径与其对照段落一并删除）。
   int focusedCell_ = -1;
   int lastActivated_ = -1;
   // 引擎自己重排窗口时置位：避免 WM_WINDOWPOSCHANGED 把"引擎移动"误记成"用户放置"（锚点被带偏）

@@ -461,14 +461,15 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
   Row(L"\n## ④ 居中放大（面板中心 == 块中心；贴边才 clamp）");
   {
     const int dpi = dpi96;
-    const RECT work = MakeRect(0, 0, 1920, 1040);
+    // ⚠ D56（KI-176）：原名 `work`，与外层同名（C4456 遮蔽）⇒ 改名 `work4`。
+    const RECT work4 = MakeRect(0, 0, 1920, 1040);
     // ① 空间充足（锚点在正中）⇒ 面板中心必须**逐值等于**块中心
     {
       LayoutInput in;
       in.grid = GridSpec{3, 3};
       in.itemCount = 9;
       in.dpi = dpi;
-      in.workArea = work;
+      in.workArea = work4;
       in.graphicPx = 48;
       in.label = L"文件夹";
       in.anchor = MakeRect(800, 400, 96, 96);
@@ -499,15 +500,15 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
     // ② 贴四角 ⇒ 必然 clamp，且**仍完整可见**（B′：用户已确认接受角落退化）
     {
       const wchar_t* nm[] = {L"左上角", L"右上角", L"左下角", L"右下角"};
-      const int ax[] = {0, work.right - 96, 0, work.right - 96};
-      const int ay[] = {0, 0, work.bottom - 96, work.bottom - 96};
+      const int ax[] = {0, work4.right - 96, 0, work4.right - 96};
+      const int ay[] = {0, 0, work4.bottom - 96, work4.bottom - 96};
       int bad = 0, noClamp = 0;
       for (int i = 0; i < 4; ++i) {
         LayoutInput in;
         in.grid = GridSpec{3, 3};
         in.itemCount = 9;
         in.dpi = dpi;
-        in.workArea = work;
+        in.workArea = work4;
         in.graphicPx = 48;
         in.label = L"文件夹";
         in.anchor = MakeRect(ax[i], ay[i], 96, 96);
@@ -516,7 +517,7 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
         const bool anyClamp = r.clampedL || r.clampedT || r.clampedR || r.clampedB;
         if (!anyClamp) ++noClamp;
         Check((std::wstring(L"贴") + nm[i] + L"：面板仍完整可见（clamp 生效）").c_str(), r.fullyVisible,
-              L"panel=" + RectStr(r.panel) + L" work=" + RectStr(work));
+              L"panel=" + RectStr(r.panel) + L" work=" + RectStr(work4));
       }
       Check(L"贴四角：全部完整可见", bad == 0, L"越界=" + std::to_wstring(bad));
       Check(L"贴四角：都触发了 clamp（居中必然被边界推开）", noClamp == 0,
@@ -528,7 +529,7 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
       in.grid = GridSpec{3, 3};
       in.itemCount = 9;
       in.dpi = dpi;
-      in.workArea = work;
+      in.workArea = work4;
       in.graphicPx = 48;
       in.anchor = MakeRect(800, 400, 96, 96);
       LayoutResult r = LayoutEngine::Compute(in);

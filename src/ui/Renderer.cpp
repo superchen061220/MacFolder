@@ -82,8 +82,6 @@ struct Renderer::Impl {
   //   记录的是**真正画下去的那个圆角矩形**（viewport 坐标 + 半径），不是另算一份 ——
   //   照 KI-102 教训：钩子若读缓存/另算，就会出现"产品坏了而钩子仍报 OK"的假绿。
   int auditDraws = 0;
-  bool auditEqual = true;
-  float auditGeom[6] = {0, 0, 0, 0, 0, 0};
   // D46：容器几何的**完整读回**（第一次画下的那份；见 Renderer.h 的 MorphContainerAudit）
   bool auditRectValid = false;
   float auditRect[6] = {0, 0, 0, 0, 0, 0};
@@ -141,29 +139,20 @@ bool Renderer::Init() {
   return true;
 }
 
-// ---- 容器绘制审计（供探针判"容器是否单一且连续"）----
+// ---- 容器绘制审计（供探针判"容器是否在场"）----
 //   ⚠ 必须在**真正绘制容器的那一行**调用（传的就是画下去的那个几何），不得另算一份 ——
 //     照 KI-102 教训：钩子读缓存或自己重算 ⇒ 产品坏了而断言仍报 OK（假绿）。
 void Renderer::AuditContainer(float l, float t, float r, float b, float rx, float ry) {
   if (!impl_) return;
-  // D46：把**第一次**画下的几何完整存一份供探针读回（draws ≥ 2 时以第一份为准，
-  //   因为 geomEqual 已另行断言"若画了多个，它们必须几何一致"）。
+  // D46：把**第一次**画下的几何完整存一份供探针读回（"内容 ⊆ 容器"断言用它）。
   if (impl_->auditDraws == 0) {
     impl_->auditRect[0] = l; impl_->auditRect[1] = t;
     impl_->auditRect[2] = r; impl_->auditRect[3] = b;
     impl_->auditRect[4] = rx; impl_->auditRect[5] = ry;
     impl_->auditRectValid = true;
   }
-  const float g[6] = {l, t, r, b, rx, ry};
-  if (impl_->auditDraws == 0) {
-    for (int i = 0; i < 6; ++i) impl_->auditGeom[i] = g[i];
-    impl_->auditEqual = true;
-  } else {
-    for (int i = 0; i < 6; ++i) {
-      const float d = impl_->auditGeom[i] - g[i];
-      if ((d < 0.0f ? -d : d) > 0.5f) impl_->auditEqual = false;
-    }
-  }
+  // ---- KI-177（D56）：`auditGeom`/`auditEqual`（"两趟容器几何是否重合"）**已删除** ——
+  //   两趟复合路径删除后一帧结构性只画一个容器，该量恒为真（永远绿的断言，KI-092 同族）。
   ++impl_->auditDraws;
 }
 
@@ -273,13 +262,11 @@ void Renderer::resetMorphScaleAuditForTest() {
   impl_->msContentScale = 0.0f;
   impl_->msFrameAspect = 0.0f;
 }
-bool Renderer::morphContainerGeomEqualForTest() const { return impl_ ? impl_->auditEqual : false; }
 void Renderer::resetMorphAuditForTest() {
   if (!impl_) return;
   impl_->auditDraws = 0;
-  impl_->auditEqual = true;
   impl_->auditRectValid = false;
-  for (int i = 0; i < 6; ++i) { impl_->auditGeom[i] = 0.0f; impl_->auditRect[i] = 0.0f; }
+  for (int i = 0; i < 6; ++i) { impl_->auditRect[i] = 0.0f; }
 }
 
 // D46：容器几何读回（见 Renderer.h 的 MorphContainerAudit 说明）
@@ -367,26 +354,6 @@ float Renderer::LabelAlphaFor(double t) {
   return (float)((0.45 - t) / 0.45);
 }
 
-void Renderer::BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
-                             float wa, float wb, RenderSurface* out) {
-  if (!out) return;
-  if (a.w <= 0 || a.h <= 0) { *out = b; return; }
-  if (b.w != a.w || b.h != a.h || b.bgra.size() != a.bgra.size()) { *out = a; return; }
-  out->w = a.w;
-  out->h = a.h;
-  out->bgra.resize(a.bgra.size());
-  // 预乘 BGRA 的线性合成：RGB 与 A **同步**加权，保持预乘关系成立
-  //   （只改 A 不改 RGB 会产生"RGB > A"的非法预乘值，ULW 合成时表现为发亮光晕）。
-  // 用两个权重之和做归一（而不是假定恰为 256）：调用方传非归一权重时也不会溢出。
-  const int iwa = (int)std::lround(wa * 256.0f);
-  const int iwb = (int)std::lround(wb * 256.0f);
-  const int wsum = (iwa + iwb > 0) ? (iwa + iwb) : 1;
-  for (size_t i = 0; i < a.bgra.size(); ++i) {
-    const int v = ((int)a.bgra[i] * iwa + (int)b.bgra[i] * iwb) / wsum;
-    out->bgra[i] = (uint8_t)((v < 0) ? 0 : ((v > 255) ? 255 : v));
-  }
-}
-
 bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   if (!surface) return false;
   resetMorphAuditForTest();   // 容器审计按"每帧"计（见 Renderer.h 的访问器）
@@ -425,7 +392,7 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   //   内容按"微预览位 → 面板格位"**逐条目插值**（同一张图标位图 ⇒ 图标真的"飞"到网格位）。
   //   ⚠ p ≤ 0.02 仍走原路径：那一帧（形变起点）必须与收起态**逐字节相同**，而它由收起趟
   //     原样绘制（含标签）—— 交给这里的插值路径会重新实现一遍端点画面，风险更大。
-  if (in.morphSingleContent && p > 0.02) {
+  if (p > 0.02) {
     RenderInput s = in;
     s.collapsed = false;
     s.expandProgress = 1.0;              // 不在 RenderPass 里再施加旧的缩放/淡变
@@ -473,11 +440,9 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     if (pForLabel > 0.0) {
       s.layout.labelRect = RECT{};
       s.label.clear();
-      // 容器改由"面板几何"提供（KI-124）：不能**什么都不画** —— 面板趟权重为 0 的那段
-      //   （p ∈ (0.02, 0.15)）会整帧没有容器（实测 edgeMin=0、不透明像素 4431→1611），
-      //   观感是"玻璃闪一下没了"。画**与面板趟同一个**圆角矩形 ⇒ 两趟重合、合成后仍是一个容器。
-      //   （旧写法 s.morphSuppressContainer = true 就是那个缺陷，字段保留以示历史。）
-      if (pForLabel > 0.02) s.morphContainerAsPanel = true;
+      // ⚠ KI-177（D56）：这里原本写着"容器改由面板几何提供（KI-124）"并置 `morphContainerAsPanel`。
+      //   该开关只在两趟复合路径被读取，而产品恒走单趟路径 ⇒ 不可达，已随重叠复合一并删除。
+      //   单趟路径的容器由上面的 `s.morphFillFrom = in.layout.panel` 独家提供（铺满窗口）。
     }
     return s;
   };
@@ -496,16 +461,16 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   if (ba <= 0.001f) {                 // 后段：只有面板（内容随窗口缩放）
     return RenderPass(panelPass(), surface);
   }
-  // 重叠区：两趟复合（权重归一）。仅发生在很短的窗口内（见权重曲线），
-  //   且此时两者都已被缩放到**同一个窗口矩形**上 ⇒ 足迹一致，不会出现"错位重影"。
-  RenderSurface sa, sb;
-  if (!RenderPass(blockPass(), &sa)) return false;
-  if (!RenderPass(panelPass(), &sb)) return false;
-  const float sum = ba + pa;
-  const float wa = (sum > 0.0f) ? (ba / sum) : 0.0f;
-  const float wb = (sum > 0.0f) ? (pa / sum) : 1.0f;
-  BlendSurfaces(sa, sb, wa, wb, surface);
-  return true;
+  // ---- KI-177（D56）：「重叠区两趟复合」**已删除** ----
+  //   它只在 `p > 0.02 且 morphSingleContent=false` 时才可达；而产品恒走单趟路径
+  //   （上面 `p > 0.02` 的提前返回），`morphSingleContent=false` 只由探针的一个"对照帧"段落设置
+  //   （该段已随本轮删除，其唯一断言只是"12 张帧落盘"）⇒ D55 复检判定为**不可达分支**。
+  //   ⇒ 本函数剩余部分只服务 **p ≤ 0.02 的端点保真区**：那一帧必须与静止收起态**逐字节相同**。
+  //     在该区间里 `BlockAlphaFor`/`PanelAlphaFor` 必有一侧 ≤ 0.001（两条曲线的转折点 0.15/0.30
+  //     都远在 p ≤ 0.02 之外）⇒ 上面两条短路**必有一条命中**，走不到这里。
+  //   ⚠ 兜底不许静默出半张图：真走到这里说明"权重曲线被改坏了"，记错误日志并退化为块趟。
+  Log::Error(L"Renderer: 形变权重出现重叠区（两趟复合已删除）—— 权重曲线或分派被改坏");
+  return RenderPass(blockPass(), surface);
 }
 
 bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
@@ -726,7 +691,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   bool containerConverged = false;        // true ⇒ 该帧用 Identity 画容器
   //   ⚠ D53b：条件里必须**并上**"收起端过冲"（见 IsCollapseOvershoot 的说明）——
   //     否则过冲帧的容器会退回"面板铺满窗口"（半径 kPanelRadiusDip），与内容一起错。
-  if (hasFill && in.morphSingleContent && (in.morphT > 0.0 || IsCollapseOvershoot(in))) {
+  if (hasFill && (in.morphT > 0.0 || IsCollapseOvershoot(in))) {
     const double tt = (in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT);
     // ---- D46：此处**试过**把收敛目标改成 `collapsedIconRect ∪ collapsedLabelRect`，
     //   结果是**错的、已回退**（如实留痕，免得后人再试）：
@@ -891,7 +856,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   ⚠ D53b：`morphT < 0`（收起端过冲）也算"在形变路径上"——判据若只写 `morphT > 0`，
     //     这些帧会掉进下面的恒等兜底分支（MA/MB = 恒等 ⇒ 内容按原始 layout 坐标画），
     //     实测表现为"收起动画后半段画出被裁的面板内容"（用户上报）。
-    const bool morphHere = (in.morphSingleContent && (in.morphT > 0.0 || IsCollapseOvershoot(in)));
+    const bool morphHere = (in.morphT > 0.0 || IsCollapseOvershoot(in));
     // ---- D53：mt 允许**大于 1**（形变外推 = 过冲），只夹下界与一个防御上界 ----
     //   ⚠ 旧写法 `clamp(mt, 0, 1)` 让 p>1 时内容停在终点位置、而窗口已按 p 长大
     //     ⇒ "外框在动、内部不动"（正是用户抱怨的"内部没有跟外框一起"的反面）。
@@ -1283,19 +1248,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     // 病二（KI-124 · 复检实测抓出）：**什么都不画**又过头了 —— 面板趟权重为 0 的那一段
     //   （p ∈ (0.02, 0.15)）整帧**没有容器**：实测 edgeMin=0、不透明像素 4431→1611，
     //   到 p=0.20 才弹回 26742 ⇒ 观感"玻璃闪一下没了"。
-    // 正解：形变期收起趟画**与面板趟同一个**圆角矩形（同局部几何 + 同变换，见 drawPanelContainer）
-    //   ⇒ 两趟容器在 viewport 里**重合**，按归一权重合成后仍是**那一个**容器：
-    //   既无两条轮廓，也无空白帧。p≈0（≤0.02）仍画**自己的**收起态容器 ⇒ 起点帧与收起态逐字节相同。
-    if (in.morphContainerAsPanel) {
-      const D2D1_RECT_F pl = ToLocal(in.layout.panel, origin);
-      const float pw = pl.right - pl.left, ph = pl.bottom - pl.top;
-      const float kx = (pw > 0.0f) ? ((float)w / pw) : 1.0f;
-      const float ky = (ph > 0.0f) ? ((float)h / ph) : 1.0f;
-      const D2D1::Matrix3x2F px =
-          D2D1::Matrix3x2F::Translation(-pl.left, -pl.top) * D2D1::Matrix3x2F::Scale(kx, ky);
-      drawPanelContainer(px);
-      rt->SetTransform(contentXf);   // 内容（微预览）用 contentXf；Fill 时 == fillXf（KI-128）
-    } else if (!in.morphSuppressContainer) {
+    // ---- KI-177（D56 · D55 复检整改）：两趟复合与"容器归属"开关**已整体删除** ----
+    //   D55 独立复检实测：那两个开关只在两趟路径被读取，而产品恒走单趟路径 ⇒ **不可达**；
+    //   唯一走到它的探针段只有"12 张帧落盘"一条断言（见 known-issues §49 KI-177）。
+    //   删除后本处恒为"画自己的收起态容器"，与删除前的**产品行为逐字节一致**
+    //   （原实现里那个字段在产品路径上恒为默认 false），证据见 D56 的"画面不变"对照。
+    {
       {
         D2D1_GRADIENT_STOP stops[2]{};
         stops[0].position = 0.0f;

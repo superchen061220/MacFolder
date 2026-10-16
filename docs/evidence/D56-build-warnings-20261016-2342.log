@@ -1,0 +1,19 @@
+=== 门禁 #1 warning 计数（KI-176） at 2026-10-16 23:42:58 ===
+模式 = 增量（-NoClean）
+
+build: exit=0  C:\Users\19155\Desktop\MacFolder\src\probe\ProbeWidget.cpp(3336): warning C4189: “iconPx”: 局部变量已初始化但不引用 / [2/3] Linking CXX executable bin\MacFolder.exe / [3/3] dependency self-check OK / [OK] build succeeded
+编译/链接步数 = 6
+
+warning 行 = 8 · error 行 = 0
+
+--- 按文件/代码归并 ---
+    2 x  src\probe\ProbeWidget.cpp(1382)  warning C4244
+    1 x  src\probe\ProbeWidget.cpp(3196)  warning C4456
+    1 x  src\probe\ProbeWidget.cpp(3197)  warning C4456
+    1 x  src\probe\ProbeWidget.cpp(3336)  warning C4189
+    1 x  src\probe\ProbeWidget.cpp(3344)  warning C4189
+    1 x  src\probe\ProbeWidget.cpp(3686)  warning C4456
+    1 x  src\probe\ProbeWidget.cpp(3687)  warning C4456
+
+exe = 9F33D748FA6B
+=== RESULT: FAIL（存在 8 条 warning） ===

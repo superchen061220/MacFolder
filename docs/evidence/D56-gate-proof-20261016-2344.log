@@ -1,0 +1,66 @@
+=== D56 · D55 复检整改轮 · 验收与门禁 0 at 2026-10-16 23:44:51 ===
+整改项：KI-176（warning 清零 + 常驻门禁）· KI-177①（删除两趟复合与容器归属开关）· KI-179（补 WM_PAINT 断言）
+
+开工快照（源码 sha256，收尾必须逐字节一致）：
+  src\ui\Renderer.h  A89ECCFE1F1C5A263413ACFAFCD426EE924F91AED5DA798246AAF69880D074D9
+  src\ui\Renderer.cpp  8BE4F05F32BC41BCE6346C45027BB409ACBC0FAB55F7C3976CFDEBE898827735
+  src\ui\FolderWindow.h  3FEEA77637C5142510BB454D68F067BFF37E3426208F8DD0D62754EC70945E1F
+  src\ui\FolderWindow.cpp  90DF439D585683E8173878E5B5283806A37C79F8E5426C9D801C470E3470F179
+  src\ui\LayoutEngine.cpp  A03919AD78600AA1D1951066DD44EB9FDC65D4909DEA68A5804FED9AB8206107
+  src\probe\ProbeWidget.cpp  C988EF36EC58E54B1C9A24A2F4183DDA12B53569439022767931A6EF87AED5ED
+  src\probe\ProbeLayout.cpp  0F3719E542FCF519EAAAACE19D26BA1D7502744F97B91E6C1C53464DEC1E298A
+
+--- ① 控制组：三支门禁（应全绿）---
+  --- test-widget: exit=0 checks=236 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+  [OK] 控制组全绿
+
+--- ② 画面不变：与 D55 控制组产物逐字节对照（只比确定性集合）---
+  基线目录 = C:\Users\19155\AppData\Local\Temp\mf-gate-d55ctl-test-widget
+  确定性集合：11/11 逐字节相同
+  [OK] 确定性集合逐字节不变 ⇒ 删除未改产品画面
+  预期消失的对照帧（morphsingle-*）：4/4 已不再产出（段落已删，属预期）
+
+--- ③ P1 · KI-179：WM_PAINT 处改成**恒按终态 1.0** ---
+  注入：src\ui\FolderWindow.cpp  sha256 90DF439D5856 -> F462876BC925
+  构建成功  exe=1DA03347110D
+  --- test-widget: exit=2 checks=236 fail=1 非自证FAIL行=1 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+          FAIL KI-179 动画中途 WM_PAINT 按**当前进度**重绘（不得画终态 1.0）  动画已启动=1 投递=1 动画期间读到=1 WM_PAINT 处理次数=1 本次用的进度=1.000000
+  [OK] 破坏被抓到（1 条断言报红，含指定断言）
+  还原：逐字节一致
+
+--- ③ P2 · KI-177：把形变单趟分派条件改成 `false`（所有帧都走两趟/兜底路径） ---
+  注入：src\ui\Renderer.cpp  sha256 8BE4F05F32BC -> A70880707BEE
+  构建成功  exe=18749CD96E92
+  --- test-widget: exit=2 checks=236 fail=5 非自证FAIL行=5 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+          FAIL D53 画面冻结守卫：最长「连续相同画面」时长 ≤ 15% 契约时长  最长相同画面 5 帧 / 79ms（契约 500ms，容许 ≤75ms）；旧实现实测 27.7%（展开 p≥1.000 起 7 帧与终态逐字节相同）
+          FAIL D46 形变全程内容不越出容器（越出量 ≤ 0px，逐帧硬判据）  越出帧数=6/50 最大越出=12px @ p=28%（左12 上8 右-31 下-34）窗口=145x145
+          FAIL D48 形变末帧文字相对图标的位置 == 静止展开态（≤0.6px，不跳）  有效格=1 空=0 最大偏移=1.777703px（dx=1.777703 dy=0.845773）（修复前实测 水平 3.3px / 垂直 5.0px）
+          FAIL D43 形变路径收起端足迹 == 静止收起态（容器不再'铺满→块'硬切）  形变画布=100x100 足迹=(17,4)-(81,68) n=3969 | 静止画布=95x95 足迹=(16,4)-(77,86) n=3969 四边差=1/0/4/18 逐像素差=-1（容差 8px：正常残余实测 1/3/3/3；缺陷态实测 13~33px）
+          FAIL 形变期内外缩放同步（**外框尺度 == 内容尺度**，容差 ±0.06）  不同步帧数=4/11（另排除未成形帧 1）最大偏差=95% @p=24%
+  [OK] 破坏被抓到（5 条断言报红）
+  还原：逐字节一致
+
+--- ④ 收尾：重建 + 三支门禁回绿 + 逐字节还原核对 ---
+  build: exit=0  exe=7A58AA375809
+  --- test-widget: exit=0 checks=236 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+  [OK] 三支门禁回绿
+
+--- 源码还原总核对 ---
+  src\ui\Renderer.h  [一致]
+  src\ui\Renderer.cpp  [一致]
+  src\ui\FolderWindow.h  [一致]
+  src\ui\FolderWindow.cpp  [一致]
+  src\ui\LayoutEngine.cpp  [一致]
+  src\probe\ProbeWidget.cpp  [一致]
+  src\probe\ProbeLayout.cpp  [一致]
+  git status --porcelain -- src/ :  M src/probe/ProbeLayout.cpp ;  M src/probe/ProbeWidget.cpp ;  M src/ui/FolderWindow.cpp ;  M src/ui/FolderWindow.h ;  M src/ui/LayoutEngine.cpp ;  M src/ui/Renderer.cpp ;  M src/ui/Renderer.h
+
+=== RESULT: PASS（失败计 0）===

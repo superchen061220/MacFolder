@@ -938,7 +938,9 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = expandProgress;
   in.morphScale = morphScaleForTest_;
-  in.morphSingleContent = morphSingleContentForTest_;   // KI-128 B：单一内容趟（产品默认开）
+  // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
+  //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
+  //   ⚠ 两处赋值点（RenderToSurface / UpdateLayeredContent）必须同步删，否则探针与产品分叉。
   // 上面 morphScale 仅供探针出"三模型"对照帧；产品默认 Contain
   // ---- 2026-10-15：与 UpdateLayeredContent **同一条路径** ----
   // 定序截图必须走与产品相同的"窗口生长"逻辑，否则探针出的图是旧行为，
@@ -973,7 +975,9 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
   in.morphScale = morphScaleForTest_;
-  in.morphSingleContent = morphSingleContentForTest_;   // KI-128 B：单一内容趟（产品默认开）
+  // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
+  //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
+  //   ⚠ 两处赋值点（RenderToSurface / UpdateLayeredContent）必须同步删，否则探针与产品分叉。
 
   // ---- 2026-10-15：窗口生长 —— 渲染原点 = **当前窗口矩形**，并告知形变起点 ----
   // 位图尺寸必须与当帧窗口尺寸一致，否则 ULW 会把它拉伸/裁切（观感是"内容跳变"）。
@@ -1213,7 +1217,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
-    case WM_PAINT:
+    case WM_PAINT: {
       // ---- D54：按**当前**进度重绘，而不是恒按终态 1.0 ----
       //   为什么必须改（否则"平滑"随时可能被一帧终态画面打断）：D54 的自走循环在帧间泵消息，
       //   而 `SetWindowPos` 会（依系统而定）使窗口失效 ⇒ 消息队列空闲时派发 WM_PAINT。
@@ -1221,9 +1225,18 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       //   —— 一帧错位闪动，正是"每一帧都要平滑"要消灭的东西。
       //   （这不是 D54 新引入的：旧代码同样恒用 1.0，只是旧节拍下更难撞上。）
       //   静止时 `anim_.running()` 为假 ⇒ 仍是 1.0，与旧行为逐字节一致。
-      UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
+      // ---- KI-179（D56 · D55 复检整改）：把"本处真正用于重绘的进度"记下来供探针断言 ----
+      //   为什么必须**同一个变量**既传下去又记账（照 KI-102 的纪律）：若记账另算一份，
+      //   那么"这里改回恒 1.0"的回归**不会改变记账值** ⇒ 断言变成假绿。实测双向证明见
+      //   tools/recheck/d56-gate-proof.ps1（破坏 = 把 paintProgress 改成 1.0 ⇒ 指定断言报红）。
+      //   ⚠ D55 复检当时这条修复**没有任何断言**（门禁 0 的反向破坏下三支全绿，见 KI-179）。
+      const double paintProgress = anim_.running() ? anim_.progress() : 1.0;
+      ++paintHandled_;
+      lastPaintProgress_ = paintProgress;
+      UpdateLayeredContent(paintProgress);
       ValidateRect(hwnd_, nullptr);
       return 0;
+    }
 
     case WM_TIMER:
       // 动画帧驱动（设计 §7.8：SetTimer 只在动画期间存在 —— 结束时就 KillTimer）

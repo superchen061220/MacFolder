@@ -72,18 +72,14 @@ struct RenderInput {
   //   而内容交叉淡变的曲线是按"小 → 大"定义的（块在前、面板在后）；
   //   ⇒ 收起时必须把曲线**反过来查**（用 1-p），否则内容交接方向会与窗口相反。
   bool morphReversed = false;
-  // morphSuppressContainer：**内部字段**。形变期抑制**收起态容器**（圆角底+描边），
-  //   只让块贡献它的**内容**（3×3 微预览）。
-  //   ⚠ 2026-10-15（KI-124 复检实测）：单独用它**不够** —— 面板趟权重为 0 的那一段
-  //     （p ∈ (0.02, 0.15)）整帧就**没有容器**（实测 edgeMin=0、不透明像素 4431→1611，
-  //     到 p=0.20 才弹回 26742）⇒ 动画开头"玻璃闪一下没了"。现已被 morphContainerAsPanel 取代。
-  bool morphSuppressContainer = false;
-  // morphContainerAsPanel：**内部字段**。形变期让**收起趟**也画"面板几何"的容器 ——
-  //   与面板趟**完全同一个**圆角矩形（同一局部矩形 + 同一变换）⇒ 两趟的容器在 viewport 里**重合**，
-  //   按归一权重合成后仍是**那一个**容器（wa + wb = 1）：
-  //   既不会出现"两条不同半径的轮廓"（KI-116 的病），也不会出现"无容器空白帧"（KI-124 的病）。
-  //   实测依据见 tools/recheck/anim-gate-proof.ps1 与该轮复检报告。
-  bool morphContainerAsPanel = false;
+  // ---- KI-177（D56 · D55 复检整改）：`morphSuppressContainer` / `morphContainerAsPanel` **已删除** ----
+  //   起因（D55 独立复检实测，见 known-issues §49 KI-177）：这两个字段是为了让"两趟复合路径"
+  //   在容器上不出现"两条轮廓"（KI-116）或"无容器空白帧"（KI-124）而加的，但它们
+  //   **只在两趟路径被读取**；而产品恒走单趟路径（`p > 0.02` 提前返回）⇒ **产品路径不可达**。
+  //   唯一走到两趟的探针段只有"12 张帧落盘"一条断言 ⇒ 该缺陷可被完整重新引入而三支门禁全绿。
+  //   处置：连同**重叠复合分支**与 `morphSingleContent` 开关一并删除（见 Render() 的分派），
+  //   只保留服务 `p ≤ 0.02` 端点保真区的那两条单位权短路。
+  //   **行为不变证据**：删除后与删除前在**确定性被测量**上逐值/逐字节相同（D56 画面不变对照）。
   // morphScale：形变期**内容**的缩放模型（KI-128 候选；**不影响容器** —— 容器始终铺满窗口，见 KI-124）。
   //   起因（用户实测）：「过渡过程中会出现抽动还有压缩」。真机几何实测：现状是**逐轴铺满**，
   //   块趟在 p=25% 被纵向拉伸 **+25%**、面板趟被压扁 **−15%**，两趟同时可见 ⇒ 看着就是"抖+挤"。
@@ -100,13 +96,10 @@ struct RenderInput {
   //   Cover 实测**会裁掉内容**（顶部条目被切）⇒ 不采用。对照件见
   //   docs/evidence/B7c-morph-scale-models-20261015.png（三模型 × 5 进度，真实渲染帧）。
   MorphScale morphScale = MorphScale::Contain;
-  // morphSingleContent（KI-128 B，**产品默认开**）：形变期**只画一趟内容**。
-  //   起因：交集区里两趟画的是**两种不同布局**（块趟 3×3 微预览 / 面板趟带标签条目），
-  //   即使等比对齐了尺寸，仍会"重影"。本开关让形变期改为一趟：
-  //   每个图标的矩形在"微预览位 → 面板格位"之间**逐条目插值**（同一张图标位图），
-  //   条目名在后段淡入；容器仍由面板几何独家提供（铺满窗口，KI-124）。
-  //   ⚠ p ≤ 0.02 不走这条路（那一帧必须与收起态**逐字节相同**）—— 见 Render() 的分派。
-  bool morphSingleContent = true;
+  // ---- KI-177（D56）：`morphSingleContent` 开关**已删除** ----
+  //   它原本用来在"单趟内容（产品默认）"与"旧两趟内容"之间切换；两趟复合路径删除后
+  //   该开关恒为真、不再有任何作用 ⇒ 一并删除。`Render()` 的形变分派现在只看 `p > 0.02`。
+  //   区分"形变单趟"与"静止态渲染"的依据是下面的 `morphT`（>0 才算形变单趟）。
   // morphT：**内部字段**，单一内容趟用的插值进度（0→1）。由 Render() 在分派时写入。
   //   ⚠ 它同时是"**本趟就是单一内容趟**"的标记：只有 Render() 的单一内容分支会把它写成 >0
   //     （那条分支只在 p>0.02 的形变期进入）⇒ RenderPass 用它区分"形变单趟"与"静止态渲染"。
@@ -173,14 +166,15 @@ class Renderer {
   MorphScaleAudit morphScaleAuditForTest() const;
   void resetMorphScaleAuditForTest();
 
-  // ---- 探针用（KI-121 / KI-124）：本帧**实际画下去**的容器几何审计 ----
-  //   为什么必须有它：容器"是否唯一"**无法用像素可靠判定** —— 实测"沿对角线数亮带"
+  // ---- 探针用（KI-121 / KI-124）：本帧**实际画下去**的容器审计 ----
+  //   为什么必须有它：容器"在不在"**不能只看像素面积** —— 实测"沿对角线数亮带"
   //   在**单容器**的 p=30%/50% 帧上也会数出 4~6 条（条目边框与文字同样在对角线上）。
-  //   故改为在**真正绘制容器的那个调用点**记录几何（viewport 坐标的 (l,t,r,b) + 半径）。
-  //   语义：draws = 本帧画了几个容器；若 draws ≥ 2，Equal = 它们是否**同一个几何**。
-  //   形变期正确形态 = draws ≥ 1 且（draws < 2 或 Equal）。
+  //   故改为在**真正绘制容器的那个调用点**记录。
+  //   ⚠ KI-177（D56）：`morphContainerGeomEqualForTest()`（"两趟容器几何是否重合"）**已删除** ——
+  //     两趟复合路径删除后"一帧画几个容器"结构性恒为 1，那条断言会变成**永远绿**（KI-092 同族）。
+  //     `draws` 保留：它是"容器绘制调用真的发生了"的接线层证据，与像素判据互补。
+  //   语义：draws = 本帧画了几个容器；形变期正确形态 = draws ≥ 1。
   int morphContainerDrawsForTest() const;
-  bool morphContainerGeomEqualForTest() const;
   void resetMorphAuditForTest();
   // ---- D46：容器几何的**完整读回**（不只是"相等吗"）----
   //   为什么需要（用户：「尽量让内部始终在外框里面」）：
@@ -248,9 +242,7 @@ class Renderer {
   void AuditContainer(float l, float t, float r, float b, float rx, float ry);
   // D34：在**真正算内容变换的位置**记录两个尺度（见头文件 MorphScaleAudit 说明）。
   void AuditMorphScale(float frameScale, float contentScale, float frameAspect);
-  // 两块同尺寸预乘缓冲按权重线性合成（wa + wb 归一到 1，保持整体不透明度连续）。
-  static void BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
-                            float wa, float wb, RenderSurface* out);
+  // ---- KI-177（D56）：`BlendSurfaces`（两趟复合用的权重合成）已随重叠复合分支一并删除 ----
 
   struct Impl;
   Impl* impl_ = nullptr;

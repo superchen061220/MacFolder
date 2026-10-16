@@ -319,8 +319,9 @@ int RunTestWidget(const std::wstring& outDir) {
   const int pxBlock = mf::DipToPx(48, dpi);                 // 块边长（=桌面图形）
   int blockPxQ = 0; bool blockFromReg = false;
   widget.BlockSizeForTest(&blockPxQ, &blockFromReg);
-  const int pxLabelW = mf::DipToPx(mf::LayoutEngine::kLabelMaxWDip, dpi);
-  const int pxLabelH = mf::DipToPx(mf::LayoutEngine::kLabelHeightDip, dpi);
+  // ⚠ D56（KI-176 清零 warning）：原有两个"宽度/高度期望值"局部量（pxLabelW / pxLabelH）
+  //   从未被引用（C4189）⇒ 已删除。标签几何的期望值现在只走下面的 ScaleDip 口径那一份，
+  //   避免"两处口径各算一遍"（KI-105 同族）。
   const int pxLabelGap = mf::DipToPx(mf::LayoutEngine::kLabelGapDip, dpi);
   // ⚠ D24 实测教训：纵向留白必须用**引擎自己的取整口径** LayoutEngine::ScaleDip，
   //   不能用 mf::DipToPx —— 两者四舍五入实现不同（ScaleDip: floor(x+0.5)；
@@ -456,10 +457,11 @@ int RunTestWidget(const std::wstring& outDir) {
   //     ② 窗口尺寸 == UI-v3 §6 公式按**当前方向**算出的值（方向感知，覆盖契约本身）。
   {
     const auto& l0 = widget.layout();
-    const int wantW = l0.widget.right - l0.widget.left;
-    const int wantH = l0.widget.bottom - l0.widget.top;
+    // ⚠ D56（KI-176）：原名 wantW/wantH 与外层同名（C4456 遮蔽）⇒ 改名 boxW/boxH。
+    const int boxW = l0.widget.right - l0.widget.left;
+    const int boxH = l0.widget.bottom - l0.widget.top;
     Check(L"展开态窗口尺寸 == 并集包围盒尺寸（与展开方向无关）",
-          (r1.right - r1.left) == wantW && (r1.bottom - r1.top) == wantH,
+          (r1.right - r1.left) == boxW && (r1.bottom - r1.top) == boxH,
           L"实测=" + RectStr(r1) + L" widget=" + RectStr(l0.widget));
   }
   {
@@ -829,10 +831,11 @@ int RunTestWidget(const std::wstring& outDir) {
       const int x1 = lr.right - lc.widget.left + 40;
       const int y0 = lr.top - lc.widget.top;
       const int y1 = lr.bottom - lc.widget.top;
-      for (int y = (y0 < 0 ? 0 : y0); y < y1 && y < surf.h; ++y) {
-        for (int x = (x0 < 0 ? 0 : x0); x < x1 && x < surf.w; ++x) {
-          const uint8_t* px = surf.Px(x, y);
-          if (px[3] > 40) ++outside;                        // 有可见像素
+      // ⚠ D56（KI-176）：循环变量原名 y/x，与外层同名（C4456 遮蔽）⇒ 改名 sy/sx。
+      for (int sy = (y0 < 0 ? 0 : y0); sy < y1 && sy < surf.h; ++sy) {
+        for (int sx = (x0 < 0 ? 0 : x0); sx < x1 && sx < surf.w; ++sx) {
+          const uint8_t* pxl = surf.Px(sx, sy);
+          if (pxl[3] > 40) ++outside;                       // 有可见像素
         }
       }
       Check(L"超长名字不溢出标签右缘（已按末尾省略号截断）", outside == 0,
@@ -1067,11 +1070,12 @@ int RunTestWidget(const std::wstring& outDir) {
       }
       // ---- D53 ③ 临界支（ζ ≥ 1）标定自洽：e^(−x)(1+x) == kRestValueTol ----
       {
-        const double x = mf::Animator::kCritSettleExponent;
-        const double resid = std::exp(-x) * (1.0 + x);
+        // ⚠ D56（KI-176）：原名 x，与外层同名（C4456 遮蔽）⇒ 改名 critX。
+        const double critX = mf::Animator::kCritSettleExponent;
+        const double resid = std::exp(-critX) * (1.0 + critX);
         Check(L"D53 临界支标定自洽：e^(−x)(1+x) == kRestValueTol（常数与阈值单一来源）",
               std::fabs(resid - mf::Animator::kRestValueTol) <= 1e-4,
-              L"x=" + std::to_wstring(x) + L" 残差=" + std::to_wstring(resid) + L" 阈值=" +
+              L"x=" + std::to_wstring(critX) + L" 残差=" + std::to_wstring(resid) + L" 阈值=" +
                   std::to_wstring(mf::Animator::kRestValueTol));
       }
       struct PathCase { mf::AnimKind kind; const wchar_t* nm; double x; double want; };
@@ -1375,7 +1379,7 @@ int RunTestWidget(const std::wstring& outDir) {
         widget.ResetFrameStats();          // 让 framesInWindow 只统计本轮
         widget.SetExpanded(true);
         const DWORD e = pumpUntilIdle();
-        const int eFrames = widget.framesInWindow();
+        const int eFrames = (int)widget.framesInWindow();   // D56（KI-176）：显式收窄，消 C4244
         if (e < expandMin) expandMin = e;
         if (eFrames > 0) {
           const double avg = (double)e / (double)eFrames;
@@ -2927,7 +2931,7 @@ int RunTestWidget(const std::wstring& outDir) {
         for (size_t i = 3; i < s.bgra.size(); i += 4) { if (s.bgra[i] > 8) ++n; }
         return n;
       };
-      int noContainer = 0, multiGeom = 0, minDraws = 99, frames = 0, dips = 0;
+      int noContainer = 0, minDraws = 99, frames = 0, dips = 0;
       long long prevOp = -1;
       std::wstring trace;
       for (double p : ps) {
@@ -2943,7 +2947,6 @@ int RunTestWidget(const std::wstring& outDir) {
           if (a2 < edgeMin) edgeMin = a2;
         }
         const int draws = widget.morphContainerDrawsForTest();
-        const bool geomEq = widget.morphContainerGeomEqualForTest();
         const long long op = opaqueOf(f);
         if (draws < minDraws) minDraws = draws;
         // ---- D43：判据从"铺满（edgeMin）"改为"容器存在且够大" ----
@@ -2958,7 +2961,10 @@ int RunTestWidget(const std::wstring& outDir) {
         const long long area = (long long)f.w * (long long)f.h;
         const bool containerBig = area > 0 && op * 100 >= area * 8;
         if (!containerBig || draws < 1) ++noContainer;
-        if (draws >= 2 && !geomEq) ++multiGeom;
+        // ---- KI-177（D56）：原本这里还有 `if (draws >= 2 && !geomEq) ++multiGeom;` 与
+        //   断言「形变全程容器唯一（两趟若都画容器，几何必须重合）」。两趟复合路径删除后，
+        //   一帧结构性只画一个容器 ⇒ 该量恒为真、断言变成**永远绿**（KI-092 同族），已删除。
+        //   容器"在场"仍由上面的像素判据 + `draws >= 1` 接线判据守着。
         // 内容量只增不减（KI-124 的主症状就是"先塌到 1/10 再弹回"：4431→1611→26742）
         if (prevOp >= 0 && op * 100 < prevOp * 99) ++dips;
         prevOp = op;
@@ -2968,16 +2974,17 @@ int RunTestWidget(const std::wstring& outDir) {
         trace += L"p" + std::to_wstring((int)(p * 100 + 0.5)) + L"%[size=" +
                  std::to_wstring(f.w) + L"x" + std::to_wstring(f.h) + L",op=" +
                  std::to_wstring(op) + L",edgeMin=" + std::to_wstring(edgeMin) +
-                 L",draws=" + std::to_wstring(draws) + L",geomEq=" +
-                 (geomEq ? L"1" : L"0") + L"] ";
+                 L",draws=" + std::to_wstring(draws) + L"] ";
+        // ⚠ KI-177（D56）：trace 里原先还打印 `geomEq=`（两趟容器几何是否重合）。
+        //   两趟复合路径删除后该量不再存在（恒为"一帧一个容器"）⇒ 一并从 trace 去掉。
       }
       widget.SetGrowAnimForTest(false);
       Row(L"     形变全程采样：" + trace);
       Check(L"形变全程容器在场（不存在「无容器空白帧」）", noContainer == 0,
             L"缺容器帧数=" + std::to_wstring(noContainer) + L"/" + std::to_wstring(frames) +
                 L" 最少 draws=" + std::to_wstring(minDraws));
-      Check(L"形变全程容器唯一（两趟若都画容器，几何必须重合）", multiGeom == 0,
-            L"几何不一致帧数=" + std::to_wstring(multiGeom) + L"/" + std::to_wstring(frames));
+      // ---- KI-177（D56）：`形变全程容器唯一（两趟若都画容器，几何必须重合）` **已删除** ----
+      //   原因同上：两趟复合路径删除后该断言结构性恒绿（永远绿的夹具与永远失败的夹具同样危险）。
       Check(L"形变全程内容量只增不减（不出现「先塌陷再弹回」）", dips == 0,
             L"出现回落的帧数=" + std::to_wstring(dips) + L"/" + std::to_wstring(frames));
     }
@@ -3186,18 +3193,19 @@ int RunTestWidget(const std::wstring& outDir) {
           //   ⚠ 必须单独量：容器被夹回窗口**不等于**内容也在窗口内 ——
           //     "名称终点位置用面板格坐标（只在 t=1 成立）"这个问题就落在**文字**上。
           int cL = 1 << 30, cT = 1 << 30, cR = -1, cB = -1;
-          for (int y = 0; y < f.h; ++y) {
-            for (int x = 0; x < f.w; ++x) {
-              const size_t q = ((size_t)y * (size_t)f.w + (size_t)x) * 4;
+          // ⚠ D56（KI-176）：循环变量原名 y/x，与外层同名（C4456 遮蔽）⇒ 改名 sy/sx。
+          for (int sy = 0; sy < f.h; ++sy) {
+            for (int sx = 0; sx < f.w; ++sx) {
+              const size_t q = ((size_t)sy * (size_t)f.w + (size_t)sx) * 4;
               const int B = f.bgra[q + 0], G = f.bgra[q + 1], R = f.bgra[q + 2], A = f.bgra[q + 3];
               if (A <= 60) continue;
               const int mx = (R > G) ? (R > B ? R : B) : (G > B ? G : B);
               const int mn = (R < G) ? (R < B ? R : B) : (G < B ? G : B);
               if (!((mx - mn) > 60 || (A > 128 && R >= 235 && G >= 235 && B >= 235))) continue;
-              if (x < cL) cL = x;
-              if (y < cT) cT = y;
-              if (x > cR) cR = x;
-              if (y > cB) cB = y;
+              if (sx < cL) cL = sx;
+              if (sy < cT) cT = sy;
+              if (sx > cR) cR = sx;
+              if (sy > cB) cB = sy;
             }
           }
           if (cR >= 0) {
@@ -3326,7 +3334,8 @@ int RunTestWidget(const std::wstring& outDir) {
     {
       const float sc = (float)dpi / 96.0f;
       const auto LB = widget.layout();
-      const float iconPx = (float)mf::Renderer::kIconDip * sc;
+      // ⚠ D56（KI-176）：原先这里还有一个 `const float iconPx = ...` 与 `const float cw = ...`，
+      //   两者都已不再被引用（C4189）⇒ 删除。判据只用下面的"同帧内文字 − 图标"相对量。
       // 在**同一帧内**同时求「名称带质心」与「图标质心」，返回 (文字 − 图标) 的偏移。
       //   ⚠ 为什么要相减：形变末帧的窗口比终态小 1~2px，而画布原点就是窗口左上角，
       //     直接比两张图的像素坐标会带一个 1px 的**原点差**（我量错过的坑）。
@@ -3334,7 +3343,6 @@ int RunTestWidget(const std::wstring& outDir) {
       //     "文字相对图标有没有跳"。
       auto relOffset = [&](const RenderSurface& f, const RECT& cell, double* cx, double* cy,
                            long long* n) {
-        const float cw = (float)(cell.right - cell.left);
         const float ch = (float)(cell.bottom - cell.top);
         const float offY = mf::Renderer::ExpandedIconOffsetY(ch, sc);
         (void)offY;
@@ -3580,27 +3588,59 @@ int RunTestWidget(const std::wstring& outDir) {
       Row(L"     KI-128 三模型对照帧已落盘（morphscale-*.png）· p=25% 实测：" + sum);
     }
 
-    // ---- (h) KI-128 B 对照：单一内容趟（on=产品默认）vs 旧两趟（off）----
-    // 目的：给"重影是否消失"留下**真实渲染**的目视证据（不是模拟）。
+    // ---- (h) KI-177（D56 · D55 复检整改）：原「KI-128 B 对照：单一内容趟 on/off」段**已删除** ----
+    //   它当年是给"两趟重影是否消失"留目视证据的；两趟复合路径已整体删除（该开关恒真、不可达），
+    //   所以 on/off 对照不再有意义，其唯一断言（"12 张帧落盘"）也一并删除。
+    //   证据留档：历史对照帧 `morphsingle-{on,off}-p*.png` 与 D55 复检的判定见
+    //   known-issues §49 KI-177 与 docs/evidence/D55-recheck-report-20261016.md。
+
+    // ---- (i) KI-179（D56 · D55 复检整改）：动画中途 WM_PAINT 必须按**当前进度**重绘 ----
+    //   为什么必须补（D55 独立复检实测）：D54 顺带修的"WM_PAINT 按当前进度重绘"**没有任何断言** ——
+    //     把该处改回恒按终态 `1.0`，三支门禁 237/90/68 **全绿**（known-issues §49 KI-179）。
+    //   判据取自**产品真正传给内容更新的那个值**：在 WM_PAINT 分支里**同一个变量**既传下去又记账
+    //     （照 KI-102 的纪律 —— 记账与使用必须同源，否则"改回恒 1.0"不会改变记账值 ⇒ 假绿）。
+    //   驱动方式 = **真实消息路径**（`SetExpanded` → `WM_TIMER` → 自走循环泵消息），与用户点击同一条；
+    //     只投递 WM_PAINT 消息，**不注入任何系统级输入**（桌面注入安全约束）。
+    //   ⚠ 必须在**动画仍在跑**时读那个值：动画结束后系统可能补发一条 WM_PAINT（那时正确值就是 1.0），
+    //     读晚了会**假红**。故循环里以 `widget.animating()` 为读值前提。
     {
-      const bool flags[] = {true, false};
-      const double bps[] = {0.10, 0.15, 0.20, 0.25, 0.30, 0.50};
-      widget.SetGrowAnimForTest(true);
-      int written = 0;
-      for (bool on : flags) {
-        widget.SetMorphSingleContentForTest(on);
-        for (double p : bps) {
-          RenderSurface f;
-          if (!widget.RenderToSurface(p, &f)) continue;
-          wchar_t nm[80]{};
-          swprintf_s(nm, L"morphsingle-%s-p%03d.png", on ? L"on" : L"off", (int)(p * 100 + 0.5));
-          if (Renderer::SavePng(dir + L"\\" + nm, f)) ++written;
+      // 先回到"完全展开"的稳定态（与 D44/D54 段落同一纪律：不带着上一段的动画跑）
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.ResetFrameStats();   // KI-179 的两个计数与节拍计数同源清零
+
+      auto pumpOnce = [&]() {
+        MSG m{};
+        if (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+          TranslateMessage(&m);
+          DispatchMessageW(&m);
+        } else {
+          // 与真实消息循环的 GetMessage 等价；超时只作兜底（不能用短超时，见 D44 段的实测教训）
+          MsgWaitForMultipleObjects(0, nullptr, FALSE, 1000, QS_ALLINPUT);
         }
+      };
+
+      const bool started = widget.SetExpanded(false);        // 收起动画（真实路径，契约 360ms）
+      int posted = 0;
+      if (started) posted = widget.PostPaintForTest() ? 1 : -1;   // 动画一开始就投一条 WM_PAINT
+      bool got = false;
+      double pp = -1.0;
+      const DWORD t0 = GetTickCount();
+      while (started && GetTickCount() - t0 < 6000) {
+        pumpOnce();
+        if (posted == 1 && widget.animating() && widget.paintHandledForTest() > 0) {
+          pp = widget.lastPaintProgressForTest();
+          got = true;
+          break;
+        }
+        if (posted != 0 && !widget.animating()) break;
       }
-      widget.SetMorphSingleContentForTest(true);   // 复原产品默认
-      widget.SetGrowAnimForTest(false);
-      Check(L"KI-128 B 对照帧全部落盘（morphsingle-on/off 各 6 张）", written == 12,
-            L"written=" + std::to_wstring(written));
+      Check(L"KI-179 动画中途 WM_PAINT 按**当前进度**重绘（不得画终态 1.0）",
+            got && pp >= 0.0 && pp < 1.0,
+            L"动画已启动=" + std::to_wstring(started ? 1 : 0) + L" 投递=" + std::to_wstring(posted) +
+                L" 动画期间读到=" + std::to_wstring(got ? 1 : 0) + L" WM_PAINT 处理次数=" +
+                std::to_wstring(widget.paintHandledForTest()) + L" 本次用的进度=" + std::to_wstring(pp));
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }   // 收尾：别把动画留给下一段
     }
   }
 
@@ -3644,11 +3684,12 @@ int RunTestWidget(const std::wstring& outDir) {
         const int x0 = c.left - L.widget.left, x1 = c.right - L.widget.left;
         const int y0 = c.bottom - L.widget.top, y1 = y0 + band;
         int n = 0;
-        for (int y = (y0 < 0 ? 0 : y0); y < y1 && y < surf.h; ++y) {
-          for (int x = (x0 < 0 ? 0 : x0); x < x1 && x < surf.w; ++x) {
-            const uint8_t* px = surf.Px(x, y);
+        // ⚠ D56（KI-176）：循环变量原名 y/x，与外层同名（C4456 遮蔽）⇒ 改名 sy/sx。
+        for (int sy = (y0 < 0 ? 0 : y0); sy < y1 && sy < surf.h; ++sy) {
+          for (int sx = (x0 < 0 ? 0 : x0); sx < x1 && sx < surf.w; ++sx) {
+            const uint8_t* pxl = surf.Px(sx, sy);
             // "文字像素"判据：不透明且**足够亮**（白字），避开玻璃底色与其渐变
-            if (px[3] > 150 && px[0] > 200 && px[1] > 200 && px[2] > 200) ++n;
+            if (pxl[3] > 150 && pxl[0] > 200 && pxl[1] > 200 && pxl[2] > 200) ++n;
           }
         }
         bleed += n;
