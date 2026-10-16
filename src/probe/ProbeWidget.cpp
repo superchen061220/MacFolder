@@ -1101,11 +1101,90 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
     }
 
+    // ---- D44：**真实 WM_TIMER 路径**的动画时序（用户：「缩放动画卡顿」）----
+    //   ⚠⚠ 为什么必须单列（我本轮的量测盲区，如实留痕）：
+    //     探针里其它动画段落几乎全是 `while (animating()) { TickAnimation(); Sleep(1); }`
+    //     —— **直接调用**，根本不经过 `WM_TIMER` / `kFramesPerWake`。
+    //     于是那些段落的"平均间隔"量到的是**探针自己的 `Sleep(1)`**
+    //     （而 `Sleep(1)` 会被 15.6ms 的系统定时器粒度量化），**不是产品的帧节拍**。
+    //     我据此一度得出"发帧间隔 15.5ms、总时长 930ms"的结论 —— 那是**夹具假象**。
+    //   ⇒ 本段用**真消息循环**驱动：`SetExpanded()` 内的 `SetTimer` → `WM_TIMER` →
+    //     `TickAnimation()`，与用户点击时**完全同一条路径**。
+    //     泵消息用 `PeekMessage` + `MsgWaitForMultipleObjects`（有消息就处理、没有就短等），
+    //     **不用 `Sleep`** —— 否则又把自己的量化混进来。
+    {
+      // 先确保处于"完全展开"的稳定态
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+      auto pumpUntilIdle = [&]() -> DWORD {
+        const DWORD t0 = GetTickCount();
+        bool started = false;
+        while (GetTickCount() - t0 < 8000) {
+          MSG m{};
+          if (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+            if (!started && widget.animating()) started = true;
+            if (started && !widget.animating()) break;
+          } else {
+            // 没有消息 ⇒ 短等（不 Sleep，避免把 15.6ms 粒度混进来）
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 4, QS_ALLINPUT);
+            if (!started && widget.animating()) started = true;
+            if (started && !widget.animating()) break;
+          }
+        }
+        return GetTickCount() - t0;
+      };
+
+      // ① 收起（收起契约 360ms）② 展开（展开契约 500ms）—— 各跑 3 轮取**最小值**
+      //   ⚠ 为什么取最小值（而不是单次或均值）：实测单次会偶发尖峰
+      //     （最大间隔 16.7~25.1ms ⇒ 单次总时长可到 1014ms）。单次判据会**间歇性红**，
+      //     而"间歇性红的门禁会训练人忽略红灯"（与本文件 KI-126 同源）。
+      //     **结构性**回归（如 kFramesPerWake=1）则**每一轮都慢**，取最小值仍会红
+      //     —— 实测 k=1 三轮都是 938ms。
+      DWORD expandMin = 0xFFFFFFFFu, collapseMin = 0xFFFFFFFFu;
+      for (int rep = 0; rep < 3; ++rep) {
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        widget.SetExpanded(true);
+        const DWORD e = pumpUntilIdle();
+        if (e < expandMin) expandMin = e;
+        widget.SetExpanded(false);
+        const DWORD c = pumpUntilIdle();
+        if (c < collapseMin) collapseMin = c;
+      }
+      Row(L"     真实 WM_TIMER 路径（3 轮取最小）：展开=" + std::to_wstring(expandMin) +
+          L"ms（契约 500ms）· 收起=" + std::to_wstring(collapseMin) + L"ms（契约 360ms）");
+      // ---- 断言（**上界**，不是精确值）----
+      //   为什么用上界：绝对时长与机器刷新率/负载相关（本机 120Hz ⇒ 60 帧 ≈ 500ms）。
+      //   而"**唤醒节拍被 15.6ms 定时器粒度腰斩**"（kFramesPerWake=1）会让时长翻到 ~1.9x
+      //   —— 那是可判定的缺陷。上界按实测两态夹出：
+      //     展开：正常 522~552ms，回归（k=1）938ms ⇒ 取 **800ms**（两侧余量 ≥1.45x）
+      //     收起：正常 540~600ms，回归（k=1）938ms ⇒ 取 **750ms**
+      //   ⚠ 不做"精确等于契约"的断言：那会把机器差异当成回归（本项目多次踩过）。
+      Check(L"D44 真实路径展开时长未掉到一半帧率（3 轮最小 ≤ 800ms）",
+            expandMin <= 800,
+            L"实测最小=" + std::to_wstring(expandMin) + L"ms 契约=500ms 上界=800ms"
+            L"（k=1 回归实测 938ms）");
+      Check(L"D44 真实路径收起时长未掉到一半帧率（3 轮最小 ≤ 750ms）",
+            collapseMin <= 750,
+            L"实测最小=" + std::to_wstring(collapseMin) + L"ms 契约=360ms 上界=750ms"
+            L"（k=1 回归实测 938ms）");
+      // ⚠ 曾经想再加一条"下界"（防 kFramesPerWake 过大导致多帧一次冲完），
+      //   但**门禁 0 实测否证了它**：把 k 置 8 后时长仍 ~500ms（因为 `DwmFlush` 对
+      //   **每一次**调用都按 vsync 阻塞 ⇒ 总时长 = 帧数 × 8.3ms，与 k 无关）。
+      //   ⇒ 那条下界**永远不会失败**，属"永不失败的夹具"（与永绿门禁同样危险），故**不加**。
+      //     本条留痕以免后人再补一条无效断言。
+      // 复位：供后续段落继续用（后续多为直接调用驱动）
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+
     widget.OnKeyDown('3');
     Check(L"键盘 3 → 启动当前页第 3 项", widget.lastActivatedCell() == 2,
           L"last=" + std::to_wstring(widget.lastActivatedCell()));
-    widget.OnKeyDown(VK_RETURN);
-    Check(L"Enter → 启动聚焦项", widget.lastActivatedCell() == 2,
+    widget.OnKeyDown(VK_RETURN);    Check(L"Enter → 启动聚焦项", widget.lastActivatedCell() == 2,
           L"last=" + std::to_wstring(widget.lastActivatedCell()));
     widget.OnKeyDown('9');
     Check(L"键盘 9 → 当前页第 9 项", widget.lastActivatedCell() == 8,

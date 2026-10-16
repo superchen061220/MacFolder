@@ -1,0 +1,27 @@
+=== D44 gate proof at 2026-10-16 19:57:04 ===
+
+--- 控制组 ---
+  test-widget: exit=0 checks=206 fail=0
+  [OK] 控制组全绿
+
+--- P1 kFramesPerWake=1（发帧被 15.6ms 粒度腰斩 ⇒ 时长翻倍） ---
+  注入完成：sha256 BBDD8EEE1AFF -> 4121BD264C21
+  构建成功
+  test-widget: exit=2 checks=206 fail=2
+      FAIL D44 真实路径展开时长未掉到一半帧率（3 轮最小 ≤ 800ms）  实测最小=938ms 契约=500ms 上界=800ms（k=1 回归实测 938ms）
+      FAIL D44 真实路径收起时长未掉到一半帧率（3 轮最小 ≤ 750ms）  实测最小=937ms 契约=360ms 上界=750ms（k=1 回归实测 938ms）
+  [OK] 破坏被抓到，且命中指定断言（含「未掉到一半帧率」）
+  还原：sha256 逐字节一致
+
+--- P2 帧序号永不推进（动画永不结束） ---
+  注入完成：sha256 E562E8CD596B -> D4FE170370B2
+  构建成功
+  test-widget: exit=-805306369 checks=? fail=?
+  [FAIL] 破坏未被抓到
+  还原：sha256 逐字节一致
+
+--- 还原后 ---
+  test-widget: exit=0 checks=206 fail=0
+  [OK] 还原后回绿
+
+=== RESULT: PROOF FAIL（失败计 1）===
