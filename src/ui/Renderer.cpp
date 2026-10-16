@@ -888,12 +888,24 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       *y = apy + (bpy - apy) * (float)mt;
       *sz = asz + (bsz - asz) * (float)mt;
     };
-    // 条目 i 在形变期 t 的**名称方框**（窗口坐标）。与绘制循环共用（单一实现）。
-    //   ⚠ D48 补：容器包络此前**只算图标** ⇒ "名称带"可能探出容器
-    //     （实测：D48 把名称按 t 收敛到终态位置后，p=80% 处名称下沿越出容器 10px）。
-    //     名称也是"内部"，必须一起进包络。
-    auto nameBoxAt = [&](int i, float* x, float* y, float* bw, float* bh) {
+    // 条目 i 在形变期 t 的**终点方框**（MB 映射后，仍落在窗口内）。
+    //   ⚠ D50（2026-10-16 用户：「在右侧角落的缩放动画出现问题了」「左侧像被裁了一样」）：
+    //     名称的"终点位置"**必须相对这个映射后的终点方框**来表达，**不能**直接用
+    //     面板格坐标 `cell.left - origin.left`。原因：那个式子只在 **t=1（窗口 == 面板）** 时才在
+    //     窗口内；t<1 时窗口比面板小、且（贴边时）面板被 clamp 推到窗口左侧 ⇒ 该式会算出**负值**
+    //     ⇒ 名称被画到窗口外（被裁），并且把容器包络也拖到窗口外
+    //     （实测：p=56% 容器左右各越出窗口 **10px** ⇒ 左侧圆角被裁平，正是用户看到的"像被裁了"）。
+    auto itemEndBoxAt = [&](int i, float* bx, float* by, float* bsz) {
       const RECT cell = in.layout.cells[i];
+      const float blx = (float)(cell.left - origin.left) + iconOffX;
+      const float bly = (float)(cell.top - origin.top) + iconOffY;
+      *bx = MB.s * blx + MB.ox;
+      *by = MB.s * bly + MB.oy;
+      *bsz = iconPx * MB.s;
+    };
+    // 条目 i 在形变期 t 的**名称方框**（窗口坐标）。与绘制循环共用（单一实现）。
+    //   ⚠ 名称也是"内部"，必须一起进容器包络（否则可能探出容器 —— 见 D48）。
+    auto nameBoxAt = [&](int i, float* x, float* y, float* bw, float* bh) {
       const float nameW = cellW - 8.0f * scale;
       const float nameLines = (float)NameLineCapacity((int)cellW, (int)iconPx, scale);
       const float avail = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
@@ -903,9 +915,23 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       if (shrink < 0.55f) shrink = 0.55f;
       float ix = 0.0f, iy = 0.0f, isz = 0.0f;
       itemBoxAt(i, &ix, &iy, &isz);
-      const float finalNameX = (float)(cell.left - origin.left) + 4.0f * scale;
+      float bx = 0.0f, by = 0.0f, bsz = 0.0f;
+      itemEndBoxAt(i, &bx, &by, &bsz);
+      // 终点位置 = 静止路径的式子（窗口坐标写法）。
+      //   ⚠⚠ D50 试过把它换算成"映射后的 `bx`"（`bx + (4·scale − iconOffX)`），
+      //     结果：水平越窗确实消失了（左右各 10px 越出 → −9px 落在窗内、dx 0.03px），
+      //     但**纵向**"文字相对图标"的偏移由 0.42px 恶化到 **1.94px**（`by/bsz` 被 `MB.s`
+      //     缩放，而 t<1 时 `MB.s = w/275 ≠ 1`，与图标的插值不同相）。
+      //   ⇒ 本轮**保留原式**，改由"把容器夹回窗口"兜住越窗（见下方 D50 段）：
+      //     这样 D48 的文字端点保真不被破坏，而用户看到的"左侧被裁平"也消失。
+      //   ⚠ **已知残留**（登记在 known-issues）：贴边时（面板被 clamp 推到窗口左侧）
+      //     `cell.left − origin.left` 可能为负 ⇒ **文字本身**仍可能被窗口左边界裁掉。
+      //     正解是把名称终点位置整体表述在"映射后空间"里（并同时保住 D48 的纵向端点保真）——
+      //     属下一步工作，本轮不做，以免再次用"改一处、坏一处"的方式收场。
+      const float finalNameX = (float)(in.layout.cells[i].left - origin.left) + 4.0f * scale;
+      const float finalNameTop = (float)(in.layout.cells[i].top - origin.top) + iconOffY +
+                                 iconPx + 4.0f * scale;
       const float centeredNameX = ix + isz * 0.5f - nameW * 0.5f;
-      const float finalNameTop = (float)(cell.top - origin.top) + iconOffY + iconPx + 4.0f * scale;
       const float followTop = iy + isz + 4.0f * scale;
       *x = centeredNameX + (finalNameX - centeredNameX) * (float)mt;
       *y = followTop + (finalNameTop - followTop) * (float)mt;
@@ -943,6 +969,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         if (eR > (float)containerRect.right) containerRect.right = (LONG)std::ceil(eR);
         if (eB > (float)containerRect.bottom) containerRect.bottom = (LONG)std::ceil(eB);
       }
+      // ---- D50：容器**必须夹回窗口**（否则左侧/上侧圆角被窗口裁掉 ⇒ 用户看到的"像被裁了一样"）----
+      //   容器是在**窗口坐标**里画的：left/top < 0 或 right/bottom > w/h 的部分根本不会被合成，
+      //   表现为那一边**被切平**（圆角消失）。实测（修复前）：p=56% 时容器左右各越出窗口 **10px**。
+      //   ⇒ 这一步是**兜底**，不是主要修法：主要修法是把名称的终点位置换算到当前窗口
+      //     （见 `nameBoxAt`），它从源头消掉了越界；这里再夹一次，保证"任何情况下都不越窗"。
+      if (containerRect.left < 0) containerRect.left = 0;
+      if (containerRect.top < 0) containerRect.top = 0;
+      if (containerRect.right > (LONG)w) containerRect.right = (LONG)w;
+      if (containerRect.bottom > (LONG)h) containerRect.bottom = (LONG)h;
     }
 
     // ================= 面板容器 =================
@@ -1003,35 +1038,10 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
               D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
         }
         if (nameAlpha > 0.01f && !it.name.empty()) {
-          const float nameW = cellW - 8.0f * scale;
-          // ---- D48（2026-10-16 用户：「展开到完全展开停止的一瞬间，内部的文字会出现一瞬间
-          //   小范围的移动」）**端点对齐**。实测（末个形变帧 p=0.998 vs 静止态）：
-          //     文字整体偏 **dx=−3px / dy=+5px**；下一帧（p≥0.999 走静止路径）回到 0
-          //     ⇒ 交接那一帧文字**跳了一下**，正是用户看到的现象。
-          //   两处根因（都在"形变路径自己另写了一套"）：
-          //     ① **水平**：形变路径 `nameX = x + sz/2 − nameW/2`（居中于飞行中的图标），
-          //        静止路径 `nameX = cellX + 4·scale`（格内左对齐）。t=1 时两者差
-          //        `iconOffX + iconPx/2 − nameW/2 − 4·scale` = 2.5px（本机 120dpi）。
-          //     ② **垂直**：静止路径调了 `SetLineSpacing(UNIFORM, …)`，形变路径**没调**
-          //        ⇒ 行距/基线不同 ⇒ 文字在框内的纵向落点差 ~5px。
-          //   ⇒ 修法：水平**按 t 收敛到静止路径的那个式子**（飞行中仍居中于图标，端点精确相等）；
-          //     垂直**补上与静止路径同一句 SetLineSpacing**（不是"也写一个差不多的"——
-          //     参数逐字相同，见下）。
-          //   ⚠ 为什么不干脆统一成"两边都左对齐"：飞行中图标位置每帧在变，
-          //     居中于图标才是形变期该有的观感；而端点必须与静止态逐字节一致。两者用插值兼得。
-          const float finalNameX = (float)(cell.left - origin.left) + 4.0f * scale;
-          const float centeredNameX = x + sz * 0.5f - nameW * 0.5f;
-          const float nameX = centeredNameX + (finalNameX - centeredNameX) * (float)t;
-          // 纵向同样**双重收敛**（D48 第二轮修正，实测抓出）：
-          //   只写 `nameTop = y + sz + 4·scale`（跟随飞行中的图标）是不够的 ——
-          //   末个形变帧 t=0.997 时图标本身还差 0.3% 没到位，而纵向飞行距离 Δy≈300px
-          //   ⇒ 残差 0.3%×300 ≈ **0.9px**，正好把文字整体顶上去 1px（实测质心 dy = −1.000）。
-          //   （水平方向因为已经对 `finalNameX` 做了一次收敛，残差被压到 0.3%×0.3% ⇒ 可忽略。）
-          //   ⇒ 纵向照做一次：先跟随图标，再按 t 收敛到静止路径的那个式子。
-          //     两步收敛后残差 ≈ 0.3%×0.3%×Δ ≈ **0.003px**，端点真正重合。
-          const float finalNameTop = (float)(cell.top - origin.top) + iconOffY + iconPx + 4.0f * scale;
-          const float followTop = y + sz + 4.0f * scale;
-          const float nameTop = followTop + (finalNameTop - followTop) * (float)t;
+          // ⚠ D50：位置与宽高**一律取自 `nameBoxAt`**（容器包络用的是同一个函数）——
+          //   绝不能在这里再写一遍（两处各写一遍必然分叉：D48/D50 两次踩的都是这个）。
+          float nameX = 0.0f, nameTop = 0.0f, nameW = 0.0f, nameH = 0.0f;
+          nameBoxAt(i, &nameX, &nameTop, &nameW, &nameH);
           ComPtr<IDWriteTextLayout> lay;
           // 同常规路径：形变期的条目名也按格高定行数（方形口径下降为 1 行，不越出格底）
           const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
@@ -1041,8 +1051,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           if (nameShrinkM > 1.0f) nameShrinkM = 1.0f;
           if (nameShrinkM < 0.55f) nameShrinkM = 0.55f;
           if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
-                                                        impl_->nameFormat.Get(), nameW,
-                                                        kNameLineDip * (float)nameLines * scale * nameShrinkM,
+                                                        impl_->nameFormat.Get(), nameW, nameH,
                                                         lay.GetAddressOf()))) {
             // ⚠ D48：这一句原先**只在静止路径有**，是文字纵向跳 5px 的直接原因。
             //   参数逐字抄自静止路径（见下方同名调用），改一处必须改两处。

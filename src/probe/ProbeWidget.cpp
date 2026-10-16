@@ -2611,6 +2611,157 @@ int RunTestWidget(const std::wstring& outDir) {
                 std::to_wstring(worstW) + L"x" + std::to_wstring(worstH));
       Check(L"D46 包含性采样覆盖有效（无「找不到内容」的空帧）", empty == 0,
             L"空帧=" + std::to_wstring(empty) + L"/" + std::to_wstring(samples));
+      // ---- D50：容器必须**落在窗口内**（不能左/上越出 0）----
+      //   用户上报：「在右侧角落的缩放动画出现问题了」「左侧像被裁了一样」。
+      //   机理（推断，本条用来证实）：容器在窗口坐标里画，若它的 left/top < 0，
+      //   则左侧（含圆角）被窗口裁掉 ⇒ 看起来"左边被裁平了"。
+      {
+        widget.SetGrowAnimForTest(true);
+        int worstOut = -9999; double worstP2 = -1;
+        int wl = 0, wt = 0, wr = 0, wb = 0, ww = 0, wh = 0;
+        for (int k = 1; k <= 50; ++k) {
+          const double p = k / 50.0;
+          widget.rendererForTest().resetMorphAuditForTest();
+          RenderSurface f;
+          if (!widget.RenderToSurface(p, &f)) continue;
+          const auto ca = widget.rendererForTest().morphContainerAuditForTest();
+          if (!ca.valid) continue;
+          const int outL = (int)std::lround(-ca.l);
+          const int outT = (int)std::lround(-ca.t);
+          const int outR = (int)std::lround(ca.r - (f.w - 1));
+          const int outB = (int)std::lround(ca.b - (f.h - 1));
+          int o = outL; if (outT > o) o = outT; if (outR > o) o = outR; if (outB > o) o = outB;
+          if (o > worstOut) { worstOut = o; worstP2 = p; wl = outL; wt = outT; wr = outR; wb = outB; ww = f.w; wh = f.h; }
+        }
+        widget.SetGrowAnimForTest(false);
+        // 容差 **1px**：容器有 1px 描边（`DrawRoundedRectangle(..., 1.0f)`），它**跨在边界上**，
+        //   向外那半像素会被算成"越出 1px"。实测修复后各边 ≤1px，而修复前左侧越出 **10px**。
+        Check(L"D50 形变全程容器落在窗口内（越出 ≤1px，含 1px 描边的半个像素）", worstOut <= 1,
+              L"最大越出=" + std::to_wstring(worstOut) + L"px @ p=" +
+                  std::to_wstring((int)(worstP2 * 100 + 0.5)) + L"%（左" + std::to_wstring(wl) +
+                  L" 上" + std::to_wstring(wt) + L" 右" + std::to_wstring(wr) + L" 下" +
+                  std::to_wstring(wb) + L"）窗口=" + std::to_wstring(ww) + L"x" +
+                  std::to_wstring(wh) + L"（修复前左侧实测越出 10px）");
+      }
+
+      // ---- D51（2026-10-16 用户：「你要亲自去右侧角落尝试」）----
+      //   真的把挂件**拖到工作区右侧**，再在**那个位置**跑一次真实展开动画并逐帧量测。
+      //   为什么必须真拖：前面所有动画断言都在**不贴边**的位置跑（`anchor≈(200,200)`），
+      //   而贴边会触发 `LayoutEngine` 的 clamp —— clamp 把**面板中心**推离块中心
+      //   （代码注释称"用户已确认接受的 B′ 退化形态：从角落向外长大"），
+      //   于是"窗口 == 面板"这个前提在动画中段**不成立**。不贴边的夹具测不到这一类问题。
+      {
+        const HWND h = widget.hwnd();
+        auto lParamFor = [&](POINT sc) {
+          POINT c = sc; ScreenToClient(h, &c);
+          return (LPARAM)(((unsigned short)(unsigned short)c.y << 16) | (unsigned short)c.x);
+        };
+        auto pump = [&](int ms) {
+          const DWORD t0 = GetTickCount();
+          while (GetTickCount() - t0 < (DWORD)ms) {
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+              TranslateMessage(&m); DispatchMessageW(&m);
+            }
+            Sleep(4);
+          }
+        };
+        // 先收起到稳定态
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        widget.SetGrowAnimForTest(false);
+        const RECT wr0 = widget.rect();
+        const POINT iconPt{(wr0.left + wr0.right) / 2, (wr0.top + wr0.bottom) / 2};
+        const RECT wa = mf::WorkAreaForPoint(iconPt);
+        // 拖到工作区最右侧（留 4px，确保是"贴右边"而不是越界）
+        const POINT drop{wa.right - 4, iconPt.y};
+        PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(iconPt));
+        pump(30);
+        PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON,
+                     lParamFor(POINT{iconPt.x + 60, iconPt.y}));   // 越过拖动阈值
+        pump(30);
+        PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON, lParamFor(drop));
+        pump(40);
+        PostMessageW(h, WM_LBUTTONUP, 0, lParamFor(drop));
+        pump(80);
+        const auto LR = widget.layout();
+        const RECT wrR = widget.rect();
+        Row(L"     右侧角落：work=(0,0)-(" + std::to_wstring(wa.right) + L"," +
+            std::to_wstring(wa.bottom) + L") 窗口=" + RectStr(wrR) + L" panel=" +
+            RectStr(LR.panel) + L" clamp(LTRB)=" + std::to_wstring(LR.clampedL ? 1 : 0) +
+            std::to_wstring(LR.clampedT ? 1 : 0) + std::to_wstring(LR.clampedR ? 1 : 0) +
+            std::to_wstring(LR.clampedB ? 1 : 0));
+        // 在右侧角落跑真实展开动画：逐帧量"容器/内容是否越出窗口左边界"
+        widget.SetGrowAnimForTest(true);
+        int worstOutL = -9999, worstOutR = -9999, worstOutT = -9999, worstOutB = -9999;
+        int worstConL = -9999, worstConR = -9999, worstConT = -9999, worstConB = -9999;
+        double atP = -1.0, atConP = -1.0;
+        int nF = 0;
+        for (int k = 1; k <= 50; ++k) {
+          const double p = k / 50.0;
+          widget.rendererForTest().resetMorphAuditForTest();
+          RenderSurface f;
+          if (!widget.RenderToSurface(p, &f)) continue;
+          ++nF;
+          const auto ca = widget.rendererForTest().morphContainerAuditForTest();
+          if (!ca.valid) continue;
+          const int oL = (int)std::lround(-ca.l);
+          const int oT = (int)std::lround(-ca.t);
+          const int oR = (int)std::lround(ca.r - (f.w - 1));
+          const int oB = (int)std::lround(ca.b - (f.h - 1));
+          if (oL > worstOutL) worstOutL = oL;
+          if (oR > worstOutR) worstOutR = oR;
+          if (oT > worstOutT) worstOutT = oT;
+          if (oB > worstOutB) worstOutB = oB;
+          if (oL > 0 && atP < 0) atP = p;
+          // ---- 内容（图标 ∪ 白字）是否越出窗口 ----
+          //   ⚠ 必须单独量：容器被夹回窗口**不等于**内容也在窗口内 ——
+          //     "名称终点位置用面板格坐标（只在 t=1 成立）"这个问题就落在**文字**上。
+          int cL = 1 << 30, cT = 1 << 30, cR = -1, cB = -1;
+          for (int y = 0; y < f.h; ++y) {
+            for (int x = 0; x < f.w; ++x) {
+              const size_t q = ((size_t)y * (size_t)f.w + (size_t)x) * 4;
+              const int B = f.bgra[q + 0], G = f.bgra[q + 1], R = f.bgra[q + 2], A = f.bgra[q + 3];
+              if (A <= 60) continue;
+              const int mx = (R > G) ? (R > B ? R : B) : (G > B ? G : B);
+              const int mn = (R < G) ? (R < B ? R : B) : (G < B ? G : B);
+              if (!((mx - mn) > 60 || (A > 128 && R >= 235 && G >= 235 && B >= 235))) continue;
+              if (x < cL) cL = x;
+              if (y < cT) cT = y;
+              if (x > cR) cR = x;
+              if (y > cB) cB = y;
+            }
+          }
+          if (cR >= 0) {
+            const int kL = -cL, kT = -cT, kR = cR - (f.w - 1), kB = cB - (f.h - 1);
+            if (kL > worstConL) { worstConL = kL; atConP = p; }
+            if (kT > worstConT) worstConT = kT;
+            if (kR > worstConR) worstConR = kR;
+            if (kB > worstConB) worstConB = kB;
+          }
+        }
+        widget.SetGrowAnimForTest(false);
+        Row(L"     右侧角落展开：采样=" + std::to_wstring(nF) + L" 容器越窗 左=" +
+            std::to_wstring(worstOutL) + L" 上=" + std::to_wstring(worstOutT) + L" 右=" +
+            std::to_wstring(worstOutR) + L" 下=" + std::to_wstring(worstOutB) +
+            L"px（>0 表示被窗口裁掉）");
+        Row(L"     右侧角落展开：**内容**(图标∪白字) 越窗 左=" + std::to_wstring(worstConL) +
+            L" 上=" + std::to_wstring(worstConT) + L" 右=" + std::to_wstring(worstConR) +
+            L" 下=" + std::to_wstring(worstConB) + L"px（>0 表示内容被裁；首帧越左 p=" +
+            std::to_wstring((int)(atConP * 100 + 0.5)) + L"%）");
+        // ⚠ 判据：在**贴右边**的位置，容器与内容都不得越出窗口（左边界尤甚 —— 用户报的"像被裁了"）。
+        Check(L"D51 右侧角落：形变全程容器不越出窗口（左边界尤甚）",
+              nF > 0 && worstOutL <= 1 && worstOutT <= 1 && worstOutR <= 1 && worstOutB <= 1,
+              L"采样=" + std::to_wstring(nF) + L" 越窗 左=" + std::to_wstring(worstOutL) +
+                  L" 上=" + std::to_wstring(worstOutT) + L" 右=" + std::to_wstring(worstOutR) +
+                  L" 下=" + std::to_wstring(worstOutB) + L"px（首帧越左 p=" +
+                  std::to_wstring((int)(atP * 100 + 0.5)) + L"%）窗口=" + RectStr(wrR));
+        Check(L"D51 右侧角落：形变全程**内容**不越出窗口（贴边时文字易被裁）",
+              nF > 0 && worstConL <= 1 && worstConT <= 1 && worstConR <= 1 && worstConB <= 1,
+              L"内容越窗 左=" + std::to_wstring(worstConL) + L" 上=" + std::to_wstring(worstConT) +
+                  L" 右=" + std::to_wstring(worstConR) + L" 下=" + std::to_wstring(worstConB) +
+                  L"px（首帧越左 p=" + std::to_wstring((int)(atConP * 100 + 0.5)) + L"%）");
+      }
       Check(L"D46 每帧都能读到容器几何审计（不是「没画容器」）", noAudit == 0,
             L"无审计帧=" + std::to_wstring(noAudit) + L"/" + std::to_wstring(samples));
     }

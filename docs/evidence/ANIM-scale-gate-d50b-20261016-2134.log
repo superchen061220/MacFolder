@@ -1,0 +1,11 @@
+=== MacFolder gate run: tag=d50b at 2026-10-16 21:34:40 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = DAA3F38730C464AB2C7F46236811B52C00518741F4AB960E621E66C492DAA950
+
+--- test-widget: exit=2 checks=216 fail=2 非自证FAIL行=2 [RED]
+    FAIL D50 形变全程容器落在窗口内（不越出 0 或 w/h）  最大越出=1px @ p=56%（左-9 上-13 右1 下-1）窗口=196x196
+    FAIL D48 形变末帧文字相对图标的位置 == 静止展开态（≤0.6px，不跳）  有效格=1 空=0 最大偏移=1.938830px（dx=0.030655 dy=1.938830）（修复前实测 水平 3.3px / 垂直 5.0px）
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===
