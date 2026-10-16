@@ -182,6 +182,19 @@ class Renderer {
   int morphContainerDrawsForTest() const;
   bool morphContainerGeomEqualForTest() const;
   void resetMorphAuditForTest();
+  // ---- D46：容器几何的**完整读回**（不只是"相等吗"）----
+  //   为什么需要（用户：「尽量让内部始终在外框里面」）：
+  //     "内容有没有跑出容器"要拿**容器的精确矩形**去比，而它**无法从像素可靠反推** ——
+  //     实测用"低饱和不透明像素"当玻璃掩码会被**图标的抗锯齿边缘**污染
+  //     （那些边缘同样是低饱和），于是容器 bbox 被撑到约等于内容 bbox，越界被掩盖
+  //     （本轮实测：像素法报"2/29 帧仅越出 2~3px"，而目视明显越出 —— 夹具撒谎）。
+  //   ⇒ 照 KI-102 的招牌做法：在**真正绘制容器的那个调用点**记下几何，探针直接读。
+  //   返回 viewport 坐标的 (l,t,r,b) 与半径；valid=false 表示本帧没画过容器。
+  struct MorphContainerAudit {
+    bool valid = false;
+    float l = 0.0f, t = 0.0f, r = 0.0f, b = 0.0f, rx = 0.0f, ry = 0.0f;
+  };
+  MorphContainerAudit morphContainerAuditForTest() const;
 
   // 把预乘 BGRA 编码为 PNG（WIC）。用于探针自证与人工查看。
   static bool SavePng(const std::wstring& path, const RenderSurface& s);

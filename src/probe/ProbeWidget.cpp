@@ -2341,6 +2341,35 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"D40 真实收起动画逐帧 dump（≥10 帧，供间距量测）", col >= 10,
             L"started=" + std::to_wstring(started ? 1 : 0) + L" frames=" + std::to_wstring(col));
     }
+
+    // ---- D46（2026-10-16 用户：「內部和外部的速度可以调整一下，尽量让内部始终在外框里面」）----
+    //   补**真实展开动画**的逐帧 dump。
+    //   ⚠ 为什么必须补（我此前只有**收起**的真实逐帧序列）：
+    //     上面 D37 的 namefade 序列虽然覆盖 p=0→1，但它是"动画器已停 + 直接传进度"，
+    //     与产品实际走的路径在 `morphReversed` 上不同（D40 的注释已就此留痕）；
+    //     而 D40 只 dump 了**收起**方向。⇒ "内容是否始终在外框内"在**展开**方向
+    //     **没有任何真实逐帧证据**，而用户报的正是"内部跑出外框"。
+    {
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetGrowAnimForTest(true);
+      const bool started = widget.SetExpanded(true);   // 启动真实展开
+      int col = 0;
+      while (widget.animating() && col < 200) {
+        if (widget.TickAnimation()) {
+          RenderSurface surf;
+          if (widget.RenderToSurface(widget.animatorForTest().progress(), &surf)) {
+            wchar_t nm[64]{};
+            swprintf_s(nm, L"expandframe-p%03d.png", col);
+            if (Renderer::SavePng(dir + L"\\" + nm, surf)) ++col;
+          }
+        }
+        Sleep(2);
+      }
+      widget.SetGrowAnimForTest(false);
+      Check(L"D46 真实展开动画逐帧 dump（≥10 帧，供包含性量测）", col >= 10,
+            L"started=" + std::to_wstring(started ? 1 : 0) + L" frames=" + std::to_wstring(col));
+    }
     bool growing = (areas.size() == 5);
     for (size_t i = 1; i < areas.size() && growing; ++i) {
       if (!(areas[i] > areas[i - 1])) growing = false;
@@ -2477,6 +2506,107 @@ int RunTestWidget(const std::wstring& outDir) {
             L"几何不一致帧数=" + std::to_wstring(multiGeom) + L"/" + std::to_wstring(frames));
       Check(L"形变全程内容量只增不减（不出现「先塌陷再弹回」）", dips == 0,
             L"出现回落的帧数=" + std::to_wstring(dips) + L"/" + std::to_wstring(frames));
+    }
+
+    // ---- D46（2026-10-16 用户：「內部和外部的速度可以调整一下，尽量让内部始终在外框里面」）----
+    //   **内容必须始终落在窗口（外框）里面**，不允许贴边/越界。
+    //   为什么要单列（此前**没有**任何"包含性"断言）：
+    //     已有断言只覆盖 ①窗口矩形端点保真 ②内外**尺度**是否同步(geomEq/contentScale)
+    //     ③容器在场与唯一 —— **没有一条**问"内容会不会跑出容器"。
+    //
+    //   ⚠⚠ 量什么（这里踩过一次，如实留痕）：
+    //     我第一版用**像素**圈"玻璃容器"（低饱和不透明像素），结果被**图标的抗锯齿边缘**
+    //     污染（那些边缘同样是低饱和）⇒ 容器 bbox 被撑到约等于内容 bbox ⇒ 越界被掩盖
+    //     （像素法报"29 帧里只有 2 帧越出 2~3px"，而目视明显越出 —— **夹具撒谎**）。
+    //     ⇒ 改走 KI-102 的招牌做法：**读渲染器在真正绘制容器那一行记下的几何**
+    //       （`morphContainerAuditForTest`），内容仍用像素（图标/白字无歧义）。
+    //
+    //   ⚠ 为什么遍历**两端之间的细密采样**而不是只看关键帧：
+    //     用户报的是"过程中"的现象；只采 p=0.25/0.5/0.75 会漏掉真正越界的那几帧。
+    //     这里每 2% 采一帧（0.02→1.00，共 50 帧）。
+    {
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetGrowAnimForTest(true);
+
+      // 内容包围盒：高饱和（图标）∪ 近白（文字）。返回四边 + 是否找到内容。
+      auto contentBox = [](const RenderSurface& s, int* l, int* t, int* r, int* b) -> bool {
+        *l = s.w; *t = s.h; *r = -1; *b = -1;
+        for (int y = 0; y < s.h; ++y) {
+          for (int x = 0; x < s.w; ++x) {
+            const size_t i = ((size_t)y * (size_t)s.w + (size_t)x) * 4;
+            const int B = s.bgra[i + 0], G = s.bgra[i + 1], R = s.bgra[i + 2], A = s.bgra[i + 3];
+            if (A <= 60) continue;
+            const int mx = (R > G) ? (R > B ? R : B) : (G > B ? G : B);
+            const int mn = (R < G) ? (R < B ? R : B) : (G < B ? G : B);
+            const bool icon = (mx - mn) > 60;                       // 高饱和 = 图标
+            const bool text = (A > 200 && R >= 248 && G >= 248 && B >= 248);   // 白字
+            if (!icon && !text) continue;
+            if (x < *l) *l = x;
+            if (y < *t) *t = y;
+            if (x > *r) *r = x;
+            if (y > *b) *b = y;
+          }
+        }
+        return (*r >= *l);
+      };
+
+      int worstMargin = 0;   // 语义 = **最大越出量**（≥0；0 表示全程未越出）
+      double worstP = -1.0;
+      int worstL = 0, worstT = 0, worstR = 0, worstB = 0, worstW = 0, worstH = 0;
+      int samples = 0, empty = 0, noAudit = 0, violating = 0;
+      std::wstring trace;
+      for (int k = 1; k <= 50; ++k) {
+        const double p = k / 50.0;
+        widget.rendererForTest().resetMorphAuditForTest();   // 每帧先清审计，确保读到的是本帧
+        RenderSurface f;
+        if (!widget.RenderToSurface(p, &f)) continue;
+        ++samples;
+        const auto ca = widget.rendererForTest().morphContainerAuditForTest();
+        if (!ca.valid) { ++noAudit; continue; }
+        int l, t, r, b;
+        if (!contentBox(f, &l, &t, &r, &b)) { ++empty; continue; }
+        // 内容相对容器四边的**越出量**（正 = 越出容器）
+        const int overL = (int)std::lround(ca.l) - l;
+        const int overT = (int)std::lround(ca.t) - t;
+        const int overR = r - (int)std::lround(ca.r);
+        const int overB = b - (int)std::lround(ca.b);
+        int over = overL;
+        if (overT > over) over = overT;
+        if (overR > over) over = overR;
+        if (overB > over) over = overB;
+        if (over > 0) ++violating;
+        if (k % 5 == 0 || over > 0) {
+          trace += L"p" + std::to_wstring((int)(p * 100 + 0.5)) + L"%[win=" +
+                   std::to_wstring(f.w) + L" 容器=" + std::to_wstring((int)(ca.r - ca.l + 1)) +
+                   L"x" + std::to_wstring((int)(ca.b - ca.t + 1)) + L" 内容=" +
+                   std::to_wstring(r - l + 1) + L"x" + std::to_wstring(b - t + 1) +
+                   L" 越出=" + std::to_wstring(overL) + L"/" + std::to_wstring(overT) + L"/" +
+                   std::to_wstring(overR) + L"/" + std::to_wstring(overB) + L"] ";
+        }
+        if (over > worstMargin) {          // 复用 worstMargin 存"最大越出量"
+          worstMargin = over; worstP = p;
+          worstL = overL; worstT = overT; worstR = overR; worstB = overB;
+          worstW = f.w; worstH = f.h;
+        }
+      }
+      widget.SetGrowAnimForTest(false);
+      Row(L"     内容 vs 容器（每 2% 一帧，报「越出 > 0」与每 10%）：" + trace);
+      // ⚠ 判据（用户：「尽量让内部始终在外框里面」）：**内容不得越出容器**。
+      //   容差 0：这是几何包含关系，不是"差不多"。实测（修复前）最大越出 **29px**（p≈50%），
+      //     12/50 帧越出 —— 目视就是"图标戳出玻璃框外"。
+      Check(L"D46 形变全程内容不越出容器（越出量 ≤ 0px，逐帧硬判据）",
+            samples > 0 && violating == 0,
+            L"越出帧数=" + std::to_wstring(violating) + L"/" + std::to_wstring(samples) +
+                L" 最大越出=" + std::to_wstring(worstMargin) + L"px @ p=" +
+                std::to_wstring((int)(worstP * 100 + 0.5)) + L"%（左" +
+                std::to_wstring(worstL) + L" 上" + std::to_wstring(worstT) + L" 右" +
+                std::to_wstring(worstR) + L" 下" + std::to_wstring(worstB) + L"）窗口=" +
+                std::to_wstring(worstW) + L"x" + std::to_wstring(worstH));
+      Check(L"D46 包含性采样覆盖有效（无「找不到内容」的空帧）", empty == 0,
+            L"空帧=" + std::to_wstring(empty) + L"/" + std::to_wstring(samples));
+      Check(L"D46 每帧都能读到容器几何审计（不是「没画容器」）", noAudit == 0,
+            L"无审计帧=" + std::to_wstring(noAudit) + L"/" + std::to_wstring(samples));
     }
 
     // ---- D43：**终点画面**保真（用户：「收缩时会到一个大小后立刻变成一格大小，中间无过程」）----

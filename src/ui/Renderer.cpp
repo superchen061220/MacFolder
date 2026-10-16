@@ -68,6 +68,9 @@ struct Renderer::Impl {
   int auditDraws = 0;
   bool auditEqual = true;
   float auditGeom[6] = {0, 0, 0, 0, 0, 0};
+  // D46：容器几何的**完整读回**（第一次画下的那份；见 Renderer.h 的 MorphContainerAudit）
+  bool auditRectValid = false;
+  float auditRect[6] = {0, 0, 0, 0, 0, 0};
 
   // ---- D34 形变尺度审计（见 Renderer.h 的 MorphScaleAudit）----
   bool msValid = false;
@@ -127,6 +130,14 @@ bool Renderer::Init() {
 //     照 KI-102 教训：钩子读缓存或自己重算 ⇒ 产品坏了而断言仍报 OK（假绿）。
 void Renderer::AuditContainer(float l, float t, float r, float b, float rx, float ry) {
   if (!impl_) return;
+  // D46：把**第一次**画下的几何完整存一份供探针读回（draws ≥ 2 时以第一份为准，
+  //   因为 geomEqual 已另行断言"若画了多个，它们必须几何一致"）。
+  if (impl_->auditDraws == 0) {
+    impl_->auditRect[0] = l; impl_->auditRect[1] = t;
+    impl_->auditRect[2] = r; impl_->auditRect[3] = b;
+    impl_->auditRect[4] = rx; impl_->auditRect[5] = ry;
+    impl_->auditRectValid = true;
+  }
   const float g[6] = {l, t, r, b, rx, ry};
   if (impl_->auditDraws == 0) {
     for (int i = 0; i < 6; ++i) impl_->auditGeom[i] = g[i];
@@ -251,7 +262,19 @@ void Renderer::resetMorphAuditForTest() {
   if (!impl_) return;
   impl_->auditDraws = 0;
   impl_->auditEqual = true;
-  for (int i = 0; i < 6; ++i) impl_->auditGeom[i] = 0.0f;
+  impl_->auditRectValid = false;
+  for (int i = 0; i < 6; ++i) { impl_->auditGeom[i] = 0.0f; impl_->auditRect[i] = 0.0f; }
+}
+
+// D46：容器几何读回（见 Renderer.h 的 MorphContainerAudit 说明）
+Renderer::MorphContainerAudit Renderer::morphContainerAuditForTest() const {
+  MorphContainerAudit a{};
+  if (!impl_) return a;
+  a.valid = impl_->auditRectValid;
+  a.l = impl_->auditRect[0]; a.t = impl_->auditRect[1];
+  a.r = impl_->auditRect[2]; a.b = impl_->auditRect[3];
+  a.rx = impl_->auditRect[4]; a.ry = impl_->auditRect[5];
+  return a;
 }
 
 void Renderer::Shutdown() {
@@ -399,20 +422,35 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     // ⚠ 必须把几何换成**收起态的块/标签**：展开态下 layout.icon 是锚点格（本机 120px）、
     //   labelRect 为空，直接拿去画会得到"120×120 方块、无标签"的起点（实测像素 8637 vs
     //   收起态 3957）。收起态几何由 LayoutEngine **无条件**产出（collapsedIconRect 等）。
+    // ---- D46：这里**试过**把容器矩形改成 `collapsedIconRect ∪ collapsedLabelRect`，
+    //   结果是**错的、已回退**（如实留痕，免得后人再试一遍）：
+    //     `collapsedLabelRect` 是"标签的**可用槽位**"（D39 起被夹进 95px 方框，实测约 95 宽），
+    //     不是"标签文字的实际包围盒"；与块取并集后容器涨到 ~97x87，而静止收起态的容器是
+    //     **62x83** ⇒ p=0 帧的不透明像素 3977 → **7797**，D43 端点保真当场报红。
+    //   ⇒ 静止收起态用的是**收起布局里的 `layout.icon`**（一个"块∪标签"的**紧**包围盒），
+    //     它既不是块、也不是"块∪标签槽位"。要真正对齐三者，得让 LayoutEngine 额外产出
+    //     "收起态**容器**矩形"这一项（单一真源）；那属下一步的布局改动，本轮先不动。
     s.layout.icon = in.layout.collapsedIconRect;
     s.layout.labelRect = in.layout.collapsedLabelRect;
     // ⚠ 形变**一旦开始就不再画标签**：它是"收起态"的装饰，若随窗口放大，
     //   p≈0.2 会出现一行被放大到巨大的"文件夹"字样压在面板上（实测观感杂乱）。
     //   但 **p=0 必须保留**：那一帧要与收起态**逐字节相同**（探针有硬断言），
     //   所以只在 p 明显大于 0 时才清掉。
-    if (pForLabel > 0.02) {
+    //   ⚠⚠ D46 修正：阈值由 `> 0.02` 改为 **`> 0.0`**。原因（实测，逐帧硬判据抓出）：
+    //     在 p ∈ (0, 0.02] 这段**两趟路径**里，容器是**块**（约 63x63），而标签被画在块**下方**
+    //     ⇒ 标签整个落在玻璃外面（实测 p=2%：容器 63x63、内容 51x78 ⇒ **下边越出 22px**）。
+    //     那正是用户报的"内部没有待在外框里面"在动画最开头那一帧的表现。
+    //   为什么这样改是安全的：`pForLabel > 0.0` 在 **p=0 仍为假** ⇒ 起点帧保留标签，
+    //     D43 的"起点/终点与静止态一致"契约不受影响；而 p>0 起标签交给
+    //     单趟路径的 `LabelAlphaFor(t)` 平滑淡出（两趟路径只覆盖 p ≤ 0.02）。
+    if (pForLabel > 0.0) {
       s.layout.labelRect = RECT{};
       s.label.clear();
       // 容器改由"面板几何"提供（KI-124）：不能**什么都不画** —— 面板趟权重为 0 的那段
       //   （p ∈ (0.02, 0.15)）会整帧没有容器（实测 edgeMin=0、不透明像素 4431→1611），
       //   观感是"玻璃闪一下没了"。画**与面板趟同一个**圆角矩形 ⇒ 两趟重合、合成后仍是一个容器。
       //   （旧写法 s.morphSuppressContainer = true 就是那个缺陷，字段保留以示历史。）
-      s.morphContainerAsPanel = true;
+      if (pForLabel > 0.02) s.morphContainerAsPanel = true;
     }
     return s;
   };
@@ -661,6 +699,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   bool containerConverged = false;        // true ⇒ 该帧用 Identity 画容器
   if (hasFill && in.morphSingleContent && in.morphT > 0.0) {
     const double tt = (in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT);
+    // ---- D46：此处**试过**把收敛目标改成 `collapsedIconRect ∪ collapsedLabelRect`，
+    //   结果是**错的、已回退**（如实留痕，免得后人再试）：
+    //     `collapsedLabelRect` 是"标签的**可用槽位**"（D39 起被夹进 95px 方框，实测 ~95 宽），
+    //     **不是**"标签文字的实际包围盒"。与块取并集后容器在终点涨到约 97x87，
+    //     而不透明像素 3969 → **7846**，D43 端点保真当场报红。
+    //   ⇒ 静止收起态的容器用的是收起布局里的 `layout.icon`（"块∪标签"的**紧**包围盒，62x83），
+    //     它既不等于块、也不等于"块∪标签槽位"。要对齐三者必须让 LayoutEngine 额外产出
+    //     "收起态**容器**矩形"（单一真源）—— 属下一步的布局改动，本轮不做。
+    //   ⚠ 内容越界的问题**不靠**改收敛目标解决，而靠下面"按内容包络撑大容器"（D46 主修法）。
     const RECT blk = in.layout.collapsedIconRect;
     if (blk.right > blk.left && blk.bottom > blk.top && tt < 0.999) {
       // ---- 把"块"映射到**当前窗口** ----
@@ -746,13 +793,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   const D2D1::Matrix3x2F curXf = (hasFill ? fillXf : D2D1::Matrix3x2F::Identity());
 
   if (!in.collapsed) {
-    // ================= 面板 =================
-    // D43：容器收敛时用 **Identity + 已收敛的窗口坐标矩形**画（否则会被 fillXf 重新拉满）
-    drawPanelContainer(containerConverged ? D2D1::Matrix3x2F::Identity() : curXf);
-    // 内容（条目）改用 contentXf：Fill 时与上面相同；Contain/Cover 时是等比+居中（KI-128）
-    rt->SetTransform(hasFill ? contentXf : curXf);
-
     // ================= 条目 =================
+    // ⚠ D46：容器的**绘制调用**已下移到"内容包络算完之后"（见下方 D46 段）——
+    //   否则容器先按收敛尺寸画下，就没机会被撑到"能装下内容"。
     const float iconPx = kIconDip * scale;
     const float tileDip = (float)LayoutEngine::kTileDip * scale;
     // ---- D32：条目偏移必须用**真实格子**的尺寸，不能用固定 pitch ----
@@ -788,27 +831,102 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                             : tileDip;
     const float iconOffY = ExpandedIconOffsetY(cellH, scale);
     const int n = (int)in.items.size();
+
+    // ================= D46：内容包络 → 把容器撑到装得下它 =================
+    // 用户：「內部和外部的速度可以调整一下，尽量让内部始终在外框里面」。
+    //   实测问题（本轮，逐帧量）：形变中段**图标顶部越出玻璃框最多 10px**
+    //     （p40%：容器 124x118、内容 106x100；左-6 上**+10** 右-12 下-28）。
+    //   根因**不是**"容器太小"，而是**容器与内容不同心**：
+    //     · 容器按 `t` 从"窗口"收敛到"收起态的块∪标签"，其**中心**由那两端的中心插值决定；
+    //     · 内容每帧由 MA(收起包围盒→窗口) 与 MB(面板→窗口) 两张映射各自定位后插值，
+    //       其**中心**是另一条轨迹。
+    //     两条轨迹不重合 ⇒ 即使容器"面积够大"，内容仍会从某一侧探出去。
+    //   ⇒ 唯一有保证的做法：**先把内容包络算出来，再把容器撑到包含它**（只扩不缩）。
+    //     这样两端点不受影响（端点上内容本来就在容器内），中途则恒有 内容 ⊆ 容器。
+    //
+    //   ⚠ 几何**只有这一处实现**（`itemBoxAt`）：容器包络与下面的绘制循环共用它 ——
+    //     两处各写一遍必然分叉（KI-102 同族，本项目已多次踩过）。
+    struct Map { float s, ox, oy; };
+    auto mkMap = [&](const RECT& src) -> Map {
+      const D2D1_RECT_F f = ToLocal(src, origin);
+      const float fw = f.right - f.left, fh = f.bottom - f.top;
+      const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
+      const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
+      const float s = (fx < fy) ? fx : fy;
+      Map m;
+      m.s = s;
+      m.ox = ((float)w - fw * s) * 0.5f - f.left * s;
+      m.oy = ((float)h - fh * s) * 0.5f - f.top * s;
+      return m;
+    };
+    const bool morphHere = (in.morphSingleContent && in.morphT > 0.0);
+    const double mt = morphHere ? ((in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT))
+                                : 0.0;
+    // 单趟形变的两张端点映射（起点：收起包围盒 → 窗口；终点：面板 → 窗口）
+    const Map MA = morphHere ? mkMap(in.morphBlockRect) : Map{1.0f, 0.0f, 0.0f};
+    const Map MB = morphHere ? mkMap(in.layout.panel) : Map{1.0f, 0.0f, 0.0f};
+    const RECT cIcon = in.layout.collapsedIconRect;
+    const float tileW = (float)(cIcon.right - cIcon.left);
+    const float tileH = (float)(cIcon.bottom - cIcon.top);
+    const float micro = tileW / 4.0f, mgap = tileW / 24.0f, mpad = tileW / 12.0f;
+    const float mSpan = 3.0f * micro + 2.0f * mgap;
+    const int cnt = (in.layout.itemsOnPage > 0) ? in.layout.itemsOnPage : 9;
+    // 条目 i 在形变期 t 的**图标方框**（窗口坐标）。容器包络与绘制循环都调它。
+    auto itemBoxAt = [&](int i, float* x, float* y, float* sz) {
+      const int col = i % 3, row = i / 3;
+      const float alx = (float)(cIcon.left - origin.left) + mpad + col * (micro + mgap);
+      const float aly = (float)(cIcon.top - origin.top) + (tileH - mSpan) * 0.5f +
+                        row * (micro + mgap);
+      const float apx = MA.s * alx + MA.ox, apy = MA.s * aly + MA.oy;
+      const float asz = micro * MA.s;
+      const RECT cell = in.layout.cells[i];
+      const float blx = (float)(cell.left - origin.left) + iconOffX;
+      const float bly = (float)(cell.top - origin.top) + iconOffY;
+      const float bpx = MB.s * blx + MB.ox, bpy = MB.s * bly + MB.oy;
+      const float bsz = iconPx * MB.s;
+      *x = apx + (bpx - apx) * (float)mt;
+      *y = apy + (bpy - apy) * (float)mt;
+      *sz = asz + (bsz - asz) * (float)mt;
+    };
+    // 只有**收敛帧**需要撑（未收敛时容器 = 面板铺满窗口，内容按面板映射落在其中，不可能越出）
+    if (morphHere && containerConverged && n > 0) {
+      bool have = false;
+      float eL = 0.0f, eT = 0.0f, eR = 0.0f, eB = 0.0f;
+      for (int i = 0; i < cnt && i < 9 && i < n; ++i) {
+        float x = 0.0f, y = 0.0f, sz = 0.0f;
+        itemBoxAt(i, &x, &y, &sz);
+        if (!have) { eL = x; eT = y; eR = x + sz; eB = y + sz; have = true; }
+        else {
+          if (x < eL) eL = x;
+          if (y < eT) eT = y;
+          if (x + sz > eR) eR = x + sz;
+          if (y + sz > eB) eB = y + sz;
+        }
+      }
+      if (have) {
+        // 只扩不缩：容器原本更大时保持原样（端点保真不受影响）
+        if (eL < (float)containerRect.left) containerRect.left = (LONG)std::floor(eL);
+        if (eT < (float)containerRect.top) containerRect.top = (LONG)std::floor(eT);
+        if (eR > (float)containerRect.right) containerRect.right = (LONG)std::ceil(eR);
+        if (eB > (float)containerRect.bottom) containerRect.bottom = (LONG)std::ceil(eB);
+      }
+    }
+
+    // ================= 面板容器 =================
+    // D43：容器收敛时用 **Identity + 已收敛的窗口坐标矩形**画（否则会被 fillXf 重新拉满）
+    drawPanelContainer(containerConverged ? D2D1::Matrix3x2F::Identity() : curXf);
+    // 内容（条目）改用 contentXf：Fill 时与上面相同；Contain/Cover 时是等比+居中（KI-128）
+    rt->SetTransform(hasFill ? contentXf : curXf);
+
     // ---- KI-128 B：形变期走"单一内容趟"（下面的常规条目循环被跳过）----
     // 逐条目把图标矩形从"微预览位"插值到"面板格位"，并让条目名在后段淡入。
     //   坐标系：直接以**窗口坐标**作图（SetTransform(Identity)），两端点各自先经
     //   "等比 contain"映射到窗口 —— 与 KI-128 的 Contain 同一策略，故全程无形变。
-    if (in.morphSingleContent && in.morphT > 0.0) {   // morphT>0 = 本趟确实是"形变单趟"（见 Renderer.h）
-      const double t = (in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT);
-      struct Map { float s, ox, oy; };
-      auto mkMap = [&](const RECT& src) -> Map {
-        const D2D1_RECT_F f = ToLocal(src, origin);
-        const float fw = f.right - f.left, fh = f.bottom - f.top;
-        const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
-        const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
-        const float s = (fx < fy) ? fx : fy;
-        Map m;
-        m.s = s;
-        m.ox = ((float)w - fw * s) * 0.5f - f.left * s;
-        m.oy = ((float)h - fh * s) * 0.5f - f.top * s;
-        return m;
-      };
-      const Map MA = mkMap(in.morphBlockRect);   // 起点：收起态包围盒 → 窗口
-      const Map MB = mkMap(in.layout.panel);     // 终点：面板 → 窗口
+    if (morphHere) {   // morphT>0 = 本趟确实是"形变单趟"（见 Renderer.h）
+      // ⚠ D46：`t` / `MA` / `MB` / `cIcon` / `micro,mgap,mpad,mSpan` / `cnt` / `itemBoxAt`
+      //   全部已在上面（容器包络那一节）算好并复用 —— **不要再声明一份**：
+      //   那会让"容器装得下的内容"与"实际画出的内容"用两套几何，正是要避免的分叉（KI-102 同族）。
+      const double t = mt;
       // ---- D34：单趟路径的尺度审计 ----
       //   ⚠ 这一段**必须也审计**：`morphSingleContent` 开启时会在上面**提前 return**，
       //     若不在这里记录，探针读到的是"上一次走两趟路径时的陈旧值" ⇒ p≤10% 那几帧的
@@ -822,11 +940,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         AuditMorphScale(frameScale, MB.s, frameAspect);
       }
       rt->SetTransform(D2D1::Matrix3x2F::Identity());
-      const RECT cIcon = in.layout.collapsedIconRect;
-      const float tileW = (float)(cIcon.right - cIcon.left);
-      const float tileH = (float)(cIcon.bottom - cIcon.top);
-      const float micro = tileW / 4.0f, mgap = tileW / 24.0f, mpad = tileW / 12.0f;
-      const float mSpan = 3.0f * micro + 2.0f * mgap;
+      (void)tileH; (void)mSpan;
       // ⚠ iconPx / tileDip 复用上面已声明的同名变量（不要再声明一份 —— /W4 会报 C4456 遮蔽）
       // ---- 名称 alpha：**必须由与几何同一个进度驱动**（D41 第一步：时序一致性）----
       //   ⚠⚠ 这里曾经是 `clamp((t − 0.40) / 0.26)` —— 对**同一个 t** 再做一次独立的线性重映射，
@@ -840,21 +954,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       //   ⚠ 仍保留"后段才出现"的**观感意图**（避免一开始就与飞行中的图标抢注意力），
       //     但实现方式改为**对同一 t 的平滑窗**，且窗口边界与"图标已接近落位"挂钩（t≈0.55）。
       const float nameAlpha = NameAlphaFor((double)t);
-      const int cnt = (in.layout.itemsOnPage > 0) ? in.layout.itemsOnPage : 9;
       for (int i = 0; i < cnt && i < 9 && i < n; ++i) {
-        const int col = i % 3, row = i / 3;
-        const float alx = (float)(cIcon.left - origin.left) + mpad + col * (micro + mgap);
-        const float aly = (float)(cIcon.top - origin.top) + (tileH - mSpan) * 0.5f + row * (micro + mgap);
-        const float apx = MA.s * alx + MA.ox, apy = MA.s * aly + MA.oy;
-        const float asz = micro * MA.s;
         const RECT cell = in.layout.cells[i];
-        const float blx = (float)(cell.left - origin.left) + iconOffX;
-        const float bly = (float)(cell.top - origin.top) + iconOffY;
-        const float bpx = MB.s * blx + MB.ox, bpy = MB.s * bly + MB.oy;
-        const float bsz = iconPx * MB.s;
-        const float x = apx + (bpx - apx) * (float)t;
-        const float y = apy + (bpy - apy) * (float)t;
-        const float sz = asz + (bsz - asz) * (float)t;
+        // ⚠ D46：几何走**同一个** `itemBoxAt`（容器包络也用它算）——
+        //   不要在这里再写一遍插值式，否则"撑容器用的内容"与"画出来的内容"会分叉。
+        float x = 0.0f, y = 0.0f, sz = 0.0f;
+        itemBoxAt(i, &x, &y, &sz);
         const RenderItem& it = in.items[(size_t)i];
         if (ComPtr<ID2D1Bitmap> bmp = getIcon(it.iconPng)) {
           rt->DrawBitmap(bmp.Get(), RectF(x, y, x + sz, y + sz), it.missing ? 0.42f : 1.0f,
