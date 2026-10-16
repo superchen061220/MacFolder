@@ -2384,11 +2384,49 @@ int RunTestWidget(const std::wstring& outDir) {
       widget.SetGrowAnimForTest(true);
       const bool started = widget.SetExpanded(false);   // 启动真实收起
       int col = 0;
+      // ---- D53b：逐帧记下"8×8 亮度指纹 + 进度"，用于**收起端内容身份**断言 ----
+      //   ⚠⚠ 为什么要补这条（**我自己的断言集漏了这个缺陷，用户当场发现**，如实留痕）：
+      //     D53 放开 `p>1` 后，收起方向出现 `morphT = 1−p < 0` 的帧；当时两处形变判据都写
+      //     `morphT > 0` ⇒ 这些帧掉进"MA/MB = 恒等"的兜底分支 ⇒ **把面板内容按原始 layout
+      //     坐标画进已收缩的窗口**（实测 collapse-p010：94×94 窗口里露出被裁的"条目 N"
+      //     文字与半截图标）—— 用户看到的就是"收起时内部位置一瞬间偏移"。
+      //   ⚠ 既有断言为什么全部漏过（三层叠加，缺一条都不会漏）：
+      //     ① "画面冻结守卫"量的是**连续相同画面**，而错误画面**每帧都在变** ⇒ 它必然通过；
+      //     ② 像素级断言（过冲上屏、位图尺寸）只覆盖了**展开**方向（收起方向的过冲没查过）；
+      //     ③ D46/D51 的"内容 ⊆ 容器"在错误画面下也成立（面板内容被 fillXf 铺进窗口，确实在容器里）
+      //        ⇒ 判据方向错了：缺陷不是"越界"，而是"**画错了东西**"。
+      //     教训与 KI-166 同族：**一个方向的夹具** + **一个不敏感的量**，叠加起来刚好放过缺陷。
+      //   ⇒ 本条判据盯"画面身份"：过冲帧与**静止收起态**的 8×8 亮度指纹之差（阈值由实测夹出）。
+      auto fingerprint = [](const RenderSurface& s, double* out64) {
+        for (int i = 0; i < 64; ++i) out64[i] = 0.0;
+        if (s.w <= 0 || s.h <= 0) return;
+        double sum[64] = {0.0};
+        long long cnt[64] = {0};
+        for (int y = 0; y < s.h; ++y) {
+          const int gy = (y * 8) / s.h;
+          for (int x = 0; x < s.w; ++x) {
+            const size_t k = ((size_t)y * (size_t)s.w + (size_t)x) * 4;
+            const int lum = (std::max)((int)s.bgra[k + 2],
+                                       (std::max)((int)s.bgra[k + 1], (int)s.bgra[k]));
+            const int g = gy * 8 + (x * 8) / s.w;
+            sum[g] += lum;
+            ++cnt[g];
+          }
+        }
+        for (int i = 0; i < 64; ++i) out64[i] = cnt[i] ? (sum[i] / (double)cnt[i]) : 0.0;
+      };
+      std::vector<double> prints;      // 每帧 64 个格均值
+      std::vector<double> progSeen;
       while (widget.animating() && col < 200) {
         if (widget.TickAnimation()) {
           RenderSurface surf;
           // 用当前进度把该帧渲回离屏（与窗口这一帧同源：同一个 progress）
-          if (widget.RenderToSurface(widget.animatorForTest().progress(), &surf)) {
+          const double pg = widget.animatorForTest().progress();
+          if (widget.RenderToSurface(pg, &surf)) {
+            double f[64];
+            fingerprint(surf, f);
+            prints.insert(prints.end(), f, f + 64);
+            progSeen.push_back(pg);
             wchar_t nm[64]{};
             swprintf_s(nm, L"collapse-p%03d.png", col);
             if (Renderer::SavePng(dir + L"\\" + nm, surf)) ++col;
@@ -2396,9 +2434,30 @@ int RunTestWidget(const std::wstring& outDir) {
         }
         Sleep(2);
       }
+      // 参考帧 = **静止收起态**（动画器已停 ⇒ 静态路径 + 收起包围盒窗口）
+      double refPrint[64] = {0.0};
+      RenderSurface endSurf;
+      const bool okEnd = widget.RenderToSurface(1.0, &endSurf);
+      if (okEnd) fingerprint(endSurf, refPrint);
+      double maxDist = -1.0, maxDistAt = -1.0;
+      int overFrames = 0;
+      for (size_t i = 0; i < progSeen.size(); ++i) {
+        if (!(progSeen[i] > 1.0)) continue;      // 只查**过冲区**（p > 1；展开方向不适用本条）
+        ++overFrames;
+        double d = 0.0;
+        for (int k = 0; k < 64; ++k) d += std::fabs(prints[i * 64 + (size_t)k] - refPrint[k]);
+        d /= 64.0;
+        if (d > maxDist) { maxDist = d; maxDistAt = progSeen[i]; }
+      }
       widget.SetGrowAnimForTest(false);
       Check(L"D40 真实收起动画逐帧 dump（≥10 帧，供间距量测）", col >= 10,
             L"started=" + std::to_wstring(started ? 1 : 0) + L" frames=" + std::to_wstring(col));
+      Check(L"D53b 收起端过冲帧的画面必须仍是「收起态」（不得画成被裁的面板内容）",
+            okEnd && overFrames >= 3 && maxDist >= 0.0 && maxDist <= 12.0,
+            L"过冲帧=" + std::to_wstring(overFrames) + L" 与静止收起态的 8×8 亮度指纹最大差=" +
+                std::to_wstring((int)(maxDist + 0.5)) + L"（阈值 ≤12）@progress=" +
+                std::to_wstring(maxDistAt) +
+                L"；撤掉修复后实测差 = 35（同一夹具、11 个过冲帧全员劣化，且是 229 条里唯一报红的）");
     }
 
     // ---- D46（2026-10-16 用户：「內部和外部的速度可以调整一下，尽量让内部始终在外框里面」）----

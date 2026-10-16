@@ -49,6 +49,22 @@ D2D1_ROUNDED_RECT RoundedLocal(const RECT& r, const RECT& origin, float radius) 
   return D2D1::RoundedRect(ToLocal(r, origin), radius, radius);
 }
 
+// ---- D53b：本帧是否处在**收起端的过冲区**（progress > 1 ⇒ morphT = 1−progress < 0）----
+//   ⚠ 为什么必须单独认它（这是一处**我引入、用户当场发现**的缺陷，如实留痕）：
+//     D53 让 progress 可以 >1（为了让过冲上屏），收起方向于是出现 `morphT < 0` 的帧。
+//     而两处形变判据写的都是 `morphT > 0` ⇒ 这些帧被**踢出形变路径**、落到
+//     "MA/MB = 恒等"的兜底分支 ⇒ 内容按**原始 layout 坐标**画、容器退回"面板铺满窗口"
+//     ⇒ 实测 `collapse-p010`（93×93 窗口）里画的是**被裁掉的面板条目名与图标**
+//     （用户上报的"收起时内部位置一瞬间偏移"）。
+//   ⇒ 收起端的过冲**必须仍走形变路径**：`morphT = clamp(·,0,1) = 0` ⇒ 内容 = 收起端
+//     （微预览 + 标签），`MA = mkMap(收起包围盒)` ⇒ 随窗口**等比**缩放（只是整体小一点点），
+//     容器也随之收敛到块（圆角半径同源）⇒ 全程都是"收起态在呼吸"。
+//   ⚠ 判据用 `morphT < 0`（严格小于）而不是 `<= 0`：两趟路径（blockPass/panelPass）**不设**
+//     morphT（保持 0），若用 `<=` 会把它们的容器也误收敛到块（实测过这个方向，是错的）。
+inline bool IsCollapseOvershoot(const RenderInput& in) {
+  return in.morphReversed && in.morphT < 0.0;
+}
+
 }  // namespace
 
 struct Renderer::Impl {
@@ -708,7 +724,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   RECT containerRect = in.layout.panel;   // 窗口坐标（供画容器 + 审计）
   float radiusDip = (float)kPanelRadiusDip;
   bool containerConverged = false;        // true ⇒ 该帧用 Identity 画容器
-  if (hasFill && in.morphSingleContent && in.morphT > 0.0) {
+  //   ⚠ D53b：条件里必须**并上**"收起端过冲"（见 IsCollapseOvershoot 的说明）——
+  //     否则过冲帧的容器会退回"面板铺满窗口"（半径 kPanelRadiusDip），与内容一起错。
+  if (hasFill && in.morphSingleContent && (in.morphT > 0.0 || IsCollapseOvershoot(in))) {
     const double tt = (in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT);
     // ---- D46：此处**试过**把收敛目标改成 `collapsedIconRect ∪ collapsedLabelRect`，
     //   结果是**错的、已回退**（如实留痕，免得后人再试）：
@@ -870,7 +888,10 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       m.oy = ((float)h - fh * s) * 0.5f - f.top * s;
       return m;
     };
-    const bool morphHere = (in.morphSingleContent && in.morphT > 0.0);
+    //   ⚠ D53b：`morphT < 0`（收起端过冲）也算"在形变路径上"——判据若只写 `morphT > 0`，
+    //     这些帧会掉进下面的恒等兜底分支（MA/MB = 恒等 ⇒ 内容按原始 layout 坐标画），
+    //     实测表现为"收起动画后半段画出被裁的面板内容"（用户上报）。
+    const bool morphHere = (in.morphSingleContent && (in.morphT > 0.0 || IsCollapseOvershoot(in)));
     // ---- D53：mt 允许**大于 1**（形变外推 = 过冲），只夹下界与一个防御上界 ----
     //   ⚠ 旧写法 `clamp(mt, 0, 1)` 让 p>1 时内容停在终点位置、而窗口已按 p 长大
     //     ⇒ "外框在动、内部不动"（正是用户抱怨的"内部没有跟外框一起"的反面）。
