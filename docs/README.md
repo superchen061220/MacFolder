@@ -1,8 +1,10 @@
 # docs/ 索引 —— 哪份是现行、哪份是历史
 
-> **本文用途**：`docs/` 下平铺了 24 份文档、10 个证据目录。新会话（或隔一阵子回来）不必再靠猜。
+> **本文用途**：`docs/` 下平铺了 **17 份 `.md`（含本索引）**、`evidence/` 下 **14 个证据子目录 + 顶层 452 个文件**（计数为 2026-10-17 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
+> **计数怎么复核**：`(Get-ChildItem docs -Filter *.md).Count` · `(Get-ChildItem docs\evidence -Directory).Count` · `(Get-ChildItem docs\evidence -File).Count`。
 > **维护规则**：**每次升版/新增文档时同步本文件**（与 [批次计划-v8 §F.1](MacFolder-工作流程与批次计划-v8.md) 的"改版新建文件"规则配套）。
-> **最后同步**：2026-10-16（**D55 完整独立复检** + **D24–D55 索引同步轮**）：新增证据目录行 `D55-*`；known-issues 范围更新到 **KI-180**。
+> **最后同步**：2026-10-17（**项目文件整理轮**）：头部计数按实测校正（原写"24 份文档、10 个证据目录"，实测 **17 / 14**）；§5 补 **`D36–D54-*`** 证据行；[tools/recheck/README.md](../tools/recheck/README.md) 补 **D 轮夹具节**。
+> 上一处同步 = 2026-10-16（**D55 完整独立复检** + **D24–D55 索引同步轮**）：新增证据目录行 `D55-*`；known-issues 范围更新到 **KI-180**。
 > ✅ 上一处滞后的 **D33–D54 各轮索引同步已在本轮补齐** —— [优化清单](MacFolder-优化清单-v2.md) 新增 **§2.7「D24–D55 各轮入账」**与 **B7c** 行、[README](../README.md) 状态行正文重写到 D55（改前停在 2026-10-15 的 D32 前后）。
 > **⚠ 本目录刻意平铺**：不做子目录分类 —— 实测全库相对 `.md` 链接 **562 条**，其中 docs 内部同级互指 **522 条**、指向仓库根 **41 条**；任何移动都会打断 500+ 条链接。版本链靠**文件名后缀**区分。
 
@@ -86,6 +88,7 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `B4-selftest-out` | B4 自检套件的原始输出（含门禁 0 双向证明） |
 | `B4-bench-out` | 帧时/CPU/工作集采样 |
 | `ANIM-*` | **展开动画轮（2026-10-15）**：`ANIM-grow-real-*`（真机窗口生长）· `ANIM-scale-gate-*`（三支门禁逐轮）· `ANIM-recheck-gate-proof-*` / `ANIM-recheck-report-*`（**独立复检双向证明与报告**）· `ANIM-zoom-models-compare-*.png`（改码前的形态确认图）· **D32 三件**：`B7c-desktop-grid-align-mock-*.png`（改码前对照件，用户据此回"按 A 做"）· `B7c-D32-grid-overlay-*.png`（真渲染帧叠桌面格线）· `ANIM-d32-grid-step-proof-*.log`（**门禁 0：公式层/接线层两类破坏双向证明**）· `B7c-D32-real-machine-*.log`（真机口径核对：读产品日志里的真实 Shell 查询） |
+| `D36-*` … `D54-*` | **D36–D54 各轮证据（2026-10-16 · 逐轮结论见 [优化清单 §2.7.1](MacFolder-优化清单-v2.md)）**：每轮必带 `<Dnn>-gate-proof-*`（**门禁 0 双向证明**）+ 该轮的量测/对照件 —— `D36-inset-models` · `D38-collapse-tail-models` · `D41-timing-curves` · `D42-spring-zeta` · `D43-endpoint-{gap,fixed}` · `D53-{shape-compare,neg-proof,build-deps-proof}` · `D53b-collapse-{before,after}-p010` · `D54F-composition-counter` 与 `D54F-trace-*`（**已弃用判据的留痕**：`cRefresh` 差值不是 vblank 计数）。各轮门禁逐轮日志沿用 `ANIM-scale-gate-dnn*` 前缀 |
 | `D55-*` | **D55 完整独立复检（2026-10-16 · 覆盖 `dd109df` 之后全部 39 个产品提交）**：`D55-recheck-*`（主复检：控制组 + 7 个破坏点 + 逐字节还原核对）· `D55-repeatability-*`（**夹具可重复性对照** —— 同二进制两遍即有 17 张帧不同）· `D55-supplement-b4h-*`（D48 水平收敛的忠实复现）· `D55-recheck-report-*.md`（**报告**）· 三支门禁逐轮 `ANIM-scale-gate-d55{ctl,B1..B7,restore,final}-*` |
 | `D56-*` | **D56 · D55 复检整改轮（2026-10-16）**：`D56-build-warnings-*`（**门禁 #1 的 warning 计数**：全清重建 `0 warning / 0 error`，工具 `tools/recheck/verify-build-warnings.ps1`）· `D56-gate-proof-*`（**验收 + 门禁 0 双向证明**：控制组 236/90/68 → KI-179 破坏报红 → KI-177 破坏报红 5 条 → 收尾回绿；含"删除前后画面逐字节不变 11/11"对照） |
 | `shots` | B1 验收截图（部分因环境限制如实 SKIP） |
