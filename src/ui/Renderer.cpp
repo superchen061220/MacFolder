@@ -888,10 +888,35 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       *y = apy + (bpy - apy) * (float)mt;
       *sz = asz + (bsz - asz) * (float)mt;
     };
+    // 条目 i 在形变期 t 的**名称方框**（窗口坐标）。与绘制循环共用（单一实现）。
+    //   ⚠ D48 补：容器包络此前**只算图标** ⇒ "名称带"可能探出容器
+    //     （实测：D48 把名称按 t 收敛到终态位置后，p=80% 处名称下沿越出容器 10px）。
+    //     名称也是"内部"，必须一起进包络。
+    auto nameBoxAt = [&](int i, float* x, float* y, float* bw, float* bh) {
+      const RECT cell = in.layout.cells[i];
+      const float nameW = cellW - 8.0f * scale;
+      const float nameLines = (float)NameLineCapacity((int)cellW, (int)iconPx, scale);
+      const float avail = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
+      const float need = kNameLineDip * nameLines * scale;
+      float shrink = (avail > 0.0f && need > 0.0f) ? (avail / need) : 1.0f;
+      if (shrink > 1.0f) shrink = 1.0f;
+      if (shrink < 0.55f) shrink = 0.55f;
+      float ix = 0.0f, iy = 0.0f, isz = 0.0f;
+      itemBoxAt(i, &ix, &iy, &isz);
+      const float finalNameX = (float)(cell.left - origin.left) + 4.0f * scale;
+      const float centeredNameX = ix + isz * 0.5f - nameW * 0.5f;
+      const float finalNameTop = (float)(cell.top - origin.top) + iconOffY + iconPx + 4.0f * scale;
+      const float followTop = iy + isz + 4.0f * scale;
+      *x = centeredNameX + (finalNameX - centeredNameX) * (float)mt;
+      *y = followTop + (finalNameTop - followTop) * (float)mt;
+      *bw = nameW;
+      *bh = kNameLineDip * nameLines * scale * shrink;
+    };
     // 只有**收敛帧**需要撑（未收敛时容器 = 面板铺满窗口，内容按面板映射落在其中，不可能越出）
     if (morphHere && containerConverged && n > 0) {
       bool have = false;
       float eL = 0.0f, eT = 0.0f, eR = 0.0f, eB = 0.0f;
+      const bool nameVisible = (NameAlphaFor(mt) > 0.01f);
       for (int i = 0; i < cnt && i < 9 && i < n; ++i) {
         float x = 0.0f, y = 0.0f, sz = 0.0f;
         itemBoxAt(i, &x, &y, &sz);
@@ -901,6 +926,14 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           if (y < eT) eT = y;
           if (x + sz > eR) eR = x + sz;
           if (y + sz > eB) eB = y + sz;
+        }
+        if (nameVisible) {
+          float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
+          nameBoxAt(i, &nx, &ny, &nw, &nh);
+          if (nx < eL) eL = nx;
+          if (ny < eT) eT = ny;
+          if (nx + nw > eR) eR = nx + nw;
+          if (ny + nh > eB) eB = ny + nh;
         }
       }
       if (have) {
@@ -971,8 +1004,34 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         }
         if (nameAlpha > 0.01f && !it.name.empty()) {
           const float nameW = cellW - 8.0f * scale;
-          const float nameX = x + sz * 0.5f - nameW * 0.5f;   // 名称居中于**插值后**的图标
-          const float nameTop = y + sz + 4.0f * scale;
+          // ---- D48（2026-10-16 用户：「展开到完全展开停止的一瞬间，内部的文字会出现一瞬间
+          //   小范围的移动」）**端点对齐**。实测（末个形变帧 p=0.998 vs 静止态）：
+          //     文字整体偏 **dx=−3px / dy=+5px**；下一帧（p≥0.999 走静止路径）回到 0
+          //     ⇒ 交接那一帧文字**跳了一下**，正是用户看到的现象。
+          //   两处根因（都在"形变路径自己另写了一套"）：
+          //     ① **水平**：形变路径 `nameX = x + sz/2 − nameW/2`（居中于飞行中的图标），
+          //        静止路径 `nameX = cellX + 4·scale`（格内左对齐）。t=1 时两者差
+          //        `iconOffX + iconPx/2 − nameW/2 − 4·scale` = 2.5px（本机 120dpi）。
+          //     ② **垂直**：静止路径调了 `SetLineSpacing(UNIFORM, …)`，形变路径**没调**
+          //        ⇒ 行距/基线不同 ⇒ 文字在框内的纵向落点差 ~5px。
+          //   ⇒ 修法：水平**按 t 收敛到静止路径的那个式子**（飞行中仍居中于图标，端点精确相等）；
+          //     垂直**补上与静止路径同一句 SetLineSpacing**（不是"也写一个差不多的"——
+          //     参数逐字相同，见下）。
+          //   ⚠ 为什么不干脆统一成"两边都左对齐"：飞行中图标位置每帧在变，
+          //     居中于图标才是形变期该有的观感；而端点必须与静止态逐字节一致。两者用插值兼得。
+          const float finalNameX = (float)(cell.left - origin.left) + 4.0f * scale;
+          const float centeredNameX = x + sz * 0.5f - nameW * 0.5f;
+          const float nameX = centeredNameX + (finalNameX - centeredNameX) * (float)t;
+          // 纵向同样**双重收敛**（D48 第二轮修正，实测抓出）：
+          //   只写 `nameTop = y + sz + 4·scale`（跟随飞行中的图标）是不够的 ——
+          //   末个形变帧 t=0.997 时图标本身还差 0.3% 没到位，而纵向飞行距离 Δy≈300px
+          //   ⇒ 残差 0.3%×300 ≈ **0.9px**，正好把文字整体顶上去 1px（实测质心 dy = −1.000）。
+          //   （水平方向因为已经对 `finalNameX` 做了一次收敛，残差被压到 0.3%×0.3% ⇒ 可忽略。）
+          //   ⇒ 纵向照做一次：先跟随图标，再按 t 收敛到静止路径的那个式子。
+          //     两步收敛后残差 ≈ 0.3%×0.3%×Δ ≈ **0.003px**，端点真正重合。
+          const float finalNameTop = (float)(cell.top - origin.top) + iconOffY + iconPx + 4.0f * scale;
+          const float followTop = y + sz + 4.0f * scale;
+          const float nameTop = followTop + (finalNameTop - followTop) * (float)t;
           ComPtr<IDWriteTextLayout> lay;
           // 同常规路径：形变期的条目名也按格高定行数（方形口径下降为 1 行，不越出格底）
           const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
@@ -985,6 +1044,11 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                                                         impl_->nameFormat.Get(), nameW,
                                                         kNameLineDip * (float)nameLines * scale * nameShrinkM,
                                                         lay.GetAddressOf()))) {
+            // ⚠ D48：这一句原先**只在静止路径有**，是文字纵向跳 5px 的直接原因。
+            //   参数逐字抄自静止路径（见下方同名调用），改一处必须改两处。
+            lay->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                                kNameLineDip * scale * nameShrinkM,
+                                kNameLineDip * scale * nameShrinkM * 0.8f);
             ComPtr<IDWriteInlineObject> ell;
             if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
                                                                     ell.GetAddressOf()))) {
@@ -993,6 +1057,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
             }
             brush->SetColor(Rgba(255, 255, 255, nameAlpha * (it.missing ? 0.60f : 1.0f)));
             rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), lay.Get(), brush.Get());
+
           }
         }
       }
@@ -1119,6 +1184,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           }
           brush->SetColor(Rgba(255, 255, 255, it.missing ? 0.60f : 1.0f));
           rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout.Get(), brush.Get());
+
         }
       }
     }

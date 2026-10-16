@@ -1,0 +1,21 @@
+=== D48 gate proof at 2026-10-16 21:17:54 ===
+
+--- 控制组 ---
+  test-widget: exit=0 checks=214 fail=0
+  [OK] 控制组全绿
+
+--- P1 去掉水平收敛（形变期只按"居中于图标"定位） ---
+  注入完成：sha256 2D0618326000 -> C039FDD5B679
+  构建成功
+  test-widget: exit=2 checks=214 fail=1
+      FAIL D48 形变末帧文字相对图标的位置 == 静止展开态（≤0.6px，不跳）  有效格=1 空=0 最大偏移=2.429290px（dx=2.429290 dy=0.752383）（修复前实测 水平 3.3px / 垂直 5.0px）
+  [OK] 破坏被抓到，且命中指定断言（含「D48」）
+  还原：sha256 逐字节一致
+
+--- 还原后 ---
+  test-widget: exit=0 checks=214 fail=0
+  [OK] 还原后回绿
+
+  Renderer.cpp  2D061832600087DB69DE44CA8F58EAE5D44DD27F3A6D282E9DEF6E740218E327
+
+=== RESULT: PROOF PASS（失败计 0）===

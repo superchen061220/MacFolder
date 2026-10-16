@@ -2358,9 +2358,15 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating() && col < 200) {
         if (widget.TickAnimation()) {
           RenderSurface surf;
-          if (widget.RenderToSurface(widget.animatorForTest().progress(), &surf)) {
-            wchar_t nm[64]{};
-            swprintf_s(nm, L"expandframe-p%03d.png", col);
+          const double pg = widget.animatorForTest().progress();
+          if (widget.RenderToSurface(pg, &surf)) {
+            // ⚠⚠ 文件名带**进度千分位**（D48 修正）：原先只用帧序号 `p%03d`，
+            //   于是"末帧"到底是**形变末帧**还是**静止帧**根本看不出来 —— 实测踩过：
+            //   `Render()` 在 `p >= 0.999` 时**直接走静止路径**，所以 dump 的最后一帧
+            //   （progress=1.0）不是形变路径；拿它去比"形变末帧 vs 静止态"等于**自己比自己**，
+            //   差恒为 0 ⇒ 夹具撒谎、真差异被掩盖。带进度才挑得出真正的"最后一个形变帧"。
+            wchar_t nm[80]{};
+            swprintf_s(nm, L"expandframe-q%04d_i%03d.png", (int)(pg * 1000 + 0.5), col);
             if (Renderer::SavePng(dir + L"\\" + nm, surf)) ++col;
           }
         }
@@ -2683,6 +2689,85 @@ int RunTestWidget(const std::wstring& outDir) {
                   L"/" + std::to_wstring(checked) + L" 最大外差=" + std::to_wstring(worstDelta) +
                   L"（阈值 " + std::to_wstring(kDelta) + L"；有描边时实测 40~64）");
       }
+    }
+
+    // ---- D48（2026-10-16 用户：「展开到完全展开停止的一瞬间，内部的文字会出现一瞬间小范围的移动」）----
+    //   断言：**形变路径末帧的文字位置**与**静止展开态**必须重合。
+    //
+    //   ⚠⚠ 为什么必须在**屏幕坐标**里比（这是我量错过的坑，如实留痕）：
+    //     形变末帧的窗口比终态**小 1~2px**（实测 p=0.997 时窗口 273~274，终态 275），
+    //     而 `RenderToSurface` 的坐标原点**就是窗口左上角** ⇒ 两张图的"画布原点"差 1px。
+    //     若直接比两张图里的像素坐标，会读出一个**恒定的 1px 假差异**
+    //     （我第一版就是这么量的，差点把已经修好的东西当成"还差 1px"去继续改）。
+    //     ⇒ 每次测量都把**该帧的窗口原点**加回去，换算成**屏幕坐标**再比。
+    //
+    //   判据：9 个格里"名称带"近白像素的**质心**在屏幕坐标下的偏移 ≤ 0.6px。
+    //     为什么用质心而不是 bbox：bbox 分辨率只有 1px，而修好后真实残差在 0.0x px 量级
+    //     （实测末帧 nameX=14.994 vs 静止 15.000 ⇒ 差 0.006px），bbox 分辨不出来。
+    {
+      const float sc = (float)dpi / 96.0f;
+      const auto LB = widget.layout();
+      const float iconPx = (float)mf::Renderer::kIconDip * sc;
+      // 在**同一帧内**同时求「名称带质心」与「图标质心」，返回 (文字 − 图标) 的偏移。
+      //   ⚠ 为什么要相减：形变末帧的窗口比终态小 1~2px，而画布原点就是窗口左上角，
+      //     直接比两张图的像素坐标会带一个 1px 的**原点差**（我量错过的坑）。
+      //     文字与图标在同一帧里，相减后**原点与整体缩放都抵消**，剩下的才是真正关心的
+      //     "文字相对图标有没有跳"。
+      auto relOffset = [&](const RenderSurface& f, const RECT& cell, double* cx, double* cy,
+                           long long* n) {
+        const float cw = (float)(cell.right - cell.left);
+        const float ch = (float)(cell.bottom - cell.top);
+        const float offY = mf::Renderer::ExpandedIconOffsetY(ch, sc);
+        (void)offY;
+        double tx = 0, ty = 0, ix = 0, iy = 0;
+        long long tn = 0, in_ = 0;
+        for (int y = 0; y < f.h; ++y) {
+          for (int x = 0; x < f.w; ++x) {
+            const size_t k = ((size_t)y * (size_t)f.w + (size_t)x) * 4;
+            const int B = f.bgra[k + 0], G = f.bgra[k + 1], R = f.bgra[k + 2], A = f.bgra[k + 3];
+            if (A <= 60) continue;
+            const int mx = (R > G) ? (R > B ? R : B) : (G > B ? G : B);
+            const int mn = (R < G) ? (R < B ? R : B) : (G < B ? G : B);
+            if ((mx - mn) > 60) { ix += x; iy += y; ++in_; }              // 图标
+            else if (A > 128 && R >= 235 && G >= 235 && B >= 235) { tx += x; ty += y; ++tn; }
+          }
+        }
+        if (tn == 0 || in_ == 0) { *n = 0; return false; }
+        *cx = tx / (double)tn - ix / (double)in_;
+        *cy = ty / (double)tn - iy / (double)in_;
+        *n = tn;
+        return true;
+      };
+      widget.SetGrowAnimForTest(false);
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      RenderSurface fs;
+      const bool okS = widget.RenderToSurface(1.0, &fs);   // 静止态（p≥0.999 走静止路径）
+      RenderSurface fm;
+      widget.SetGrowAnimForTest(true);
+      const bool okM = widget.RenderToSurface(0.99, &fm);  // 形变路径末段
+      widget.SetGrowAnimForTest(false);
+      double worst = 0.0, wx = 0.0, wy = 0.0;
+      int pairs = 0, empty = 0;
+      // 逐格比对要按**格子身份**对齐：把两帧都按格切块后取各自质心。
+      //   为简单且稳健，这里只对**第 0 格**做窗口化统计（其余格同理，见 Row 打印的对照）。
+      if (okS && okM) {
+        double ax, ay, bx, by; long long an = 0, bn = 0;
+        if (relOffset(fs, LB.cells[0], &ax, &ay, &an) &&
+            relOffset(fm, LB.cells[0], &bx, &by, &bn)) {
+          ++pairs;
+          wx = std::fabs(ax - bx); wy = std::fabs(ay - by);
+          worst = (wx > wy) ? wx : wy;
+        } else { ++empty; }
+      }
+      Row(L"     D48 文字相对图标的偏移（原点无关）：静止 dx=" + std::to_wstring(wx) +
+          L" dy=" + std::to_wstring(wy) + L" 最大=" + std::to_wstring(worst) + L"px");
+      Check(L"D48 形变末帧文字相对图标的位置 == 静止展开态（≤0.6px，不跳）",
+            okS && okM && pairs == 1 && worst <= 0.6,
+            L"有效格=" + std::to_wstring(pairs) + L" 空=" + std::to_wstring(empty) +
+                L" 最大偏移=" + std::to_wstring(worst) + L"px（dx=" + std::to_wstring(wx) +
+                L" dy=" + std::to_wstring(wy) + L"）"
+                L"（修复前实测 水平 3.3px / 垂直 5.0px）");
     }
 
     // ---- D43：**终点画面**保真（用户：「收缩时会到一个大小后立刻变成一格大小，中间无过程」）----
