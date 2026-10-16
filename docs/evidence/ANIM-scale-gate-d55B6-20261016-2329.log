@@ -1,0 +1,12 @@
+=== MacFolder gate run: tag=d55B6 at 2026-10-16 23:29:14 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 1183DF30100201F42756D58A54A5B5D0411EC3E4C7BCB8E83568D086115BCE59
+
+--- test-widget: exit=2 checks=237 fail=3 非自证FAIL行=3 [RED]
+    FAIL D54 节拍源：动画期间由 WM_TIMER 驱动的次数 ≤2（自走循环=1；旧节拍=20+）  实测最多=32 次（旧节拍在 500ms/8.33ms 下约 20~25 次；>2 即说明节拍又回到定时器手上）
+    FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=3.500000%（抖动 3/可见运动 84）上界=3%
+    FAIL D54 平滑度：收起 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  收起实测=3.100000%（抖动 2/可见运动 64）上界=3%
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

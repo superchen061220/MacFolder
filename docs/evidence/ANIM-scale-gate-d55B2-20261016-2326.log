@@ -1,0 +1,10 @@
+=== MacFolder gate run: tag=d55B2 at 2026-10-16 23:26:53 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = C42F54FE8955AABF7D0CF0160A0B178AB2935A253B8205D754C462633D0F009E
+
+--- test-widget: exit=2 checks=237 fail=1 非自证FAIL行=1 [RED]
+    FAIL D53b 收起端过冲帧的画面必须仍是「收起态」（不得画成被裁的面板内容）  过冲帧=11 与静止收起态的 8×8 亮度指纹最大差=35（阈值 ≤12）@progress=1.011034；撤掉修复后实测差 = 35（同一夹具、11 个过冲帧全员劣化，且是 229 条里唯一报红的）
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

@@ -15,6 +15,16 @@
 > ③ **dwm-backdrop 探针判定不可复现**（同机连跑 6 次得 4×未判定 / 2×两种层级都有差异），
 > 故「backdrop 不生效」及其归因**仍是【推断】**，不得当实测结论引用。
 > 详见 [known-issues §10](docs/known-issues.md) KI-049…KI-054 与证据 [B1-RECHECK-defects](docs/evidence/B1-RECHECK-defects-20261012-1914.log) / [B1-RECHECK-fixes](docs/evidence/B1-RECHECK-fixes-20261012-1915.log)。
+>
+> 🔍 **D55 完整独立复检（2026-10-16 · 用户选定 A 档）**：上一次独立复检自述覆盖 6 个提交、**git 事实是 14 个** ⇒
+> **33 个产品提交从未被独立复检**（10-15 的 19 个 + 10-16 的 25 个中扣掉已覆盖的）。本轮四段式结论：
+> 控制组 **237/90/68 全绿**、**5 个破坏点如期被指定断言抓到**、**2 个真实覆盖缺口** ——
+> **KI-177**（`morphContainerAsPanel` 只作用于两趟路径、**产品路径不可达**，KI-121 那条断言采样全在单趟路径 ⇒ 该缺陷可被完整重新引入而门禁全绿）、
+> **KI-179**（D54 顺带修的 `WM_PAINT` 中途重绘**无任何断言**），另有 **KI-176**（门禁 #1「`/W4` 无新增警告」长期未复核：
+> 全量重建 **19 条 warning**、其中产品代码 4 条，归因 `dd109df`）、**KI-178**（夹具落盘帧跨运行不稳定）。
+> 报告：[D55-recheck-report](docs/evidence/D55-recheck-report-20261016.md) · 登记：[known-issues §49](docs/known-issues.md)。
+> ⚠ **本状态行的详细进度正文停留在 2026-10-15**（D32 前后）：D33–D54 的逐轮记录见 known-issues §34–§48；
+> 状态行/优化清单/docs 索引的完整同步尚未做（等你决定，见 D55 报告 §8）。
 
 | 项 | 值 |
 |---|---|
@@ -24,7 +34,7 @@
 | 构建 | CMake + Ninja（VS 18 自带，**零新装**） |
 | 交付形态 | 免安装单文件 `MacFolder.exe`（可选安装器） |
 | 许可证 | **MIT**（根 [LICENSE](LICENSE) 已提交，全文完整；权利主体沿用 `MacFolder <macfolder@local>`，见 [KI-022](docs/known-issues.md)；第三方库 MIT 见 `third_party/liquid-glass/LICENSE`） |
-| 下一步 | **B4 收尾（试用停等点）→ B5 拖放与排序（M3b）→ B6（持久化与多文件夹）→ B6b（设置面板，v6 新增）** |
+| 下一步 | **D55 复检后待你裁决的 3 项**（KI-176 warning 清零 / KI-177 容器字段去留 / KI-179 补 `WM_PAINT` 断言）→ 之后按批次计划 v8 走 **B5 拖放与排序（M3b）→ B6（持久化与多文件夹）→ B6b（设置面板）** |
 
 ## 设计文档
 

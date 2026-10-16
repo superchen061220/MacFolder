@@ -1,0 +1,11 @@
+=== MacFolder gate run: tag=d55B3 at 2026-10-16 23:27:29 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 1FC198CC683261F5AB2A9148A65A874F0F64C6ADD562C8E0951FE826997F1FF5
+
+--- test-widget: exit=2 checks=237 fail=2 非自证FAIL行=2 [RED]
+    FAIL D50 形变全程容器落在窗口内（越出 ≤1px，含 1px 描边的半个像素）  最大越出=10px @ p=56%（左10 上-13 右1 下-1）窗口=196x196（修复前左侧实测越出 10px）
+    FAIL D51 右侧角落：形变全程容器不越出窗口（左边界尤甚）  采样=50 越窗 左=110 上=0 右=1 下=1px（首帧越左 p=92%）窗口=(1805,259)-(1900,354) 95x95
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: RED (有门禁报红) ===

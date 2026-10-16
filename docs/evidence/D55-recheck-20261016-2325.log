@@ -1,0 +1,135 @@
+=== MacFolder D55 独立复检（覆盖「上次复检之后未复检的产品提交」）at 2026-10-16 23:25:13 ===
+
+复检范围（以 git 事实定，不采信自述）：
+  上一次独立复检 = docs/evidence/ANIM-recheck-report-20261015.md（2026-10-15 18:28~18:49）
+  该边界之后触及 src/ 的产品提交 = 39 个（上一次复检只覆盖了其中 6 个）
+
+本轮破坏点（全部落在从未独立复检的提交上）：
+  B1  [CAUGHT]  13824be + KI-124（D54 前置）  ->  期望：形变全程容器在场
+  B2  [CAUGHT]  ef43c5d（KI-172 收起端过冲帧）  ->  期望：D53b 收起端过冲帧
+  B3  [CAUGHT]  cc82dc4（D50/D51 KI-165 容器夹回窗口）  ->  期望：D51 右侧角落
+  B4  [CAUGHT]  b45a47c（D48 KI-161..163 文字端点）  ->  期望：D48 形变末帧文字
+  B5  [CAUGHT]  1bdd9bd（D24 块在格口内水平居中）  ->  期望：块在格口内水平居中
+  B6  [CAUGHT]  48dae8f（D54 KI-173 自走 vsync 节拍）  ->  期望：D54 节拍源
+  B7  [GAP]  48dae8f（D54 顺带修：WM_PAINT 按当前进度）  ->  期望：(探测项，无期望断言)
+
+开工快照（源码 sha256，收尾必须逐字节一致）：
+  src\ui\FolderWindow.cpp  22466391B72F3CCAEEFDB681A99ADE485368816D66B702D764F8CD059BE6A786
+  src\ui\LayoutEngine.cpp  BFD3125B8CDF7491BAA7D4020AC3D75E1E83FE5635A0AEFFB7066B206A0D1694
+  src\ui\Renderer.cpp  BBB944EB6B8EF8B2D4BA2F2D698B3D0489BCCFBB1BC234BAE18700F5FF939523
+
+工作树（src/）: 
+
+--- ①-a 全清重建（KI-171：先 clean，确保依赖跟踪与陈旧二进制都不是变量）---
+  ninja -t clean: exit=1
+--- ①-b 控制组构建（未注入任何破坏）---
+  build: exit=0  exe=05E70F139EF4  C:\Users\19155\Desktop\MacFolder\src\probe\ProbeWidget.cpp(3329): warning C4189: ��iconPx��: �ֲ������ѳ�ʼ���������� / [31/32] Linking CXX executable bin\MacFolder.exe / [3/3] dependency self-check OK / [OK] build succeeded
+--- ①-c 控制组三支门禁（应全绿）---
+  --- test-widget: exit=0 checks=237 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+  [OK] 控制组全绿（说明下列判据不是"永远红"）
+
+  I-1 端点帧逐字节对照（观测项）: p=0 vs 收起态 = <缺文件> · p=1 vs 展开完成 = <缺文件>
+
+--- B1 · 13824be + KI-124（D54 前置） ---
+  破坏理由：上一轮复检的 GAP（KI-121）在本提交补了断言 —— 本轮验"补的断言真的能抓"
+  注入完成：src\ui\Renderer.cpp sha256 BBB944EB6B8E -> 9BD2F0BE1E1D
+  构建成功  exe=0D79D90391F0
+  --- test-widget: exit=0 checks=237 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+  [FAIL] 破坏未被抓到（三支门禁仍全绿）—— 断言对该缺陷不敏感
+  还原：sha256 逐字节一致
+
+--- B2 · ef43c5d（KI-172 收起端过冲帧） ---
+  破坏理由：用户当场发现的回归；其 8x8 亮度指纹断言从未被独立反证
+  注入完成：src\ui\Renderer.cpp sha256 BBB944EB6B8E -> FA49974A8F3C
+  构建成功  exe=C42F54FE8955
+  --- test-widget: exit=2 checks=237 fail=1 非自证FAIL行=1 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+          FAIL D53b 收起端过冲帧的画面必须仍是「收起态」（不得画成被裁的面板内容）  过冲帧=11 与静止收起态的 8×8 亮度指纹最大差=35（阈值 ≤12）@progress=1.011034；撤掉修复后实测差 = 35（同一夹具、11 个过冲帧全员劣化，且是 229 条里唯一报红的）
+  [OK] 指定断言如期报红：1 条命中「D53b 收起端过冲帧」（本轮非自证 FAIL 行共 1 条）
+  还原：sha256 逐字节一致
+
+--- B3 · cc82dc4（D50/D51 KI-165 容器夹回窗口） ---
+  破坏理由：用户要求"亲自去右侧角落试"才补上的夹具；本破坏即复现"左侧像被裁了一样"
+  注入完成：src\ui\Renderer.cpp sha256 BBB944EB6B8E -> 3DF989CC7E81
+  构建成功  exe=1FC198CC6832
+  --- test-widget: exit=2 checks=237 fail=2 非自证FAIL行=2 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+          FAIL D50 形变全程容器落在窗口内（越出 ≤1px，含 1px 描边的半个像素）  最大越出=10px @ p=56%（左10 上-13 右1 下-1）窗口=196x196（修复前左侧实测越出 10px）
+          FAIL D51 右侧角落：形变全程容器不越出窗口（左边界尤甚）  采样=50 越窗 左=110 上=0 右=1 下=1px（首帧越左 p=92%）窗口=(1805,259)-(1900,354) 95x95
+  [OK] 指定断言如期报红：1 条命中「D51 右侧角落」（本轮非自证 FAIL 行共 2 条）
+  还原：sha256 逐字节一致
+
+--- B4 · b45a47c（D48 KI-161..163 文字端点） ---
+  破坏理由：破坏"末帧纵向收敛到静止式" ⇒ 复现用户报的"展开停止一瞬间文字小幅移动"
+  注入完成：src\ui\Renderer.cpp sha256 BBB944EB6B8E -> E15CC92C12D5
+  构建成功  exe=2F15461BB66B
+  --- test-widget: exit=0 checks=237 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+  [FAIL] 破坏未被抓到（三支门禁仍全绿）—— 断言对该缺陷不敏感
+  还原：sha256 逐字节一致
+
+--- B5 · 1bdd9bd（D24 块在格口内水平居中） ---
+  破坏理由：最早一个从未复检的用户上报轮（"应该吸附在网格中间而不是右上"）
+  注入完成：src\ui\LayoutEngine.cpp sha256 BFD3125B8CDF -> B4AD6B1D34A6
+  构建成功  exe=5FA52F01BBB2
+  --- test-widget: exit=2 checks=237 fail=8 非自证FAIL行=8 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+          FAIL 块在格口内水平居中（左留白 = (格口−块)/2）  实测左留白=0 期望=17（格口=95 块=60 anchor.x=190 icon.left=190）
+          FAIL 标签中心 == 块中心（不因靠边夹取而偏移）  标签=(190,285) 中心=237 块中心=220
+          FAIL 块矩形在窗口内水平居中（D24）  icon=(190,264)-(250,324) 60x60 widget=(190,259)-(285,354) 95x95
+          FAIL 贴左时标签中心 == 块中心（恒等式，任何 anchor.x 都成立）  anchor.x=2 标签=(2,97) 块=(2,62)
+          FAIL 贴左时块仍在格口内水平居中  左留白=0 期望=17
+          FAIL D39 贴左时标签左右留白相等且中心对准块（夹取会破坏该等式）  标签宽=95 标签左距窗=0 右距窗=0 标签中心=49 块中心=32
+          FAIL 布局锚点跟着拖动走 (+120,+60)，块保持格内居中  anchorBefore=(200,200) anchorAfter=(320,260) icon=(320,268)-(380,328) 60x60 期望左留白=17 上留白=8
+          FAIL D48 形变末帧文字相对图标的位置 == 静止展开态（≤0.6px，不跳）  有效格=1 空=0 最大偏移=0.799712px（dx=0.021051 dy=0.799712）（修复前实测 水平 3.3px / 垂直 5.0px）
+  [OK] 指定断言如期报红：1 条命中「块在格口内水平居中」（本轮非自证 FAIL 行共 8 条）
+  还原：sha256 逐字节一致
+
+--- B6 · 48dae8f（D54 KI-173 自走 vsync 节拍） ---
+  破坏理由：复检窗口内**最新**的一次结构性改动；独立复现其节拍源判据
+  注入完成：src\ui\FolderWindow.cpp sha256 22466391B72F -> 36F5CA2DEF32
+  构建成功  exe=1183DF301002
+  --- test-widget: exit=2 checks=237 fail=3 非自证FAIL行=3 [RED]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+          FAIL D54 节拍源：动画期间由 WM_TIMER 驱动的次数 ≤2（自走循环=1；旧节拍=20+）  实测最多=32 次（旧节拍在 500ms/8.33ms 下约 20~25 次；>2 即说明节拍又回到定时器手上）
+          FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=3.500000%（抖动 3/可见运动 84）上界=3%
+          FAIL D54 平滑度：收起 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  收起实测=3.100000%（抖动 2/可见运动 64）上界=3%
+  [OK] 指定断言如期报红：1 条命中「D54 节拍源」（本轮非自证 FAIL 行共 3 条）
+  还原：sha256 逐字节一致
+
+--- B7 · 48dae8f（D54 顺带修：WM_PAINT 按当前进度） ---
+  破坏理由：D54 顺带修的隐患（动画中途 WM_PAINT 把终态画进中间态窗口）**没有任何断言** —— 覆盖探针
+  注入完成：src\ui\FolderWindow.cpp sha256 22466391B72F -> E9311E8BCAEB
+  构建成功  exe=C7A026849C5F
+  --- test-widget: exit=0 checks=237 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+  [GAP] 覆盖探针：**无任何断言报红** ⇒ 该缺陷可被完整重新引入而门禁无反应（须登记）
+  还原：sha256 逐字节一致
+
+--- ④ 收尾重建（应回绿）---
+  build: exit=0  exe=AA8C0B9627CB  [1/3] Building CXX object CMakeFiles\MacFolder.dir\src\ui\FolderWindow.cpp.obj / [2/3] Linking CXX executable bin\MacFolder.exe / [3/3] dependency self-check OK / [OK] build succeeded
+  --- test-widget: exit=0 checks=237 fail=0 非自证FAIL行=0 [OK]
+  --- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+  --- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+  [OK] 还原后三支门禁回绿
+
+  I-1 端点帧逐字节对照（观测项）: p=0 vs 收起态 = <缺文件> · p=1 vs 展开完成 = <缺文件>
+
+--- 源码还原总核对（逐字节）---
+  src\ui\FolderWindow.cpp  22466391B72F3CCAEEFDB681A99ADE485368816D66B702D764F8CD059BE6A786  [一致]
+  src\ui\LayoutEngine.cpp  BFD3125B8CDF7491BAA7D4020AC3D75E1E83FE5635A0AEFFB7066B206A0D1694  [一致]
+  src\ui\Renderer.cpp  BBB944EB6B8EF8B2D4BA2F2D698B3D0489BCCFBB1BC234BAE18700F5FF939523  [一致]
+  git status --porcelain -- src/ : 干净
+  [OK] 工作树逐字节还原
+
+=== RESULT: PROOF FAIL（硬失败 2 · 覆盖缺口 1）===
