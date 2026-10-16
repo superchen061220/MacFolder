@@ -1,0 +1,18 @@
+=== D54F · DwmGetCompositionTimingInfo().cRefresh 语义实测（KI-174 的证据） ===
+时间：2026-10-16 23:09:30
+复现：pwsh -NoProfile -File tools\recheck\run-d54-composition-counter.cmd
+   （源码 tools\recheck\d54-composition-counter.cpp，ASCII-only；cl.exe 在代码页 936 下会误读非 ASCII 字节）
+结论：cRefresh 是**按需合成**计数，不是 vblank 计数 ⇒ "差值 = 上屏保持帧数"是假判据（门禁 0 反向破坏下恒为 1）。
+原始输出：
+---
+qpcRefreshPeriod = 8.349 ms
+[1] idle 300ms          : cRefresh 3 -> 4 (delta 1; per-vblank would be ~36)
+[2] DwmFlush x30 tight  : 242.9 ms elapsed, cRefresh delta 1
+[3] DwmFlush+Sleep x30  : cRefresh delta 1
+
+How to read:
+  [1] delta ~36 => cRefresh ticks per vblank => it CAN serve as a present-hold metric.
+  [1] delta 0 (while [2] ~30) => DEMAND-DRIVEN composition counter => the D54
+      present-hold metric was FAKE (always 1) and had to be replaced by the
+      frame-interval distribution.
+--- exit 0 ---

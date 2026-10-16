@@ -97,6 +97,11 @@ class FolderWindow {
     framesInWindow_ = 0; overBudgetFrames_ = 0; maxFrameMs_ = 0.0;
     sumFrameMs_ = 0.0; sumIntervalMs_ = 0.0; intervalCount_ = 0;
     sumWorkMs_ = 0.0; sumFlushMs_ = 0.0;
+    // D54：逐帧样本也清。**两处都要清**（这里与 ResetFrameIntervalStats）：
+    //   产品在 SetExpanded/SetPage 里两个都会调，而探针只调其中一个 ——
+    //   只清一处会让样本跨动画串段，把上一段的尾巴算进本段（KI-166 同族夹具盲区）。
+    frameSampleCount_ = 0;
+    timerWakeDrives_ = 0;   // D54：节拍源计数同源清零（见 timerWakeDrivesForTest）
   }
   long long framesInWindow() const { return framesInWindow_; }
   long long overBudgetFrames() const { return overBudgetFrames_; }
@@ -110,8 +115,42 @@ class FolderWindow {
     maxFrameIntervalMs_ = 0.0;
     prevFrameStartMs_ = 0.0;
     hasPrevFrameStart_ = false;
+    frameSampleCount_ = 0;   // D54：逐帧样本与间隔统计同源，一起清（见 frameSample 说明）
   }
   double maxFrameIntervalMs() const { return maxFrameIntervalMs_; }
+
+  // ---- D54（2026-10-16 用户：「让它每一帧都能平滑过渡」）：**逐帧原始样本**导出 ----
+  // 为什么必须导出**逐帧原始数据**，而不是继续用"平均间隔 / 最大间隔"两个汇总值：
+  //   D52 的教训已写进 known-issues §46 的更正段 —— 平均间隔 10ms 在"抖动节拍"与
+  //   "均匀节拍"下**都可能出现**，它区分不了两者；能区分的是**分布**。本轮新增的判别量
+  //   （探针侧算）全都得从逐帧序列来：发帧间隔的**长间隔占比 / 均值 / P90** 与相邻帧位移比。
+  //
+  //   ⚠⚠ 曾经想在这里记 `DwmGetCompositionTimingInfo().cRefresh`，用它的**差值**当"这一帧被
+  //     显示了几个刷新周期"（1 = 理想，≥2 = 一次可见的"顿"）。**实测证明那是假判据**：
+  //     门禁 0 的反向破坏（退回旧的 WM_TIMER 节拍）下它**恒为 1、断言全绿**。独立探针查明
+  //     原因（`tools/recheck/d54-composition-counter.cpp` + 证据 D54F-composition-counter-*.log）：
+  //     **cRefresh 是按需合成计数，不是 vblank 计数** —— 桌面静止 300ms 只涨 1、紧循环
+  //     DwmFlush×30（243ms）也只涨 1。⇒ 它只在"我们提交了新内容"时 +1，与上屏保持多久无关。
+  //     现改用**发帧间隔分布**（间隔 > 1.5 个刷新周期 ⇒ 上一张必然被显示了 ≥2 个周期）。
+  struct FrameSample {
+    double intervalMs;   // 与本帧上一帧的**起点**间隔（首帧记 0）
+    double progress;     // 本帧动画进度（弹簧值，可能 >1 = 过冲上屏）
+  };
+  static constexpr int kMaxFrameSamples = 512;   // 120Hz × 500ms 只需 60；512 是安全余量
+  int frameSampleCount() const { return frameSampleCount_; }
+  FrameSample frameSample(int i) const {
+    if (i < 0 || i >= frameSampleCount_) return FrameSample{0.0, 0.0};
+    return frameSamples_[i];
+  }
+  // ---- D54：**节拍源**的可判定计数（比"抖动率"这种统计量更硬：与机器负载无关）----
+  //   语义：本段动画期间，"WM_TIMER 唤醒时动画仍在跑"的次数 = **节拍由定时器给了几次**。
+  //   · D54 之后（自走循环）：定时器只在**入口**点着一次，随后进入循环即摘表 ⇒ 计 **1**
+  //     （极端情况下队列里已合并了一条 ⇒ 至多 2）
+  //   · D54 之前（唤醒内按预算推 2 帧）：每次唤醒都算一次 ⇒ 一个 500ms 动画计 **20+**
+  //   ⚠ 为什么必须有这条"看机制"的判据：抖动率是**统计量**，安静机器上旧节拍有时只有 1~3 个
+  //     长间隔、甚至 0 个（门禁 0 实测：破坏版有一轮 0%）⇒ 单靠统计量会**间歇性失守**。
+  //     本条与统计量互补：它确定性地钉住"节拍不再由定时器逐步给"，统计量钉住"用户看到的效果"。
+  int timerWakeDrivesForTest() const { return timerWakeDrives_; }
   // 供探针：关掉 DwmFlush（做"有它 / 没它"的对照实测，而不是靠推断下结论）
   void SetDwmFlushDisabledForTest(bool off) { dwmFlushDisabled_ = off; }
   // 供探针：强制动画总开关（验证"显示动画关闭 ⇒ 时长归零、直接落终态"）
@@ -206,8 +245,14 @@ class FolderWindow {
   //   返回 0 = 未采用格步（引擎走回退）。
   void TileStepForTest(int* px) const;
 
-  // 渲染帧计数 —— **静止时必须为 0**（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
+  // 静止时必须为 0（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
+
+  // ---- D54：DWM 合成刷新周期（ms；0 = 查询失败）----
+  // 探针把"发帧节拍对不对"判在**本机真实刷新率**上，而不是把 120Hz 写死
+  //   （60Hz 机器上正确的帧间隔是 16.67ms ⇒ 写死 120Hz 的断言在别的机器上永远红）。
+  // 放在产品侧做**唯一实现**，探针不另写一份（KI-102 同族：两处各写一份必然分叉）。
+  static double CompositionRefreshPeriodMsForTest();
   // 当前布局（探针断言用）
   const LayoutResult& layout() const { return layout_; }
 
@@ -243,6 +288,11 @@ class FolderWindow {
   void UpdateLayeredContent(double expandProgress);   // 切片 4：按动画进度重绘
   void ApplyDpiForWindow();
   void BuildHitTable();
+
+  // ---- D54：自走帧循环（一刷新一帧，`DwmFlush` 为节拍源）----
+  //   为什么需要它／为什么循环里要泵消息／重入怎么防：见 FolderWindow.cpp 的实现注释。
+  void RunAnimationFrameLoop();
+  void PumpMessagesDuringAnimation();
 
   HWND hwnd_ = nullptr;
   HINSTANCE hInst_ = nullptr;
@@ -288,6 +338,14 @@ class FolderWindow {
   double maxFrameIntervalMs_ = 0.0;
   double prevFrameStartMs_ = 0.0;
   bool hasPrevFrameStart_ = false;
+  // ---- D54：逐帧节拍样本（供探针量"分布"；见 FrameSample 的说明）----
+  FrameSample frameSamples_[kMaxFrameSamples]{};
+  int frameSampleCount_ = 0;
+  // D54：节拍源计数（"WM_TIMER 唤醒时动画仍在跑"的次数；见 timerWakeDrivesForTest 的说明）
+  int timerWakeDrives_ = 0;
+  // D54：自走帧循环的防重入标志。循环内会泵消息 ⇒ 可能再次派发 WM_TIMER、
+  //   或派发"动画期间又点了一下图标"的消息（后者会让 Animator 改方向，**不**需要递归）。
+  bool animFrameLoopActive_ = false;
   // 探针用：关掉 DwmFlush 做对照（产品默认 false = 照契约调用）
   bool dwmFlushDisabled_ = false;
   // 探针用：强制 RenderToSurface 走"窗口生长"路径（见 SetGrowAnimForTest 注释）

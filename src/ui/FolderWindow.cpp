@@ -27,30 +27,33 @@ constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
 constexpr UINT kAnimTimerMs = 1;
 // 一次 WM_TIMER 唤醒内**最多占用多少毫秒**（时间预算，不是帧数）。
 //
-// ---- D45（2026-10-16）由"帧数"改为"时间预算"，并纠正上一轮的一个失效机制 ----
-//   ⚠⚠ D44 我把这里设成**帧数** `kFramesPerWake = 2`，它在**取消锁帧后**就**完全失效**了：
-//     时间驱动下，一次唤醒内第二次 `TickAnimation()` 距离上一次只过了几微秒 ⇒ `dt ≈ 0`
-//     ⇒ `Advance()` 认为"进度没变"直接返回 false ⇒ **第二帧根本没画**。
-//     （锁帧时代它有效，是因为 `AdvanceFrame()` 按**帧号**推进、完全不看时钟。）
-//     实测证据（本轮加的 `[D45DIAG]` 逐帧日志）：取消锁帧后帧间隔恒为 **16.7ms（60fps）**，
-//     单帧成本 **9.3ms** ⇒ 每次唤醒只出 1 帧，剩下 ~7.4ms 空等下一个 15.6ms 粒度周期。
-//   ⇒ 正确做法：唤醒内按**时间预算**循环 —— "只要本次唤醒还没用满预算，就再出一帧"。
-//     这样帧与帧之间**真的过了约一个 vsync**（9.3ms），`Advance()` 才能看到时间前进而真的推进。
-//   为什么预算取 15.0ms（≈一个系统定时器粒度周期 15.6ms）：
-//     · 定时器每 ~15.6ms 到期一次；预算与之同量级 ⇒ 我们刚好在下一个 tick 前后回到消息循环，
-//       既不空等、也不把消息循环一次占太久（单次占用 ≤ ~18.6ms，输入延迟无感）；
-//     · 预算按**时间**而非帧数 ⇒ 单帧变慢时（如 20ms）自动只出一帧，不会被硬凑帧数拖长占用。
-//   实测（120Hz，单帧 ~9.3ms）：预算 15ms ⇒ 每次唤醒出 **2 帧**，帧间隔 ~9.3ms（≈107fps）。
-constexpr double kWakeBudgetMs = 15.0;
-//   ⚠ 历史留痕（D44 的结论已被 D45 取代，不要再照着改回去）：
-//     ③ **收起系统性偏慢**：锁帧下 60 帧 × 8.33ms = **500ms**，而收起契约是 **360ms**
-//        ⇒ 构造上就慢 39%（实测 546ms / 1.52x）。D35 把展开与收起**都**锁 60 帧时没注意
-//        两者契约不同（展开 500ms 恰好等于 60×8.33）。D45 取消锁帧后收起恢复 360ms。
-//     ④ D44 曾用"一帧 ≈8.3ms ⇒ 两帧 ≈16.6ms ≈ 一个粒度周期"推出 `kFramesPerWake=2`，
-//        该推理在**锁帧**前提下成立；取消锁帧后按帧数循环失效（第二次 Advance 看不到时间前进），
-//        故 D45 改为按**时间预算**循环（见上）。
-
+// ---- D54（2026-10-16 用户：「让它每一帧都能平滑过渡」）：**时间预算循环已整体删除** ----
+//   `kWakeBudgetMs`（15ms 预算）是 D45 的产物。它解决了"一次唤醒内第二次 Tick 看到 dt≈0
+//   而根本不画帧"（D44 按帧数循环的失效），但**没有解决节拍本身**：预算循环每唤醒推 2 帧，
+//   然后**回到消息循环等下一个 WM_TIMER** ⇒ 帧间隔由"系统定时器粒度（15.6ms，全系统共享且会漂）"
+//   与"2 帧的工作量"共同决定，**与 8.33ms 的刷新栅格无关**。
+//   实测（本轮从产品日志取，D53b 版）：收起 35~38 帧 / 平均间隔 9.8~10.4ms / 单帧工作仅 2.0~2.3ms
+//   / 等 vsync 5.7~6.4ms / 最大间隔 31.2~36.6ms；本机刷新率实测 **120Hz（8.33ms）**
+//   ⇒ 与刷新**系统性差拍**：每 ~5 帧多攒一个刷新周期 ⇒ 每 ~5 帧就有一帧被显示两个周期。
+//   D54 改为"自走帧循环"（见 `RunAnimationFrameLoop`）：定时器只负责**把循环点着**，
+//   之后每帧末尾的 `DwmFlush()` 就是 vsync 节拍源。**预算这个概念随之消失** ——
+//   不该由"我们一次占多久"决定节拍，而该由"上屏了几次"决定。
 bool g_classRegistered = false;
+
+// ---- D54：这里**曾经**有 `SampleCompositionRefresh()`（取 `cRefresh` 当"上屏保持帧数"）----
+//   ⚠⚠ 它是**假判据**，已删除，留痕以免后人再造一遍：
+//     原本的推导看起来无懈可击 —— 帧 i 采样到合成计数 R_i，则"画面 i 被显示几个刷新周期"
+//     = R_{i+1} − R_i。但**门禁 0 的反向破坏**（把节拍退回 WM_TIMER）下它**恒为 1、断言全绿**
+//     ⇒ 该判据测不出被测缺陷。独立探针查明原因：**`cRefresh` 是按需合成计数，不是 vblank 计数**
+//     （桌面静止 300ms 只涨 1；紧循环 DwmFlush×30 = 243ms 也只涨 1）⇒ 它只在"我们提交了新内容"
+//     时 +1，与"上一张被显示了多久"无关。
+//     证据/复现：`tools/recheck/d54-composition-counter.cpp`（ASCII-only，见其头部说明）
+//     + `docs/evidence/D54F-composition-counter-*.log`。
+//   现改用**发帧间隔分布**（间隔 > 1.5 个刷新周期 ⇒ 上一张必然被显示了 ≥2 个周期），见探针 EvalPacing。
+
+// ---- D54：DWM 合成刷新周期（ms）的**产品侧唯一实现**在匿名命名空间之外 ----
+//   （成员函数定义必须出现在**包围**其类命名空间的命名空间里，`mf::<anon>` 并不包围 `mf`；
+//     放进匿名命名空间 MSVC 常能编过，但不合规 —— 不留这种坑。见 Create 之前的定义。）
 
 // 把"图标锚点"夹进工作区 —— **拖动时唯一缺的那条屏幕边界约束**。
 // 为什么必须有（用户试用实测）：拖动只改了 lastPos_，而 LayoutEngine 只避让**面板**，
@@ -114,6 +117,21 @@ void RegisterClassOnce(HINSTANCE hInst) {
 }
 
 }  // namespace
+
+// ---- D54：DWM 合成刷新周期（ms）；0 = 查询失败 ----
+// 定义放在匿名命名空间**之外**（成员函数定义必须出现在**包围**其类命名空间的命名空间里，
+//   `mf::<anon>` 并不包围 `mf` —— 放进匿名命名空间在 MSVC 上通常也能编过，但不合规，不留这种坑）。
+// 探针用它把"节拍对不对"判在**本机真实刷新率**上，而不是把 120Hz 写死
+//   （60Hz 机器上正确的帧间隔是 16.67ms —— 写死 120Hz 的断言会"在别的机器上永远红"）。
+double FolderWindow::CompositionRefreshPeriodMsForTest() {
+  DWM_TIMING_INFO ti{};
+  ti.cbSize = sizeof(ti);
+  if (FAILED(DwmGetCompositionTimingInfo(nullptr, &ti))) return 0.0;
+  LARGE_INTEGER f{};
+  QueryPerformanceFrequency(&f);
+  if (f.QuadPart <= 0 || ti.qpcRefreshPeriod == 0) return 0.0;
+  return (double)ti.qpcRefreshPeriod * 1000.0 / (double)f.QuadPart;
+}
 
 bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   hInst_ = hInst;
@@ -424,6 +442,61 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
   }
 }
 
+// ---- D54：自走帧循环（一刷新一帧；`DwmFlush` 为节拍源）----
+// 为什么必须是"自走"，而不是"每次唤醒推几帧"（四代留痕见 WM_TIMER 处与文件头常量段）：
+//   只要**回到消息循环去等定时器**，帧间隔就由系统定时器粒度（本机 15.6ms、全系统共享、会漂）
+//   决定，与 8.33ms 的刷新栅格必然差拍（实测平均 10ms ⇒ 每 ~5 帧一帧被显示两个周期）。
+//   把"等定时器"换成 `DwmFlush()`（= 等下一次合成）之后，发帧与刷新**同相**：每帧恰好一个周期。
+//   已实测 DwmFlush 在紧循环里确实按 vsync 阻塞：30 次平均 8.13ms（7.41~9.42ms）
+//   —— 证据 docs/evidence/D43-dwmflush-pacing-20261016.log。
+// 为什么循环里**泵消息**（而不是干等）：
+//   · 不泵 = 整段动画期间窗口不处理任何消息 ⇒ 输入无响应、动画期间无法再点（比抖动更糟）；
+//   · 泵了 = 与探针既有的 `pumpUntilIdle`（PeekMessage + DispatchMessage）**同一种结构**，
+//     该结构已跑过整轮门禁，不是新机制（避免"产品一套、夹具一套"的分叉）。
+// 重入防护（`animFrameLoopActive_`）：循环内派发的 WM_TIMER 会再次进到这里；
+//   而"动画期间再点一下图标"会在循环内改动画方向（`Animator::Start` 对**同型**动画只改方向、
+//   不重置时钟）—— 外层循环继续按新方向跑完即可，**不需要递归**，这正是想要的语义。
+void FolderWindow::RunAnimationFrameLoop() {
+  if (animFrameLoopActive_) return;   // 重入：外层循环还在跑，交给它
+  if (!hwnd_ || !anim_.running()) {
+    // 无事可做（含探针"手动驱动已跑完"的路径）：按契约把表摘掉
+    KillTimer(hwnd_, kAnimTimerId);
+    return;
+  }
+  animFrameLoopActive_ = true;
+  // 进入循环即摘表：节拍不再由定时器给（契约"SetTimer 只在动画期间存在"仍成立 —— 收尾再摘一次）
+  KillTimer(hwnd_, kAnimTimerId);
+
+  while (hwnd_ && anim_.running()) {
+    if (!TickAnimation()) {
+      // 本帧无实质变化（末段亚像素级位移）：不重绘，但仍要让出**一个 vsync** ——
+      //   否则这一小段时间会退化成忙等（烧 CPU 且没有任何画面变化）。
+      if (!dwmFlushDisabled_) DwmFlush();
+    }
+    PumpMessagesDuringAnimation();
+  }
+
+  animFrameLoopActive_ = false;
+  KillTimer(hwnd_, kAnimTimerId);   // 契约：动画结束即摘表（同上，唯一实现见 SyncCapture 之外的注释）
+}
+
+// 帧间泵消息（只泵本线程消息；与 main.cpp 的 `GetMessage` 循环同源，但不阻塞）。
+void FolderWindow::PumpMessagesDuringAnimation() {
+  MSG m{};
+  while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+    if (m.message == WM_QUIT) {
+      // ⚠ 不能吞掉退出消息：重新投出去消息队列，并结束本段动画。
+      //   吞掉会让"点托盘退出"在动画期间**偶发失效** —— 那种"有时候退不掉"最难查。
+      PostQuitMessage((int)m.wParam);
+      anim_.Stop();
+      return;
+    }
+    TranslateMessage(&m);
+    DispatchMessageW(&m);
+    if (!hwnd_) return;   // 消息处理里把窗口销毁了（退出流程）⇒ 立即收手
+  }
+}
+
 // ---- 2026-10-15：窗口生长几何（用户口径"窗口由小变大"）----
 // 为什么放在 FolderWindow 而不是 LayoutEngine：
 //   引擎产出的是**契约量**（面板/包围盒，有等式断言与持久化语义）。动画是**表现层**，
@@ -588,6 +661,18 @@ bool FolderWindow::TickAnimation() {
     sumIntervalMs_ += interval;
     ++intervalCount_;
   }
+  // ---- D54：逐帧原始样本（探针据此算"分布"，平均值量不出抖动 —— 见头文件 frameSample 说明）----
+  //   ⚠ `intervalMs` 与上面刚算的**同一口径**（相邻两帧起点之差），不另算一份（避免两处口径分叉）；
+  //     D54 探针的判别量由它派生：**抖动率**（间隔 >1.5×刷新 ∧ 该间隔内位移可见）与
+  //     可见运动样本的间隔中位数；**节拍源**计数另记（见 WM_TIMER 处）。
+  //   ⚠ 这里**不再**记 `cRefresh`：它被实测证明是按需合成计数（差值恒 1），当"上屏保持帧数"是
+  //     假判据 —— 见本文件顶部 `SampleCompositionRefresh` 的删除留痕。
+  //   记在 `prevFrameStartMs_ = t0` **之前**：要用到上一帧的起点。
+  if (frameSampleCount_ < kMaxFrameSamples) {
+    FrameSample& s = frameSamples_[frameSampleCount_++];
+    s.intervalMs = hasPrevFrameStart_ ? (t0 - prevFrameStartMs_) : 0.0;
+    s.progress = anim_.progress();
+  }
   prevFrameStartMs_ = t0;
   hasPrevFrameStart_ = true;
   ++framesInWindow_;
@@ -600,15 +685,23 @@ bool FolderWindow::TickAnimation() {
     // ⚠ 2026-10-15（B7c）：把**平均帧耗时/平均帧间隔**一并落进日志 —— 判"帧数被什么限制"
     //   要看的是这两个数：帧耗时小、间隔大 ⇒ 瓶颈在**唤醒节拍**（定时器粒度/vsync 对齐），
     //   不在计算量（v8 §B.5 原假设"瓶颈在每帧固定开销"就是被这组数否证的）。
-    wchar_t buf[360]{};
+    wchar_t buf[420]{};
     const double n = (framesInWindow_ > 0) ? (double)framesInWindow_ : 1.0;
     // 把**本段动画的时长**也打进去：帧数的"上限"取决于时长 × 刷新率，
     //   工具（measure-fps.ps1）据此算达成率 —— 否则时长一改（D30: 300→500ms）达成率就成了假数。
+    // ---- D54：末尾追加两个字段（**只追加在行尾**：measure-fps.ps1 / measure-frame-jitter.ps1
+    //   都按字段名匹配这一行，插在中间会让它们的正则失配）----
+    //   · `节拍源=WM_TIMER×N`：N = "本段动画被定时器唤醒驱动的次数"。**真实路径自证**：
+    //     D54 之后应为 **1**（进入自走循环即摘表）；D54 之前每次唤醒都算 ⇒ **20+**。
+    //     这是唯一能**从产品日志**直接看出"节拍由谁给"的数（平均间隔做不到：尾部合法停顿
+    //     会把均值抬到 ~10ms，新旧都差不多 —— 这正是旧判据"平均 ≤14ms"不敏感的原因）。
+    //   · `样本=M`：逐帧样本条数（探针判据的数据源；产品侧只作可观测性留痕）。
     swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d 时长=%dms frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
-                     L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld",
+                     L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld "
+                     L"节拍源=WM_TIMER×%d 样本=%d",
                (int)anim_.kind(), anim_.durationMs(), framesInWindow_, avgFrameMs(), maxFrameMs_,
                avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
-               overBudgetFrames_);
+               overBudgetFrames_, timerWakeDrives_, frameSampleCount_);
     Log::Info(buf);
     // ---- D53：删掉这里的第二次 `UpdateLayeredContent(1.0)` ----
     //   ⚠ 旧代码在本段末尾又画了一帧"终态"，但**上面第 552 行画的已经是同一帧**：
@@ -1121,39 +1214,47 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_PAINT:
-      UpdateLayeredContent(1.0);
+      // ---- D54：按**当前**进度重绘，而不是恒按终态 1.0 ----
+      //   为什么必须改（否则"平滑"随时可能被一帧终态画面打断）：D54 的自走循环在帧间泵消息，
+      //   而 `SetWindowPos` 会（依系统而定）使窗口失效 ⇒ 消息队列空闲时派发 WM_PAINT。
+      //   旧写法恒用 `1.0` ⇒ 动画中途一旦收到 WM_PAINT，就把**终态**画面画进**中间态**的窗口矩形
+      //   —— 一帧错位闪动，正是"每一帧都要平滑"要消灭的东西。
+      //   （这不是 D54 新引入的：旧代码同样恒用 1.0，只是旧节拍下更难撞上。）
+      //   静止时 `anim_.running()` 为假 ⇒ 仍是 1.0，与旧行为逐字节一致。
+      UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
       ValidateRect(hwnd_, nullptr);
       return 0;
 
     case WM_TIMER:
       // 动画帧驱动（设计 §7.8：SetTimer 只在动画期间存在 —— 结束时就 KillTimer）
       if (wp == kAnimTimerId) {
-        // ---- 唤醒内如何推进帧：三代做法的取舍（结论在最后，前两代只留否定数据）----
-        //  ① 2026-10-15（B7c）"按 kFrameDueMs 补上已到期的帧"（catch-up 循环）：
-        //     实测 frames **11 → 11.2**，**无收益**，已删。否定数据：`平均帧耗时=9.6ms`
-        //     而 `平均间隔=26.6ms` —— 每帧只花 ~10ms 却要等 ~17ms 才等到下一次 WM_TIMER
-        //     ⇒ 瓶颈是**唤醒节拍**，不是单帧计算量；catch-up 的到期判据（≥16.7ms）
-        //     在"干活比节拍快"时**永不成立**，等于没改。
-        //  ② 2026-10-15 第二轮 "一次唤醒连推 N 帧（按**帧数**）"：
-        //     本机 120Hz ⇒ `SetTimer` 唤醒被粒度钳在 ≈15.6ms，"一唤醒一帧"只有 ≈56fps，
-        //     故改成连推 `kFramesPerWake` 帧。当时**有效**，因为进度按**帧号**锁定
-        //     （`AdvanceFrame()` 完全不看时钟）。
-        //     ⚠ 但它**与锁帧是同一套前提**：D45 取消锁帧后该做法**立即失效** ——
-        //       时间驱动下同一次唤醒内第二次调用只隔几微秒 ⇒ `dt≈0` ⇒ `Advance()` 判"无变化"
-        //       ⇒ **第二帧根本没画**。实测帧间隔恒为 16.7ms（60fps），单帧 9.3ms、空等 7.4ms。
-        //  ③ **D45（现行）**：按**时间预算**循环（下方 `kWakeBudgetMs`）。
-        //     每帧之间真的过一个 vsync（`DwmFlush` 在 `TickAnimation` 内阻塞）⇒ `Advance()`
-        //     能看到时间前进。实测帧间隔 10.0~10.4ms（≈100fps），且单帧变慢时自动少推帧。
-        // ---- D45：按**时间预算**循环（取代 D35/D44 的"按帧数"循环）----
-        //   为什么按帧数会失效（实测，见 kWakeBudgetMs 的注释）：取消锁帧后进度由墙钟决定，
-        //   同一次唤醒内第二次调用距上一次只过几微秒 ⇒ dt≈0 ⇒ Advance() 报"无变化" ⇒ 不画帧。
-        //   按预算循环则保证每帧之间**真的过了一个 vsync**（DwmFlush 在 TickAnimation 内阻塞），
-        //   `Advance()` 才能看到时间前进。预算用尽或动画结束即让出消息循环。
-        const double wakeStartMs = anim_.Now();
-        while (anim_.running() && (anim_.Now() - wakeStartMs) < kWakeBudgetMs) {
-          if (!TickAnimation()) break;   // 无变化（含"进度未动"）⇒ 不必再空转
-        }
-        if (!anim_.running()) KillTimer(hwnd_, kAnimTimerId);
+        // ---- D54（2026-10-16 用户：「让它每一帧都能平滑过渡」）：节拍改由 vsync 给，定时器只当"点火器" ----
+        //   ⚠⚠ 前四代做法的取舍全部留痕在此（结论在最后；前几代只留否定数据，避免再走一遍）：
+        //     ① 2026-10-15（B7c）"按 kFrameDueMs 补上已到期的帧"（catch-up 循环）：
+        //        实测 frames **11 → 11.2**，**无收益**，已删。否定数据：`平均帧耗时=9.6ms`
+        //        而 `平均间隔=26.6ms` —— 每帧只花 ~10ms 却要等 ~17ms 才等到下一次 WM_TIMER
+        //        ⇒ 瓶颈是**唤醒节拍**，不是单帧计算量；catch-up 的到期判据（≥16.7ms）
+        //        在"干活比节拍快"时**永不成立**，等于没改。
+        //     ② 2026-10-15 第二轮 "一次唤醒连推 N 帧（按**帧数**）"：锁帧时代有效，
+        //        取消锁帧后第二次 Advance 只隔几微秒 ⇒ `dt≈0` ⇒ **第二帧根本没画**
+        //        （实测帧间隔恒 16.7ms = 60fps，单帧 9.3ms、空等 7.4ms）。
+        //     ③ **D45（已被 D54 取代）**：按**时间预算**循环（`kWakeBudgetMs = 15ms`，已删）。
+        //        它让每次唤醒出 2 帧，但**节拍仍由 WM_TIMER 给**。实测（本轮从产品日志取真实值，
+        //        D53b 版）：收起 35~38 帧 / 平均间隔 **9.8~10.4ms** / 单帧工作仅 **2.0~2.3ms**
+        //        / 等 vsync 5.7~6.4ms / 最大间隔 **31.2~36.6ms**；本机刷新率实测 **120Hz
+        //        （8.33ms）** ⇒ 发帧与刷新**系统性差拍**：每 ~5 帧多攒一个刷新周期
+        //        ⇒ 每 ~5 帧就有一帧被显示两个周期（另一帧被覆盖，从未被人眼看到）＝用户看到的"一顿"。
+        //        D52 已证明这不是"一次唤醒推几帧"能修的：三种循环写法的 dprog 摆幅同量级。
+        //     ④ **D54（现行）**：`RunAnimationFrameLoop()` —— 定时器只负责把循环点着，
+        //        之后**自走**：每帧末尾的 `DwmFlush()` 就是 vsync 节拍源，一刷新一帧。
+        //        逐帧工作只占 2~2.5ms ≪ 8.33ms ⇒ 刷新预算内可达。**不动**系统定时器分辨率
+        //        （不用 timeBeginPeriod），动画结束即 KillTimer。
+        //   ⚠ 下面这行计数是"节拍由定时器给了几次"的**唯一**观测点：自走循环下每次动画只经过
+        //     这里 **1** 次（进入循环即摘表）；旧节拍下每次唤醒都经过 ⇒ **20+**。探针据此有一条
+        //     **确定性**判据（与机器负载无关），与统计性的抖动率互补 —— 理由见
+        //     `timerWakeDrivesForTest()` 的说明（安静机器上旧节拍的抖动有时测不出来）。
+        if (anim_.running()) ++timerWakeDrives_;
+        RunAnimationFrameLoop();
         return 0;
       }
       break;

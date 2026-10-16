@@ -73,6 +73,138 @@ std::wstring RectStr(const RECT& r) {
   return b;
 }
 
+// ================= D54：把逐帧样本折成"用户看得见的平滑度" =================
+// 为什么要专门做这一步（D52 的教训，已写进 known-issues §46 的更正段）：
+//   上一轮拿"逐帧进度增量 dprog 在 0.005~0.082（16 倍）之间摆动"当抖动证据 —— 那条**证不了**
+//   抖动：弹簧自身就有加速曲线，**即使完美匀速 120Hz 发帧**，dprog 摆幅也有 81×（起点速度≈0）。
+//   平均间隔同样不行：均匀 10.4ms 与"8.2/11.8 乱跳"的平均值可以一样。
+//
+// ⚠⚠ 主判据的口径是本轮**踩了两次坑**才定下来的，两步都留痕：
+//   坑①（假判据）：先用 `DwmGetCompositionTimingInfo().cRefresh` 的差值当"上屏保持帧数"。
+//      **门禁 0 的反向破坏下它恒为 1、断言全绿** ⇒ 假判据。独立探针查明：cRefresh 是**按需合成**
+//      计数、不是 vblank 计数（桌面静止 300ms 只涨 1）。证据 tools/recheck/d54-composition-counter.cpp。
+//   坑②（把合法停顿算成抖动）：改用"间隔 > 1.5 个刷新周期"当抖动后，**修好的版本自己也红了**。
+//      落盘逐帧 trace 一查就清楚（`DumpPacingTrace` + d54-analyze-traces.py）：
+//      那些长间隔**全在画面本来就不动的地方** —— 过冲顶点（progress≈1.0145，速度≈0）与
+//      收尾沉降（progress≈1.0000~1.0015，每帧位移 < 0.5px，`AdvanceTo` 按契约"无实质变化不重绘"）。
+//      ⇒ "长间隔"本身不是抖动，**"长间隔 ∧ 画面确实在动"**才是。
+//   **现在的主判据**：`judderRate` = （间隔 > 1.5×刷新周期 **且** 该间隔内位移 ≥ 可见阈值）的
+//      样本占"可见运动样本"的比例。物理含义：画面在明显移动时停发了一帧 ⇒ 上一张被显示
+//      ≥2 个刷新周期 ⇒ 用户看到的一次"顿"。
+//      修后实测 **0%**；退回 WM_TIMER 节拍实测 **≥8%**（双向数据见 D54-gate-proof-*.log）。
+//   副判据（守 D45 那类回归，不判别 D54）：可见运动样本的**间隔中位数 ≤ 1.15×刷新周期**
+//      —— 它挡的是"帧率被锁在 60fps / 一唤醒一帧"（那会让中位数变成 2.0×）。
+//   诊断量（不判红）：位移比中位/P90（实测它对本轮问题不敏感，因为混着弹簧自身加速曲线）。
+struct PacingMetrics {
+  int frames = 0;
+  double intervalMean = 0.0;
+  double intervalMedian = 0.0;
+  double intervalP90 = 0.0;
+  int moving = 0;        // "可见运动"间隔数（位移 ≥ kVisibleStep）
+  int judder = 0;        // 其中间隔 > 1.5×刷新周期的个数（= 判为抖动）
+  int pause = 0;         // 长间隔但位移亚像素的个数（= 合法停顿：过冲顶点/收尾沉降）
+  double movingMedian = 0.0;   // 可见运动样本的间隔中位数
+  double stepMedian = 0.0;
+  double stepP90 = 0.0;
+};
+
+// "可见位移"阈值（进度单位）：0.0015 ≈ 0.41px @275px 面板。
+//   为什么用它来区分"抖动"与"合法停顿"：低于它的位移用户看不见，那一帧不重绘是**契约要求**
+//   （静止零重绘），不是缺陷；而≥它的位移在用户眼里是"正在动"，此时停发才是顿。
+constexpr double kVisibleStep = 0.0015;
+
+double Quantile(std::vector<double> v, double q) {
+  if (v.empty()) return 0.0;
+  std::sort(v.begin(), v.end());
+  int i = (int)(q * (double)(v.size() - 1) + 0.5);
+  if (i < 0) i = 0;
+  if (i > (int)v.size() - 1) i = (int)v.size() - 1;
+  return v[(size_t)i];
+}
+
+PacingMetrics EvalPacing(const FolderWindow& w, double vsyncMs) {
+  PacingMetrics m;
+  m.frames = w.frameSampleCount();
+  if (m.frames < 2) return m;
+  std::vector<double> ivs, movingIvs, steps;
+  double sum = 0.0;
+  for (int i = 1; i < m.frames; ++i) {
+    const FolderWindow::FrameSample p = w.frameSample(i - 1);
+    const FolderWindow::FrameSample c = w.frameSample(i);
+    const double iv = c.intervalMs;
+    const double d = std::fabs(c.progress - p.progress);
+    ivs.push_back(iv);
+    steps.push_back(d);
+    sum += iv;
+    if (d >= kVisibleStep) {
+      ++m.moving;
+      movingIvs.push_back(iv);
+      if (vsyncMs > 0.0 && iv > 1.5 * vsyncMs) ++m.judder;
+    } else if (vsyncMs > 0.0 && iv > 1.5 * vsyncMs) {
+      ++m.pause;
+    }
+  }
+  m.intervalMean = ivs.empty() ? 0.0 : sum / (double)ivs.size();
+  m.intervalMedian = Quantile(ivs, 0.5);
+  m.intervalP90 = Quantile(ivs, 0.9);
+  m.movingMedian = Quantile(movingIvs, 0.5);
+  // 位移比只作诊断：只统计**两侧都可见**的相邻对（亚像素对的比值不是"看得见的抖动"）。
+  std::vector<double> ratios;
+  for (size_t i = 1; i < steps.size(); ++i) {
+    if (steps[i] >= kVisibleStep && steps[i - 1] >= kVisibleStep) {
+      ratios.push_back(std::max(steps[i], steps[i - 1]) / std::min(steps[i], steps[i - 1]));
+    }
+  }
+  m.stepMedian = Quantile(ratios, 0.5);
+  m.stepP90 = Quantile(ratios, 0.9);
+  return m;
+}
+
+// 抖动率：可见运动样本里"停发超过 1.5 个刷新周期"的占比；无可见运动样本时返回 -1
+double JudderRate(const PacingMetrics& m) {
+  if (m.moving <= 0) return -1.0;
+  return (double)m.judder / (double)m.moving;
+}
+
+std::wstring PacingStr(const PacingMetrics& m) {
+  return L"frames=" + std::to_wstring(m.frames) + L" 抖动=" + std::to_wstring(m.judder) + L"/" +
+         std::to_wstring(m.moving) + L" 合法停顿=" + std::to_wstring(m.pause) + L" 间隔 均值=" +
+         std::to_wstring((int)(m.intervalMean * 100) / 100.0) + L"ms 中位=" +
+         std::to_wstring((int)(m.intervalMedian * 100) / 100.0) + L"ms 运动样本中位=" +
+         std::to_wstring((int)(m.movingMedian * 100) / 100.0) + L"ms 位移比中位=" +
+         std::to_wstring((int)(m.stepMedian * 100) / 100.0) + L" P90=" +
+         std::to_wstring((int)(m.stepP90 * 100) / 100.0);
+}
+
+// ---- D54：把逐帧样本落盘（供离线分析"长间隔出现在哪一段"）----
+// 为什么需要它（实测踩到的混淆）：**动画尾段是亚像素沉降**，`Animator::AdvanceTo` 的
+//   "进度无实质变化（<0.0005）⇒ 本帧不重绘"会让那一小段的**间隔天然变长**（15~30ms）——
+//   那不是抖动，是"画面本来就没变"。若不把这段分开看，判据会把"合法的尾部跳过"算成"顿"，
+//   于是**修好的版本也会红**（本轮第二次门禁 0 的控制组就是被这个混淆打红的，如实留痕）。
+//   ⇒ 落盘原始序列，让"长间隔发生在第几帧 / 当时 progress 是多少"可复核，而不是靠推断。
+void DumpPacingTrace(const std::wstring& dir, const std::wstring& name, const FolderWindow& w) {
+  std::wstring path = dir + L"\\" + name;
+  std::wstring s = L"# i  intervalMs  progress  (D54 逐帧样本)\n";
+  wchar_t b[128];
+  for (int i = 0; i < w.frameSampleCount(); ++i) {
+    const FolderWindow::FrameSample f = w.frameSample(i);
+    swprintf_s(b, L"%3d  %9.3f  %10.6f\n", i, f.intervalMs, f.progress);
+    s += b;
+  }
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return;
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0, nullptr, nullptr);
+  if (bytes > 0) {
+    std::string u((size_t)bytes, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &u[0], bytes, nullptr, nullptr);
+    DWORD wrote = 0;
+    WriteFile(h, u.data(), (DWORD)u.size(), &wrote, nullptr);
+  }
+  CloseHandle(h);
+}
+
+
 }  // namespace
 
 int RunTestWidget(const std::wstring& outDir) {
@@ -1222,6 +1354,21 @@ int RunTestWidget(const std::wstring& outDir) {
       //     **结构性**回归则每一轮都差，取最好值仍会红 —— 实测锁帧/按帧数循环时恒为 16.7ms。
       DWORD expandMin = 0xFFFFFFFFu, collapseMin = 0xFFFFFFFFu;
       double bestAvgIntervalMs = 1e9;
+      // ---- D54：逐帧分布的度量（"平均"量不出抖动 —— 见 EvalPacing 的说明）----
+      //   取"最好的一轮"：与上面时长/平均间隔同一个纪律 —— 实测单次会偶发尖峰，
+      //   单次判据会**间歇性红**，而间歇性红的门禁会训练人忽略红灯。
+      //   结构性回归（回到 WM_TIMER 节拍）每一轮都差 ⇒ 取最好值仍会红（门禁 0 已证）。
+      PacingMetrics bestExpand{}, bestCollapse{};
+      double bestExpandScore = 1e9, bestCollapseScore = 1e9;   // 分数 = 抖动率，越小越好
+      const double vsyncMs = FolderWindow::CompositionRefreshPeriodMsForTest();
+      // ---- D54：3 轮**合并**统计（不用"最好的一轮"）----
+      //   为什么合并：抖动是**稀疏事件**（安静机器上旧节拍每次动画只有 1~3 个长间隔，甚至 0 个
+      //   —— 门禁 0 实测破坏版有一轮 0%）。取"最好的一轮"等于主动把稀疏信号丢掉，判据会间歇性失守。
+      //   合并 3 轮（≈150 个样本）既保留全部信号、又被摊薄 ⇒ 阈值可以稳。
+      int movExp = 0, judExp = 0, movCol = 0, judCol = 0;
+      double xMeanExp = 0.0, xMeanCol = 0.0;
+      int xNExp = 0, xNCol = 0;
+      int maxWakeDrives = 0;
       for (int rep = 0; rep < 3; ++rep) {
         widget.SetExpanded(false);
         while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
@@ -1234,13 +1381,36 @@ int RunTestWidget(const std::wstring& outDir) {
           const double avg = (double)e / (double)eFrames;
           if (avg < bestAvgIntervalMs) bestAvgIntervalMs = avg;
         }
+        const PacingMetrics me = EvalPacing(widget, vsyncMs);
+        Row(L"     [D54] 展开第 " + std::to_wstring(rep + 1) + L" 轮：" + PacingStr(me) +
+            L" 节拍源=WM_TIMER×" + std::to_wstring(widget.timerWakeDrivesForTest()));
+        DumpPacingTrace(dir, L"d54-trace-expand-" + std::to_wstring(rep + 1) + L".txt", widget);
+        if (JudderRate(me) < bestExpandScore) { bestExpandScore = JudderRate(me); bestExpand = me; }
+        movExp += me.moving; judExp += me.judder;
+        xMeanExp += me.intervalMean * (double)(me.frames - 1); xNExp += (me.frames - 1);
+        const int wakeExp = widget.timerWakeDrivesForTest();
+        if (wakeExp > maxWakeDrives) maxWakeDrives = wakeExp;
         widget.SetExpanded(false);
         const DWORD c = pumpUntilIdle();
         if (c < collapseMin) collapseMin = c;
+        const PacingMetrics mc = EvalPacing(widget, vsyncMs);
+        Row(L"     [D54] 收起第 " + std::to_wstring(rep + 1) + L" 轮：" + PacingStr(mc) +
+            L" 节拍源=WM_TIMER×" + std::to_wstring(widget.timerWakeDrivesForTest()));
+        DumpPacingTrace(dir, L"d54-trace-collapse-" + std::to_wstring(rep + 1) + L".txt", widget);
+        if (JudderRate(mc) < bestCollapseScore) {
+          bestCollapseScore = JudderRate(mc);
+          bestCollapse = mc;
+        }
+        movCol += mc.moving; judCol += mc.judder;
+        xMeanCol += mc.intervalMean * (double)(mc.frames - 1); xNCol += (mc.frames - 1);
+        const int wakeCol = widget.timerWakeDrivesForTest();
+        if (wakeCol > maxWakeDrives) maxWakeDrives = wakeCol;
       }
       Row(L"     真实 WM_TIMER 路径（3 轮取最优）：展开=" + std::to_wstring(expandMin) +
           L"ms（契约 500ms）· 收起=" + std::to_wstring(collapseMin) + L"ms（契约 360ms）"
           L" · 最佳平均发帧间隔=" + std::to_wstring((int)(bestAvgIntervalMs * 10) / 10.0) + L"ms");
+      Row(L"     [D54] DWM 合成刷新周期=" + std::to_wstring((int)(vsyncMs * 100) / 100.0) +
+          L"ms（本机 120Hz ⇒ 8.33ms；判据全部以它为基准，不写死刷新率）");
       // ---- 改动（D45）：上界按契约收紧到 ±25% ----
       //   取消锁帧后时长**就是契约**（实测展开 500 / 收起 360ms），不再有"锁帧导致收起慢 39%"。
       //   上界取契约 ×1.25 ⇒ 收起 450ms：**能抓住"重新锁成 60 帧"**（那会让收起回到 ~500ms）。
@@ -1267,6 +1437,76 @@ int RunTestWidget(const std::wstring& outDir) {
       //   **每一次**调用都按 vsync 阻塞 ⇒ 总时长 = 帧数 × 8.3ms，与 k 无关）。
       //   ⇒ 那条下界**永远不会失败**，属"永不失败的夹具"（与永绿门禁同样危险），故**不加**。
       //     本条留痕以免后人再补一条无效断言。
+      //
+      // ================= D54（2026-10-16 用户：「让它每一帧都能平滑过渡」）=================
+      // 上面那条"平均间隔 ≤14ms"**不敏感**：它正是被 10.0~10.4ms 的差拍节拍一路绿灯放过的判据
+      //   （平均 10ms 既不超 14ms，也掩盖了"每 ~5 帧被显示两个刷新周期"）。
+      //   本轮补的判据分**两层**（口径的两次修正见 EvalPacing 的头部说明）：
+      //     ① **确定性·节拍源**：动画期间"WM_TIMER 唤醒时动画仍在跑"的次数。
+      //        自走循环=**1**（进入循环即摘表）；旧节拍=每次唤醒都算 ⇒ **20+**。与机器负载无关。
+      //     ② **统计性·抖动率**（3 轮**合并**）：「间隔 > 1.5×刷新周期」∧「该间隔内位移 ≥0.41px」
+      //        的样本占可见运动样本的比例。修后实测 **0%**；旧节拍实测 **~5%**（单轮有时 0%，
+      //        所以必须合并 3 轮 —— 取"最好的一轮"会把稀疏信号丢掉，判据会间歇性失守，门禁 0 实测）。
+      //   ⇒ 阈值：节拍源 ≤2 次；合并抖动率 ≤3%（两侧余量 ~1.7x，且确定性判据兜底）。
+      const double pooledJudExp = (movExp > 0) ? (double)judExp / (double)movExp : -1.0;
+      const double pooledJudCol = (movCol > 0) ? (double)judCol / (double)movCol : -1.0;
+      const double pooledMeanExp = (xNExp > 0) ? xMeanExp / (double)xNExp : 0.0;
+      const double pooledMeanCol = (xNCol > 0) ? xMeanCol / (double)xNCol : 0.0;
+      Row(L"     [D54] 3 轮合并：展开 抖动=" + std::to_wstring(judExp) + L"/" +
+          std::to_wstring(movExp) + L"（" + std::to_wstring((int)(pooledJudExp * 1000) / 10.0) +
+          L"%）间隔均值=" + std::to_wstring((int)(pooledMeanExp * 100) / 100.0) + L"ms（" +
+          std::to_wstring((int)(pooledMeanExp / (vsyncMs > 0 ? vsyncMs : 1.0) * 100) / 100.0) +
+          L"×刷新）· 收起 抖动=" + std::to_wstring(judCol) + L"/" + std::to_wstring(movCol) +
+          L"（" + std::to_wstring((int)(pooledJudCol * 1000) / 10.0) + L"%）间隔均值=" +
+          std::to_wstring((int)(pooledMeanCol * 100) / 100.0) + L"ms（" +
+          std::to_wstring((int)(pooledMeanCol / (vsyncMs > 0 ? vsyncMs : 1.0) * 100) / 100.0) +
+          L"×刷新）");
+      // 前置 1：刷新周期取到了（否则"几个刷新周期"没有基准）；前置 2：样本够（否则比例是 0/0）
+      Check(L"D54 前置：取到 DWM 合成刷新周期（节拍判据的基准；失败则判据无意义）",
+            vsyncMs > 0.0,
+            L"实测刷新周期=" + std::to_wstring((int)(vsyncMs * 100) / 100.0) + L"ms");
+      Check(L"D54 前置：3 轮各采到足够逐帧样本（展开 ≥30 / 收起 ≥20 个间隔，且各有可见运动样本）",
+            bestExpand.frames >= 31 && bestCollapse.frames >= 21 && movExp >= 60 && movCol >= 45,
+            L"展开样本=" + std::to_wstring(bestExpand.frames) + L"（可见运动 " +
+            std::to_wstring(movExp) + L"）收起样本=" + std::to_wstring(bestCollapse.frames) +
+            L"（可见运动 " + std::to_wstring(movCol) + L"）");
+      // ---- D54-①：**节拍源**（确定性主判据）----
+      Check(L"D54 节拍源：动画期间由 WM_TIMER 驱动的次数 ≤2（自走循环=1；旧节拍=20+）",
+            maxWakeDrives <= 2,
+            L"实测最多=" + std::to_wstring(maxWakeDrives) +
+            L" 次（旧节拍在 500ms/8.33ms 下约 20~25 次；>2 即说明节拍又回到定时器手上）");
+      // ---- D54-②：**抖动率**（统计性判据，3 轮合并）----
+      //   物理含义：画面在明显移动时"停发"了 ⇒ 上一张被显示 ≥2 个刷新周期 = 用户看到的一次"顿"。
+      //   ⚠ 口径为什么不是"长间隔占比"：长间隔里有**合法停顿**（过冲顶点速度≈0、收尾每帧位移
+      //     <0.5px 时 `AdvanceTo` 按契约"无实质变化不重绘"）—— 把它们算成抖动会让**修好的版本
+      //     自己也红**（本轮真实踩过，见 EvalPacing 头部的坑②与逐帧 trace）。
+      Check(L"D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）",
+            pooledJudExp >= 0.0 && pooledJudExp <= 0.03,
+            L"展开实测=" + std::to_wstring((int)(pooledJudExp * 1000) / 10.0) + L"%（抖动 " +
+            std::to_wstring(judExp) + L"/可见运动 " + std::to_wstring(movExp) + L"）上界=3%");
+      Check(L"D54 平滑度：收起 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）",
+            pooledJudCol >= 0.0 && pooledJudCol <= 0.03,
+            L"收起实测=" + std::to_wstring((int)(pooledJudCol * 1000) / 10.0) + L"%（抖动 " +
+            std::to_wstring(judCol) + L"/可见运动 " + std::to_wstring(movCol) + L"）上界=3%");
+      // ---- D54-③：可见运动样本的间隔中位数 ≈ 1 个刷新周期（守 D45 那类回归）----
+      //   它**不**判别 D54 这次的差拍（差拍下中位数也是 8.4ms —— 因为唤醒内那两帧本来就挨着），
+      //   它挡的是"帧率被锁 60fps / 一唤醒一帧"（中位数会变成 2.0×）。断言名里写明这一点。
+      Check(L"D54 粗判据：展开发帧间隔中位数 ≤1.15×刷新周期（守锁帧回归，不判别差拍）",
+            vsyncMs > 0.0 && bestExpand.movingMedian > 0.0 &&
+                bestExpand.movingMedian <= 1.15 * vsyncMs,
+            L"实测中位=" + std::to_wstring((int)(bestExpand.movingMedian * 100) / 100.0) +
+            L"ms vsync=" + std::to_wstring((int)(vsyncMs * 100) / 100.0) + L"ms（锁 60fps 时 ≈2.0×）");
+      Check(L"D54 粗判据：收起发帧间隔中位数 ≤1.15×刷新周期（守锁帧回归，不判别差拍）",
+            vsyncMs > 0.0 && bestCollapse.movingMedian > 0.0 &&
+                bestCollapse.movingMedian <= 1.15 * vsyncMs,
+            L"实测中位=" + std::to_wstring((int)(bestCollapse.movingMedian * 100) / 100.0) +
+            L"ms vsync=" + std::to_wstring((int)(vsyncMs * 100) / 100.0) + L"ms");
+      // ---- D54-④：位移比只作**粗判据**（实测它对本轮问题不敏感：位移比里混着弹簧自身的
+      //   加速曲线，修前 1.52~1.79 / 修后 1.26~1.75 重叠）。留一条宽松上界挡"三周期级"的粗暴卡顿。----
+      Check(L"D54 粗判据：展开相邻帧位移比 P90 ≤2.5（只挡粗卡顿；主判据是节拍源+抖动率）",
+            bestExpand.stepP90 <= 2.5,
+            L"实测 P90=" + std::to_wstring((int)(bestExpand.stepP90 * 100) / 100.0) +
+            L" 中位=" + std::to_wstring((int)(bestExpand.stepMedian * 100) / 100.0) + L" 上界=2.5");
       // 复位：供后续段落继续用（后续多为直接调用驱动）
       widget.SetExpanded(true);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
