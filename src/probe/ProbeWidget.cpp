@@ -2609,6 +2609,82 @@ int RunTestWidget(const std::wstring& outDir) {
             L"无审计帧=" + std::to_wstring(noAudit) + L"/" + std::to_wstring(samples));
     }
 
+    // ---- D47（2026-10-16 用户：「展开后可以不用显示每格的小框」）----
+    //   断言：展开态**每个图标框的四边中点不得出现"1px 亮描边"**（就是用户说的那圈小框）。
+    //   判据 = **局部极值**（这条判据能反证，而且抗图标内容干扰）：
+    //     描边像素必须**同时亮于其外侧 3px 与内侧 3px**的邻居。
+    //     实测（同一帧、删描边前后逐点对照，见本轮证据）：
+    //       · 有描边：边界像素亮于内外两侧 ⇒ **本夹具 36/36 条边**都构成极值，
+    //                 最大外差 **19**（逐点在描边正上时可达 40~64，本夹具按几何框边中点采样，
+    //                 与描边路径可能差 1~2px，故读到的差偏小）
+    //       · 无描边：36 条边的最大外差 **0**（边界即玻璃或图标内容，差为 0）
+    //   ⇒ 阈值取 **8**：无描边侧余量 8/1、有描边侧余量 19/8 ≈ 2.4x，两侧都稳。
+    //   ⚠ 刻意**不**用"边界必须等于玻璃色"这种判据：那会因"图标内容刚好压到框边"而误报
+    //     （本机这批记事本图标恰好两侧透明，换个图标集就会假红）。
+    {
+      widget.SetGrowAnimForTest(false);
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      RenderSurface f;
+      if (!widget.RenderToSurface(1.0, &f)) {
+        Check(L"D47 展开态每格无描边小框（四边中点无 1px 亮描边）", false, L"渲染失败");
+      } else {
+        const float sc = (float)dpi / 96.0f;
+        const auto LB = widget.layout();
+        const RECT wr = widget.rect();
+        const float iconPx = (float)mf::Renderer::kIconDip * sc;
+        auto lum = [&](int x, int y) -> int {
+          if (x < 0 || y < 0 || x >= f.w || y >= f.h) return -1;
+          const size_t k = ((size_t)y * (size_t)f.w + (size_t)x) * 4;
+          const int B = f.bgra[k + 0], G = f.bgra[k + 1], R = f.bgra[k + 2];
+          return (299 * R + 587 * G + 114 * B) / 1000;
+        };
+        int boxes = 0, spikes = 0, checked = 0;
+        int worstDelta = -1000, wx = 0, wy = 0;
+        const int kDelta = 8;    // 亮度差阈值（实测：无描边 0、有描边 19~64）
+        for (int i = 0; i < 9 && i < LB.cellCount; ++i) {
+          const RECT c0 = LB.cells[i];
+          const float cw = (float)(c0.right - c0.left);
+          const float ch = (float)(c0.bottom - c0.top);
+          const float offX = (LB.cellOffsetPx > 0) ? (float)LB.cellOffsetPx : ((cw - iconPx) / 2.0f);
+          const float offY = mf::Renderer::ExpandedIconOffsetY(ch, sc);
+          const int bx0 = (int)std::lround((float)(c0.left - wr.left) + offX);
+          const int by0 = (int)std::lround((float)(c0.top - wr.top) + offY);
+          const int bx1 = bx0 + (int)std::lround(iconPx) - 1;
+          const int by1 = by0 + (int)std::lround(iconPx) - 1;
+          if (bx0 < 0 || by0 < 0 || bx1 >= f.w || by1 >= f.h) continue;
+          ++boxes;
+          const int midX = (bx0 + bx1) / 2, midY = (by0 + by1) / 2;
+          // 四边中点 + 各自的内/外邻居方向
+          const int px4[4] = {bx0, bx1, midX, midX};
+          const int py4[4] = {midY, midY, by0, by1};
+          const int dx4[4] = {1, -1, 0, 0};
+          const int dy4[4] = {0, 0, 1, -1};
+          for (int e = 0; e < 4; ++e) {
+            const int inside = lum(px4[e] + dx4[e] * 3, py4[e] + dy4[e] * 3);
+            const int edge = lum(px4[e], py4[e]);
+            const int outside = lum(px4[e] - dx4[e] * 3, py4[e] - dy4[e] * 3);
+            if (edge < 0 || inside < 0 || outside < 0) continue;
+            ++checked;
+            const int dIn = edge - inside;
+            const int dOut = edge - outside;
+            if (dIn > kDelta && dOut > kDelta) ++spikes;
+            if (dOut > worstDelta) { worstDelta = dOut; wx = px4[e]; wy = py4[e]; }
+          }
+        }
+        widget.SetGrowAnimForTest(false);
+        Row(L"     展开态图标框描边检测：格数=" + std::to_wstring(boxes) + L" 采样边=" +
+            std::to_wstring(checked) + L" 局部极值边=" + std::to_wstring(spikes) +
+            L" 最大外差=" + std::to_wstring(worstDelta) + L" @(" + std::to_wstring(wx) + L"," +
+            std::to_wstring(wy) + L")");
+        Check(L"D47 展开态每格无描边小框（四边中点无 1px 亮描边）",
+              boxes == 9 && spikes == 0,
+              L"检测格数=" + std::to_wstring(boxes) + L" 局部极值边=" + std::to_wstring(spikes) +
+                  L"/" + std::to_wstring(checked) + L" 最大外差=" + std::to_wstring(worstDelta) +
+                  L"（阈值 " + std::to_wstring(kDelta) + L"；有描边时实测 40~64）");
+      }
+    }
+
     // ---- D43：**终点画面**保真（用户：「收缩时会到一个大小后立刻变成一格大小，中间无过程」）----
     //   ⚠⚠ 为什么必须单列这一条（此前**完全没有**这类断言 ⇒ 该缺陷一路绿）：
     //     D38/D39 只断言了**窗口矩形**的端点保真（GrowRect(0)==from 等），

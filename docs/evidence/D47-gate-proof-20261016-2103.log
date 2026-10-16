@@ -1,0 +1,21 @@
+=== D47 gate proof at 2026-10-16 21:03:18 ===
+
+--- 控制组 ---
+  test-widget: exit=0 checks=213 fail=0
+  [OK] 控制组全绿
+
+--- P1 把"每格小框"加回去 ⇒ 必须红（证明删掉的那一处确实被断言守着） ---
+  注入完成：sha256 E4893CF931F3 -> 95E176B1137B
+  构建成功
+  test-widget: exit=2 checks=213 fail=1
+      FAIL D47 展开态每格无描边小框（四边中点无 1px 亮描边）  检测格数=9 局部极值边=36/36 最大外差=19（阈值 8；有描边时实测 40~64）
+  [OK] 破坏被抓到，且命中指定断言（含「无描边小框」）
+  还原：sha256 逐字节一致
+
+--- 还原后 ---
+  test-widget: exit=0 checks=213 fail=0
+  [OK] 还原后回绿
+
+  Renderer.cpp  E4893CF931F39710112EA66EA4D0058BF216F23A0E86A59B8C41078F3F4640A3
+
+=== RESULT: PROOF PASS（失败计 0）===

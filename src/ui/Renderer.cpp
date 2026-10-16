@@ -1061,8 +1061,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         //   `CreateRoundedRectangleGeometry` + `PushLayer` 之前，**必须先写一个最小对照实验**。
         rt->DrawBitmap(bmp.Get(), RectF(ix, iy, ix + iconPx, iy + iconPx), opacity,
                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-        brush->SetColor(Rgba(255, 255, 255, it.missing ? 0.07f : 0.16f));
-        rt->DrawRoundedRectangle(iconRR, brush.Get(), 1.0f);
+        // ---- D47（2026-10-16 用户：「展开后可以不用显示每格的小框」）----
+        //   这里原本还画一条**每格 1px 圆角描边**（`DrawRoundedRectangle(iconRR, …, 1.0f)`，
+        //   白色 alpha 0.16 / 缺图标 0.07）。用户明确要求去掉 ⇒ 已删除。
+        //   ⚠ 只删**展开态**这一处：收起态微预览本来就没有描边（见下方 9 宫格循环），
+        //     所以两态的观感现在是一致的（"框"不再出现在任何一态）。
+        //   ⚠ `iconRR` 仍保留给"缺图标"分支用（画一块浅色兜底方块，避免静默透明 —— 见下）。
       } else {
         // 没有图标也要**看得见东西**（不许静默画成透明 —— 那会让"缺图标"伪装成"渲染失败"）
         brush->SetColor(Rgba(255, 255, 255, 0.12f));
