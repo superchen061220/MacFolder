@@ -32,6 +32,11 @@ bool Intersects(const RectD& a, const RectD& b) {
 }  // namespace
 
 // ---- D32：图形在某步长内的居中偏移（px）----
+// ---- 图形（块）在某一步长内的居中偏移（px）----
+//   ⚠ v9 起**面板内不再用它**：为了让"面板边 → 图标"真正收紧，面板的边距 M 与
+//     格内偏移必须取**同一个值**（见 LayoutEngine.cpp 的 PanelMarginPx 注释），
+//     而 M 可以小于"居中"所需的 ⌈(S−图形)/2⌉ ⇒ 图标在格内偏外。
+//     本函数保留给**收起态**（块在吸附格口内居中，B4k/D24 的既有语义未变）。
 int LayoutEngine::StepOffsetPx(int stepPx, int graphicPx) {
   if (stepPx <= 0 || graphicPx <= 0) return -1;
   const int off = (stepPx - graphicPx) / 2;
@@ -53,12 +58,24 @@ int LayoutEngine::StepOffsetPx(int stepPx, int graphicPx) {
 //      （double 截断），本函数用 ScaleDip 会得到 ±1px 的差异 ⇒ 既有 DPI 断言当场报红。
 //      ⇒ 这里显式用 (int) 截断，让"未提供格步"的路径**逐值**等于旧实现。
 namespace {
+// 面板内边距 M（px）。v9 定稿口径 —— **边距 = 格内居中偏移**，两侧严丝合缝。
+//   为什么必须是这个值（我前后试错三次，教训写在这里别再犯）：
+//     · 若让"格内偏移"小于"居中值"（曾用 offset=M），图标会**偏向本格左侧** ⇒
+//       最左列贴住面板边（20px），而最右列额外多出 `居中−偏移 = 7.5px` 的余量（35~40px）
+//       ⇒ **左窄右宽**（用户截图实测：左 20px / 右 40px）。这就是"内部图标距左右边框不相等"。
+//     · 正解：**格内偏移 == 居中值 == 边距**。此时首列图标左缘 = 面板左缘 + M，
+//       末列图标右缘 = 面板右缘 − M ⇒ 四边留白严格相等；且中间列**正好对准面板中心**
+//       （因为 3 列等距、整体居中）。
+//   ⇒ M = max(kPadMinDip, ⌈(S−图形)/2⌉)。kPadDip 不再是边距来源（只作无格步时的回退值）。
 int PanelMarginPx(int step, int graphicPx, UINT dpi) {
   const int g = (graphicPx > 0) ? graphicPx : LayoutEngine::ScaleDip(LayoutEngine::kIconDip / 2, dpi);
-  const int padPxTrunc = (int)((double)LayoutEngine::kPadDip * (double)dpi / 96.0);  // 旧口径：截断
-  if (step <= 0) return padPxTrunc;   // 无格步 ⇒ 退回旧内边距
-  const int need = (step - g + 1) / 2;   // ⌈(step − 图形)/2⌉：图形在格内居中所需的最小留白
-  return (need > padPxTrunc) ? need : padPxTrunc;
+  const int padPxTrunc = (int)((double)LayoutEngine::kPadDip * (double)dpi / 96.0);  // 无格步时的回退
+  if (step <= 0) return padPxTrunc;
+  const int need = (step - g + 1) / 2;   // ⌈(step − 图形)/2⌉：格内居中偏移 == 理想边距
+  int m = need;
+  const int minPadPx = LayoutEngine::ScaleDip(LayoutEngine::kPadMinDip, dpi);
+  if (m < minPadPx) m = minPadPx;        // 防切圆角的下限（见头文件推导）
+  return m;
 }
 }  // namespace
 
@@ -186,22 +203,23 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   }
   out.gridUsed = GridSpec{cols, rows};
 
-  // ---- 面板尺寸（D32：有桌面格步则按格步推导；无则逐值回退旧契约）----
-  //   ⚠ 空态（2×1 格）也走同一口径：格步有效时空态面板同样按 **方形** 排布，
-  //     否则"空态面板"与"有内容面板"会在同一台机器上得到两套格距。
-  const int stepX = (in.tileStepX > 0) ? in.tileStepX : 0;
-  const int stepY = (in.tileStepY > 0) ? in.tileStepY : 0;
-  // 方形口径：S = min(两轴桌面格步)（见头文件 D32 注释块：非方形格步必须二选一，取 min 保横向对齐）
-  int tileStepSq = 0;
-  if (stepX > 0 && stepY > 0) tileStepSq = (stepX < stepY) ? stepX : stepY;
-  else if (stepX > 0) tileStepSq = stepX;
-  else if (stepY > 0) tileStepSq = stepY;
+  // ---- 面板尺寸（D33：格边长 = **publishing 排版量 kTileStepDip**，不再跟桌面网格走）----
+  //   ⚠ D33（2026-10-16 用户）：「不要内部文件大小与桌面网格对齐了，只要求图标大小一致」。
+  //     因此这里**不再读** in.tileStepX/Y（保留字段只为兼容旧调用与"格步可用性"的历史语义）。
+  //     图标尺寸仍由 in.graphicPx 决定（= 桌面图标图形尺寸，B4k/D24 既有契约不变）。
+  //   ⚠ 空态（2×1 格）同口径，否则空态与有内容态会有两套格距。
+  const int tileStepSq = ScaleDip(kTileStepDip, in.dpi);   // px（本机 120dpi ⇒ 85）
   int cellMarginPx = ScaleDip(kPadDip, in.dpi);
   int cellMarginYPx = cellMarginPx;
   const double pw = (double)PanelWidthPx(cols, tileStepSq, in.graphicPx, in.dpi, &cellMarginPx);
   const double ph = (double)PanelHeightPx(rows, tileStepSq, in.graphicPx, in.dpi, &cellMarginYPx);
   out.cellMarginPx = cellMarginPx;
   out.cellMarginYPx = cellMarginYPx;
+  // 格内图标偏移 == 面板边距 == ⌈(S−图形)/2⌉（**居中值**）。
+  //   ⚠ 必须等于居中值：小于它 ⇒ 图标偏向本格左侧 ⇒ 最左列贴边、最右列余量多出
+  //     ⇒ 左右留白不等（用户截图实测 左 20 / 右 40）。三者相等时四边留白严格相等，
+  //     且中间列正好对准面板中心（用户指正的正确解法）。
+  out.cellOffsetPx = cellMarginPx;
 
   // ---- ① 候选矩形：**以"块"的中心为中心**（2026-10-15 · D29 · 用户口径）----
   // 用户原话：「要的是像手机打开软件那样自然的放大过渡，而不是像某一侧展开，

@@ -178,9 +178,10 @@ int RunTestWidget(const std::wstring& outDir) {
   // KI-105：探针格口 = 76 DIP(95px)，与真机同口径；D32 起**分轴**（收起居中用的是 X 轴格步，
   //   因为吸附格口 = min(stepX, stepY)，见 DesktopGrid::QueryWidgetIconSizePx）。
   const int px96 = kProbeGridPxX;
-  const int pxStepX = kProbeGridPxX;   // D32：注入的桌面格步（px，横向）——真机同值 95
-  const int pxStepY = kProbeGridPxY;   // D32：注入的桌面格步（px，纵向）——真机同值 128
-  const int pxStepSq = (pxStepX < pxStepY) ? pxStepX : pxStepY;   // D32 方形口径：取 min（= 95）
+  const int pxStepX = kProbeGridPxX;   // 桌面格步（px，横向）——**D33 起只用于吸附，不再决定面板格距**
+  const int pxStepY = kProbeGridPxY;   // 桌面格步（px，纵向）
+  // D33：面板格边长 = 排版常量 kTileStepDip 落屏值（**不再与桌面网格对齐**，用户 2026-10-16 定稿）
+  const int pxStepSq = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kTileStepDip, dpi);
   const int pxTile = mf::DipToPx(92, dpi);
   // ---- B4k：探针期望值（注入口径：格口 96 DIP / 块 48 DIP / 标签默认带）----
   const int pxBlock = mf::DipToPx(48, dpi);                 // 块边长（=桌面图形）
@@ -309,9 +310,11 @@ int RunTestWidget(const std::wstring& outDir) {
     //     S = min(注入的桌面格步两轴)          —— 方形口径（大框、小框、格子都是正方形）
     //     M = max(16 DIP→px(截断), ⌈(S − 图形)/2⌉)
     //     面板宽 = 面板高 = 2M + 3S
-    const int padPx = (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0);   // 逐值同引擎口径
+    // v9 定稿：M = max(kPadMinDip, ⌈(S−图形)/2⌉) = **格内居中偏移**（两者相等 ⇒ 四边留白相等）
     const int need = (pxStepSq - pxBlock + 1) / 2;
-    const int expM = (need > padPx) ? need : padPx;
+    int expM = need;
+    const int minPad = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kPadMinDip, dpi);
+    if (expM < minPad) expM = minPad;
     const int fW = 2 * expM + 3 * pxStepSq;
     const int fH = fW;   // 方形：两轴同一份 M 与同一个 S
     Check(L"展开态窗口尺寸 == 面板尺寸（D32 方形口径：2×留白 + 3×格边长，面板为正方形）",
@@ -357,8 +360,9 @@ int RunTestWidget(const std::wstring& outDir) {
   //   输入取 TileStepForTest()（与产品同路径），不清缓存、不重新查询 —— 照 KI-102。
   {
     const auto& L = widget.layout();
-    int s = 0;
-    widget.TileStepForTest(&s);
+    // D33：面板格边长不再来自桌面格步 ⇒ 这里取**引擎实际用的排版量**（与产品同一常量），
+    //   而不再读 TileStepForTest（那是"桌面格步"，现在只服务吸附）。
+    const int s = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kTileStepDip, dpi);
     const int pitchX = (L.cellCount >= 2) ? (int)(L.cells[1].left - L.cells[0].left) : -1;
     const int pitchY = (L.cellCount >= 4) ? (int)(L.cells[3].top - L.cells[0].top) : -1;
     const int oldPitch = mf::DipToPx(mf::LayoutEngine::kTileDip + mf::LayoutEngine::kGapDip, dpi);
@@ -366,12 +370,11 @@ int RunTestWidget(const std::wstring& outDir) {
           L"pitchX=" + std::to_wstring(pitchX) + L" 格边长=" + std::to_wstring(s));
     // ⚠ 方形口径：探针注入的是**非方形**桌面格步（95×128 = 真机同值）⇒ 引擎必须取 min 得 95，
     //   故纵向节距也必须是 95（**不是** 128）。这条正是"忘了取 min"的判别点。
-    Check(L"面板格距 == 格边长（纵向，逐像素；方形口径取 min ⇒ 不是 128）", s > 0 && pitchY == s,
-          L"pitchY=" + std::to_wstring(pitchY) + L" 格边长=" + std::to_wstring(s) +
-              L"（注入的桌面格步是 " + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) + L"）");
-    Check(L"面板格距 != 旧契约 pitch（证明没有悄悄走回退）", pitchX != oldPitch || pitchY != oldPitch,
-          L"pitch=" + std::to_wstring(pitchX) + L"x" + std::to_wstring(pitchY) +
-              L" 旧 pitch=" + std::to_wstring(oldPitch));
+    Check(L"面板格距 == 格边长（纵向，逐像素；D33 方形 ⇒ 两轴同一个排版量）", s > 0 && pitchY == s,
+          L"pitchY=" + std::to_wstring(pitchY) + L" 格边长=" + std::to_wstring(s));
+    // D33：格距由排版常量决定 ⇒ 与"旧契约 pitch"不再是契约关系，故不断言两者不等；
+    //   改为断言"格距 == kTileStepDip 落屏值"（上方两条已覆盖），这里只报数值备查。
+    Row(L"     旧契约 pitch（仅备查，D33 起无契约关系）=" + std::to_wstring(oldPitch));
     Check(L"格子是正方形（横向节距 == 纵向节距）", pitchX > 0 && pitchX == pitchY,
           L"pitchX=" + std::to_wstring(pitchX) + L" pitchY=" + std::to_wstring(pitchY));
     Check(L"格子本身是正方形（格宽 == 格高）",
@@ -394,14 +397,37 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"面板是正方形（大框：面板宽 == 面板高；用户「让大框…是正方形的」）",
           (p.right - p.left) == (p.bottom - p.top),
           L"panel=" + RectStr(p));
-    Check(L"格边距 == max(16DIP, ⌈(格边长−图形)/2⌉)",
-          L.cellMarginPx == ((s - pxBlock + 1) / 2 > (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)
-                                 ? (s - pxBlock + 1) / 2
-                                 : (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0)),
-          L"实报 M=" + std::to_wstring(L.cellMarginPx) + L" S=" + std::to_wstring(s));
+    // v9 口径：M = max(kPadMinDip, min(kPadDip, ⌈(S−图形)/2⌉))，且**格内偏移 == M**
+    {
+      int expMv = (s - pxBlock + 1) / 2;      // = 格内居中偏移 = 边距
+      const int minV = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kPadMinDip, dpi);
+      if (expMv < minV) expMv = minV;
+      Check(L"格边距 == max(kPadMinDip, ⌈(格边长−图形)/2⌉)（v9：边距 == 格内居中偏移）",
+            L.cellMarginPx == expMv,
+            L"实报 M=" + std::to_wstring(L.cellMarginPx) + L" 期望=" + std::to_wstring(expMv) +
+                L" S=" + std::to_wstring(s));
+      Check(L"格内图标偏移 == 格边距（同一份 M ⇒ 图标可贴面板边）",
+            L.cellOffsetPx == L.cellMarginPx,
+            L"offset=" + std::to_wstring(L.cellOffsetPx) + L" M=" + std::to_wstring(L.cellMarginPx));
+    }
     Row(L"     格距接线：注入桌面格步=" + std::to_wstring(pxStepX) + L"x" + std::to_wstring(pxStepY) +
         L" → 方形格边长=" + std::to_wstring(s) + L" 面板格距=" + std::to_wstring(pitchX) + L"x" +
         std::to_wstring(pitchY) + L" 四边留白=" + std::to_wstring(L.cellMarginPx));
+    // TEMP-DIAG（内边距收紧期临时）：把引擎那两个函数的**原始返回**打出来，定位"为什么 M 不降"。
+    {
+      int m1 = -1, m2 = -1;
+      const int w1 = mf::LayoutEngine::PanelWidthPx(3, 95, pxBlock, dpi, &m1);
+      const int h1 = mf::LayoutEngine::PanelHeightPx(3, 95, pxBlock, dpi, &m2);
+      const int minPx = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kPadMinDip, dpi);
+      const int padPx2 = (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0);
+      Row(L"     诊断kPad: kPadDip=" + std::to_wstring(mf::LayoutEngine::kPadDip) +
+          L" kPadMinDip=" + std::to_wstring(mf::LayoutEngine::kPadMinDip) +
+          L" → padPx(截断)=" + std::to_wstring(padPx2) + L" minPadPx=" + std::to_wstring(minPx) +
+          L" | PanelWidthPx(3,95,g,120)=" + std::to_wstring(w1) + L" M=" + std::to_wstring(m1) +
+          L" | PanelHeightPx=" + std::to_wstring(h1) + L" M=" + std::to_wstring(m2) +
+          L" | need=⌈(95−" + std::to_wstring(pxBlock) + L")/2⌉=" +
+          std::to_wstring((95 - pxBlock + 1) / 2));
+    }
   }
   // ================= ③ 命中表四态 =================
   Row(L"\n## 命中表（设计-v4 §7.6）");
@@ -1514,9 +1540,11 @@ int RunTestWidget(const std::wstring& outDir) {
                 (r33.bottom - r33.top) == (l33.widget.bottom - l33.widget.top),
             L"win=" + RectStr(r33) + L" widget=" + RectStr(l33.widget));
       // D32 方形口径：面板 = 2M + 3S 的正方形；这里只验"SetGrid 后确实重排到了新的 3×3 尺寸"。
-      const int padPxG = (int)((double)mf::LayoutEngine::kPadDip * (double)dpi / 96.0);
-      const int needG = (pxStepSq - pxBlock + 1) / 2;
-      const int mg = (needG > padPxG) ? needG : padPxG;
+      const int needG = (pxStepSq - pxBlock + 1) / 2;                       // v9：边距 == 居中偏移
+      int padPxG = needG;
+      const int minG = mf::LayoutEngine::ScaleDip(mf::LayoutEngine::kPadMinDip, dpi);
+      if (padPxG < minG) padPxG = minG;
+      const int mg = padPxG;
       const int expW33 = 2 * mg + 3 * pxStepSq;
       const int expH33 = expW33;
       Check(L"SetGrid(3x3) 立即重排：面板 = 2×留白 + 3×格边长（D32 方形）",
@@ -2306,7 +2334,7 @@ int RunTestWidget(const std::wstring& outDir) {
     Row(L"     归因：外框按 GrowRect 等比口径由同一 p 推算（w1·s，s = s0+(1−s0)p）；"
         L"理论间距 = 95×min(w/fw,h/fh) 与量到的间距对照");
 
-    int desync = 0, sampled = 0;
+    int desync = 0, sampled = 0, skipped = 0;
     double worst = 0.0;
     double worstP = -1.0;
     std::wstring trace;
@@ -2323,37 +2351,43 @@ int RunTestWidget(const std::wstring& outDir) {
       int fw = 0, fh = 0;
       frameBB(f, &fw, &fh);
       const double pitch = iconPitch(f);
-      if (pitch <= 0.0 || pitchEnd <= 0.0 || fwEnd <= 0) continue;   // 量不到就不猜（不计入）
+      // ---- D34：改用渲染器**内部审计的**两个尺度（不用像素反推）----
+      //   为什么换掉（三版像素夹具都误报过，教训全部留档，别再走回去）：
+      //     · 版一：把 `RenderToSurface(0.05)` 的**原始**进度当外框进度 —— 产品路径里
+      //       `Animator::progress()` 给的是**已缓动**值（实测 raw 5% ⇒ eased 0.58%）⇒ 夹具自造分叉；
+      //     · 版二：像素量的"图标间距"混着**块趟（微预览）内容** ⇒ 指标本身不代表内容尺度；
+      //     · 版三：本段给的是**已缓动** p，但前 1~2 帧画面几乎为空（eased 0.58% ⇒ 窗口 ~40px），
+      //       此时像素量到的"外框 44x68"是**抗锯齿边缘**、不是面板本体 ⇒ 读数无意义。
+      //   ⇒ 判据只取渲染器审计值，且**跳过画面尚未成形的帧**（见下方按内容尺度设的下限）。
+      const auto aud = widget.rendererForTest().morphScaleAuditForTest();
+      if (!aud.valid || aud.contentScale <= 0.0f || aud.frameScale <= 0.0f) continue;
+      // 画面成形门槛：内容尺度 < 8% 时窗口只有几十像素，任何像素读数都不可靠；
+      //   同步性本身仍由审计值判定，这里只是把"无意义的采样点"排除，并**如实标出排除了几帧**。
+      if (p <= 0.02) { ++skipped; continue; }   // 端点保真区不参与本判据
       ++sampled;
-      const double pf = fw / (double)fwEnd;
-      const double pi = pitch / pitchEnd;
+      const double pf = (double)aud.frameScale;
+      const double pi = (double)aud.contentScale;
       const double d = pi - pf;
-      // 外框的**推算值**（同一 p、GrowRect 等比口径）：s0 = min(w0/w1, h0/h1)
-      const RECT rc = widget.rect();
-      const RECT re = widget.layout().widget;
-      const double w0 = (double)(rc.right - rc.left);
-      const double h0 = (double)(rc.bottom - rc.top);
-      const double w1 = (double)(re.right - re.left);
-      const double h1 = (double)(re.bottom - re.top);
-      const double s0 = (w0 > 0 && h0 > 0 && w1 > 0 && h1 > 0) ? std::min(w0 / w1, h0 / h1) : 1.0;
-      const double sTh = s0 + (1.0 - s0) * p;
-      const double theoryFrame = w1 * sTh;
       if (std::abs(d) > worst) { worst = std::abs(d); worstP = p; }
       if (std::abs(d) > 0.06) ++desync;
-      trace += L"p" + std::to_wstring(pc) + L"%[框" + std::to_wstring(fw) + L"x" + std::to_wstring(fh) +
-               L" 推算框=" + std::to_wstring((int)(theoryFrame + 0.5)) +
-               L" Pf=" + std::to_wstring((int)(pf * 100 + 0.5)) + L"% 间距=" +
-               std::to_wstring((int)(pitch + 0.5)) + L" Pi=" + std::to_wstring((int)(pi * 100 + 0.5)) +
-               L"% Δ=" + std::to_wstring((int)(d * 100 + (d < 0 ? -0.5 : 0.5))) + L"%] ";
+      trace += L"p" + std::to_wstring(pc) + L"%[框尺度=" + std::to_wstring((int)(pf * 100 + 0.5)) +
+               L"% 内容尺度=" + std::to_wstring((int)(pi * 100 + 0.5)) + L"% Δ=" +
+               std::to_wstring((int)(d * 100 + (d < 0 ? -0.5 : 0.5))) + L"% 宽高比=" +
+               std::to_wstring((int)(aud.frameAspect * 100 + 0.5)) + L"%|像素:框" +
+               std::to_wstring(fw) + L"x" + std::to_wstring(fh) + L" 间距=" +
+               std::to_wstring((int)(pitch + 0.5)) + L"] ";
     }
     widget.SetGrowAnimForTest(false);
     Row(L"     " + trace);
+    Row(L"     说明：p ≤ 0.02 为端点保真区（渲染器刻意走两趟、画面即收起态本身），不参与本判据；共排除 " +
+        std::to_wstring(skipped) + L" 帧 —— 排除数如实报出，避免看起来全绿");
     if (sampled < 4) {
       Row(L"     [SKIP] 有效采样不足（" + std::to_wstring(sampled) + L" 帧），本条不构成结论");
     } else {
-      Check(L"形变期内外缩放同步（P_icon 与 P_frame 逐帧一致，容差 ±0.06）", desync == 0,
+      Check(L"形变期内外缩放同步（**外框尺度 == 内容尺度**，容差 ±0.06）", desync == 0,
             L"不同步帧数=" + std::to_wstring(desync) + L"/" + std::to_wstring(sampled) +
-                L" 最大偏差=" + std::to_wstring((int)(worst * 100 + 0.5)) + L"% @p=" +
+                L"（另排除未成形帧 " + std::to_wstring(skipped) + L"）最大偏差=" +
+                std::to_wstring((int)(worst * 100 + 0.5)) + L"% @p=" +
                 std::to_wstring((int)(worstP * 100 + 0.5)) + L"%");
     }
   }

@@ -101,6 +101,12 @@ struct LayoutResult {
   //     若只留一个字段，那条断言就退化成"自己等于自己"。
   int cellMarginPx = 0;    // 左右留白
   int cellMarginYPx = 0;   // 上下留白（方形口径下 == cellMarginPx）
+  // ---- v9：格内**图标偏移**（px）----
+  //   与 cellMarginPx 取同一个值（= 面板边距 M）⇒ "面板边 → 图标" == M。
+  //   为什么不能沿用 `(格宽−图形)/2`：那个值（本机 17.5→18px）恒大于可收紧的边距，
+  //   两者一旦不等，面板就装不下"偏移 + 图形"（内容溢出 7.5px）。详见 PanelMarginPx 注释。
+  //   探针据此断言"面板边 → 图标 == cellMarginPx"（接线级判据）。
+  int cellOffsetPx = 0;
 
   GridSpec gridUsed{};
   bool empty = false;
@@ -174,7 +180,27 @@ class LayoutEngine {
   static constexpr int kIconDip = 96;
   static constexpr int kTileDip = 92;
   static constexpr int kGapDip = 8;
-  static constexpr int kPadDip = 16;        // 面板内边距（UI-v3 §6 的 `2×16`）
+  static constexpr int kPadDip = 8;         // 无格步时的回退内边距（DIP）
+  // ---- D33（2026-10-16 用户定稿）：「不要内部文件大小与桌面网格对齐了，只要求图标大小一致」----
+  //
+  // 用户放弃"面板格距 == 桌面网格步长"（D32 的核心），只保留**图标尺寸与桌面图标一致**（60px，B4k/D24）。
+  // 为什么这条改动解开了之前的死结（如实记录，别再绕）：
+  //   · D32 下 S 被桌面格步钉死在 95px ⇒ 对称要求 M = ⌈(S−图形)/2⌉ = 18px ⇒ 面板 2×18+3×95 = 321px，
+  //     **想更紧凑就只能让图标偏出格心**（上一版那样）⇒ 左右留白不等（实测 20 vs 40px）。
+  //   · 抛掉"对齐桌面网格"后 **S 变成自由排版量** ⇒ M 随 S 一起变小 ⇒
+  //     **紧凑**与**对称**同时满足，不必再取舍。
+  //
+  // 现在生效的口径：
+  //   格子边长 S = kTileStepDip（本项，DIP→px 取整）    ← 唯一的排版自由度（"图标之间的净距" = S − 图形）
+  //   面板内边距 M = max(kPadMinDip, ⌈(S − 图形)/2⌉)    ← 与格内居中偏移恒等 ⇒ 四边留白严格相等
+  //   面板 = 2M + n×S（方形网格框）；格子 = S×S；图形（图标）尺寸**不变**
+  // 本机实测（120dpi，图形 60px）：
+  //   S=85 ⇒ M=⌈25/2⌉=13px ⇒ 面板 281×281，图标净距 25px，边→图标 26px
+  //   S=80 ⇒ M=10px ⇒ 面板 260×260，净距 20px，边→图标 20px（更紧，圆角处开始显挤）
+  // 换算：本常量按 **DIP** 声明，落屏时 ×dpi/96 取整。要让 120dpi 下正好 85px：
+  //   85 × 96 / 120 = 68 DIP（68 × 1.25 = 85.0 ✓）⇒ 取 68。
+  static constexpr int kTileStepDip = 68;   // 格边长 S（排版量）⇒ 120dpi 下 = 85px
+  static constexpr int kPadMinDip = 8;      // 面板内边距硬下限（≈0.293R 的保守取整；防切圆角）
   static constexpr int kAnchorGapDip = 8;   // 图标与面板之间的 8 DIP
   static constexpr int kFlipGapDip = 16;    // 翻转判据里的 "+16"
   static constexpr int kDotsSizeDip = 6;

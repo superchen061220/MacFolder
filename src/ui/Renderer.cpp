@@ -69,6 +69,12 @@ struct Renderer::Impl {
   bool auditEqual = true;
   float auditGeom[6] = {0, 0, 0, 0, 0, 0};
 
+  // ---- D34 形变尺度审计（见 Renderer.h 的 MorphScaleAudit）----
+  bool msValid = false;
+  float msFrameScale = 0.0f;
+  float msContentScale = 0.0f;
+  float msFrameAspect = 0.0f;
+
   bool EnsureFormat(ComPtr<IDWriteTextFormat>* slot, const wchar_t* family, float sizePx,
                     DWRITE_TEXT_ALIGNMENT align, DWRITE_PARAGRAPH_ALIGNMENT parAlign) const {
     if (slot->Get()) return true;
@@ -141,6 +147,10 @@ void Renderer::AuditContainer(float l, float t, float r, float b, float rx, floa
 //     · 非方形口径格高 128px：剩余 ≈ 48px，两行（35px）放得下 ⇒ 返回 2，行为与改动前一致。
 //     · 方形口径格高 95px：剩余 ≈ 15px，两行放不下 ⇒ 返回 1（实测两行名字会溢出 ~230 像素/格）。
 //   ⚠ 上限恒为 2（D5 契约"最多 2 行"不放开）；下限 1（至少给一行，哪怕挤）。
+//   ⚠ D33（2026-10-16）：格边长成为**自由排版量**（kTileStepDip，本机 85px）⇒ 垂直预算进一步收紧：
+//     S=95 时剩余 22.5px（一行 17.5px 刚好）、S=85 时只剩 12.5px（**一行也放不下**）。
+//     因此除"行数"外还必须给**字号/行高**留出收缩余地，否则名称会越出格底压到下一行
+//     （实测 S=85 时溢出 328 个文字像素）。
 int Renderer::NameLineCapacity(int cellH, int iconPx, float scale) {
   const float top = (float)LayoutEngine::kCollapsedTopPadDip * scale;   // 图标在格内的上留白
   const float gap = 4.0f * scale;                                      // 图标底 → 名称顶
@@ -153,7 +163,42 @@ int Renderer::NameLineCapacity(int cellH, int iconPx, float scale) {
   return n;
 }
 
+// ---- D33：名称的**实际可用高度**（px）与随之收缩的字号 ----
+//   为什么需要：格高不够时不能只"限行数"——行数下限是 1，而一行的 17.5px 在 S=85 下也放不下。
+//   本函数给出真实可用高度；调用方据此把"行高/字号"按比例压下来（保持可读、不越界）。
+//   返回可用高度（px）；调用方按 min(1, avail/(行高×行数)) 缩放字号。
+float Renderer::NameAvailHeightPx(int cellH, int iconPx, float scale) {
+  const float top = (float)LayoutEngine::kCollapsedTopPadDip * scale;
+  const float gap = 4.0f * scale;
+  const float avail = (float)cellH - top - (float)iconPx - gap;
+  return (avail > 0.0f) ? avail : 0.0f;
+}
+
 int Renderer::morphContainerDrawsForTest() const { return impl_ ? impl_->auditDraws : -1; }
+
+void Renderer::AuditMorphScale(float frameScale, float contentScale, float frameAspect) {
+  if (!impl_) return;
+  impl_->msValid = true;
+  impl_->msFrameScale = frameScale;
+  impl_->msContentScale = contentScale;
+  impl_->msFrameAspect = frameAspect;
+}
+Renderer::MorphScaleAudit Renderer::morphScaleAuditForTest() const {
+  MorphScaleAudit a;
+  if (!impl_) return a;
+  a.valid = impl_->msValid;
+  a.frameScale = impl_->msFrameScale;
+  a.contentScale = impl_->msContentScale;
+  a.frameAspect = impl_->msFrameAspect;
+  return a;
+}
+void Renderer::resetMorphScaleAuditForTest() {
+  if (!impl_) return;
+  impl_->msValid = false;
+  impl_->msFrameScale = 0.0f;
+  impl_->msContentScale = 0.0f;
+  impl_->msFrameAspect = 0.0f;
+}
 bool Renderer::morphContainerGeomEqualForTest() const { return impl_ ? impl_->auditEqual : false; }
 void Renderer::resetMorphAuditForTest() {
   if (!impl_) return;
@@ -485,6 +530,17 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const float oy = ((float)h - sh) * 0.5f - f.top * s;
       contentXf = D2D1::Matrix3x2F::Translation(ox, oy) * D2D1::Matrix3x2F::Scale(s, s);
     }
+    // ---- D34：把**本帧真正用的两个尺度**记下来（供探针判"内外是否同步"）----
+    //   frameScale   = 窗口边长 / 终态面板边长（外框相对终态的尺度）
+    //   contentScale = 上面算出的等比因子（内容相对终态的尺度）
+    //   "同步"的定义就是这两个数相等。记在**真正算变换的地方**、不另算一份 —— 照 KI-102 教训。
+    {
+      const D2D1_RECT_F pf = ToLocal(in.layout.panel, origin);
+      const float pw = pf.right - pf.left;
+      const float frameScale = (pw > 0.0f) ? ((float)w / pw) : 0.0f;
+      const float frameAspect = (h > 0) ? ((float)w / (float)h) : 0.0f;
+      AuditMorphScale(frameScale, contentXf._11, frameAspect);
+    }
   } else if (animating && !in.collapsed && !hasViewport) {
     // 旧路径（无窗口生长时的"内容缩放"）：保留向后兼容，探针 --test-expand 仍走它。
     const D2D1_RECT_F p = ToLocal(in.layout.panel, origin);
@@ -561,8 +617,13 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   否则回退 (格宽 − 块)/2 的旧口径。纵向仍是"贴顶 + 6 DIP"（D24 实测桌面口径）。
     //   ⚠ 这里传的是**物理像素**（cellW 与 iconPx 都已是 px）—— StepOffsetPx 的单位是 px，
     //     引擎里那张表同样用 px（LayoutInput 的 anchor/graphicPx 都是 px）。
-    const int stepOffX = LayoutEngine::StepOffsetPx((int)cellW, (int)iconPx);
-    const float iconOffX = (stepOffX >= 0) ? (float)stepOffX : (cellW - iconPx) / 2.0f;
+    // ---- v9：格内图标偏移**取引擎报出的那份**（= 面板边距 M），不再自行推导 ----
+    //   为什么必须读引擎的：面板边距 M 与格内偏移必须是**同一个值**（否则内容溢出面板，
+    //   见 LayoutEngine::PanelMarginPx 注释）；两处各推一遍必然分叉（KI-102 同族教训）。
+    //   引擎没报（老调用/未给格步）时回退旧的"格内居中"口径。
+    const bool hasCellOffset = (in.layout.cellOffsetPx > 0);
+    const float iconOffX = hasCellOffset ? (float)in.layout.cellOffsetPx
+                                         : ((cellW - iconPx) / 2.0f);
     const float iconOffY = 6.0f * scale;
     const int n = (int)in.items.size();
     // ---- KI-128 B：形变期走"单一内容趟"（下面的常规条目循环被跳过）----
@@ -586,6 +647,18 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       };
       const Map MA = mkMap(in.morphBlockRect);   // 起点：收起态包围盒 → 窗口
       const Map MB = mkMap(in.layout.panel);     // 终点：面板 → 窗口
+      // ---- D34：单趟路径的尺度审计 ----
+      //   ⚠ 这一段**必须也审计**：`morphSingleContent` 开启时会在上面**提前 return**，
+      //     若不在这里记录，探针读到的是"上一次走两趟路径时的陈旧值" ⇒ p≤10% 那几帧的
+      //     读数无意义（实测曾出现 frameScale=31% 而 contentScale=72% 的假告警）。
+      //   单趟路径的内容尺度 = 终点映射 MB.s（内容最终要落到面板格位，按面板映射等比）。
+      {
+        const D2D1_RECT_F pf = ToLocal(in.layout.panel, origin);
+        const float pw = pf.right - pf.left;
+        const float frameScale = (pw > 0.0f) ? ((float)w / pw) : 0.0f;
+        const float frameAspect = (h > 0) ? ((float)w / (float)h) : 0.0f;
+        AuditMorphScale(frameScale, MB.s, frameAspect);
+      }
       rt->SetTransform(D2D1::Matrix3x2F::Identity());
       const RECT cIcon = in.layout.collapsedIconRect;
       const float tileW = (float)(cIcon.right - cIcon.left);
@@ -628,9 +701,14 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           ComPtr<IDWriteTextLayout> lay;
           // 同常规路径：形变期的条目名也按格高定行数（方形口径下降为 1 行，不越出格底）
           const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
+          const float nameAvailM = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
+          const float nameNeedM = kNameLineDip * (float)nameLines * scale;
+          float nameShrinkM = (nameAvailM > 0.0f && nameNeedM > 0.0f) ? (nameAvailM / nameNeedM) : 1.0f;
+          if (nameShrinkM > 1.0f) nameShrinkM = 1.0f;
+          if (nameShrinkM < 0.55f) nameShrinkM = 0.55f;
           if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
                                                         impl_->nameFormat.Get(), nameW,
-                                                        kNameLineDip * (float)nameLines * scale,
+                                                        kNameLineDip * (float)nameLines * scale * nameShrinkM,
                                                         lay.GetAddressOf()))) {
             ComPtr<IDWriteInlineObject> ell;
             if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
@@ -707,13 +785,21 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         const float nameTop = iy + iconPx + 4.0f * scale;
         const float nameW = cellW - 8.0f * scale;
         const float nameX = cellX + 4.0f * scale;
+        // ---- D33：名称可用高度不足时**等比收缩**（只缩名称，不动图标）----
+        //   格高 85px 时可用仅 12.5px < 一行 17.5px ⇒ 不限缩就会越出格底压到下一行
+        //   （探针实测：越界文字像素 328）。收缩下限 0.55 保证仍可读。
+        const float nameAvail = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
+        const float nameNeed = kNameLineDip * (float)nameLines * scale;
+        float nameShrink = (nameAvail > 0.0f && nameNeed > 0.0f) ? (nameAvail / nameNeed) : 1.0f;
+        if (nameShrink > 1.0f) nameShrink = 1.0f;
+        if (nameShrink < 0.55f) nameShrink = 0.55f;
         ComPtr<IDWriteTextLayout> layout;
         if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
                                                       impl_->nameFormat.Get(), nameW,
-                                                      kNameLineDip * (float)nameLines * scale,
+                                                      kNameLineDip * (float)nameLines * scale * nameShrink,
                                                       layout.GetAddressOf()))) {
-          layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, kNameLineDip * scale,
-                                 kNameLineDip * scale * 0.8f);
+          layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, kNameLineDip * scale * nameShrink,
+                                 kNameLineDip * scale * nameShrink * 0.8f);
           ComPtr<IDWriteInlineObject> ellipsis;
           if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
                                                                  ellipsis.GetAddressOf()))) {

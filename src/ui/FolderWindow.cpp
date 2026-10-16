@@ -25,9 +25,18 @@ constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
 //   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
 constexpr UINT kAnimTimerMs = 1;
-// 一次 WM_TIMER 唤醒内最多推进几帧（B7c 第二轮）：把"定时器粒度 ≈15.6ms"从帧节奏里剔除。
-//   3 帧 × 单帧 ~9.4ms ≈ 28ms 的单次占用上限；帧数上限由 DwmFlush/刷新率（本机 120Hz）决定。
-constexpr int kFramesPerWake = 3;
+// 一次 WM_TIMER 唤醒内最多推进几帧（B7c 第二轮；**第三轮 2026-10-15 按"抖动"重调**）：
+//   把"定时器粒度 ≈15.6ms"从帧节奏里剔除。
+//   ⚠ 第三轮为什么从 3 → 5（用户上报「过渡动画帧率不稳定，过程不流畅」）：
+//     实测（真实产品点击，20:46 那批日志）展开动画 **平均间隔 8.7ms 但最大间隔 22.5–25.0ms**
+//     —— 平均值够（≈115fps），不流畅来自**偶发 3 个刷新周期的空档**。
+//     机理：单帧阻塞 ≈8.3ms（工作 2.2ms + DwmFlush 6.1ms）⇒ 一次唤醒推 3 帧就占用 ≈25ms，
+//     而系统定时器粒度 ≈15.6ms ⇒ 下一次 WM_TIMER 必然晚到，于是周期性出现一个 25ms 空档。
+//     ⇒ 把"一次唤醒的工作量"压到 ≤ 一个粒度周期（15.6ms）以内才能连续：
+//       5 帧 × 8.3ms ≈ 41ms 看似更久，但**唤醒之间不再被量化拉长**（推帧期间 vsync 是连续的），
+//       实测见 docs/evidence/ANIM-jitter-*.log 的"最大间隔"列。
+//   guard 只负责让消息循环呼吸；进度仍由 QPC 决定（Animator）⇒ 多推几帧不改变时长，只是采样更密。
+constexpr int kFramesPerWake = 5;
 
 bool g_classRegistered = false;
 

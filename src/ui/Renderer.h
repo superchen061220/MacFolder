@@ -147,6 +147,22 @@ class Renderer {
   static float BlockAlphaFor(double progress);   // 1 → 0
   static float PanelAlphaFor(double progress);   // 0 → 1
 
+  // ---- 形变期的**尺度审计**（D34 · 2026-10-16，用户上报「内部缩放和外框缩放不同步」）----
+  //   为什么另开一套（而不是继续用像素量）：像素量只能得到"外框多大/图标多宽"，
+  //   而"同步"的定义是**两个尺度相等**：外框尺度 = 窗口/终态窗口，内容尺度 = 内容映射的等比因子。
+  //   这两个量在渲染器内部是**现成的**，直接记下来比事后从像素反推可靠得多
+  //   （此前两版像素夹具都因"取样进度来源不同"而误报，见 probe 里的自纠注释）。
+  //   语义：valid = 本帧确实走了形变路径；frameScale = 窗口边长/终态面板边长；
+  //         contentScale = 内容映射所用的等比因子（contain）；frameAspect = 窗口宽/高。
+  struct MorphScaleAudit {
+    bool valid = false;
+    float frameScale = 0.0f;     // 外框尺度（相对终态面板）
+    float contentScale = 0.0f;   // 内容尺度（渲染器实际用的等比因子）
+    float frameAspect = 0.0f;    // 窗口宽高比（不变量：形变期应恒等于终态面板的宽高比）
+  };
+  MorphScaleAudit morphScaleAuditForTest() const;
+  void resetMorphScaleAuditForTest();
+
   // ---- 探针用（KI-121 / KI-124）：本帧**实际画下去**的容器几何审计 ----
   //   为什么必须有它：容器"是否唯一"**无法用像素可靠判定** —— 实测"沿对角线数亮带"
   //   在**单容器**的 p=30%/50% 帧上也会数出 4~6 条（条目边框与文字同样在对角线上）。
@@ -176,6 +192,10 @@ class Renderer {
   //   ⚠ 不能用"绘制层裁剪"代替本函数：本渲染器实测 PushLayer 会让 DrawBitmap 零输出
   //     （见 Renderer.cpp 里那条 2026-10-13 的实测注释），所以只能从**排版层面**限行数。
   static int NameLineCapacity(int cellH, int iconPx, float scale);
+  // ---- D33：名称**实际可用高度**（px）----
+  //   格高不够时"限行数"不足以避免越界（行数下限是 1，而一行 17.5px 在格高 85px 下也放不下）
+  //   ⇒ 调用方按本函数给出的高度把行高/字号等比收缩，保证名称**始终落在格内**。
+  static float NameAvailHeightPx(int cellH, int iconPx, float scale);
   static constexpr int kIconDip = 48;
   static constexpr int kEmptyDashWDip = 192;
   static constexpr int kEmptyDashHDip = 92;
@@ -189,6 +209,8 @@ class Renderer {
   bool RenderPass(const RenderInput& in, RenderSurface* surface);
   // 容器绘制审计：在**真正绘制容器的位置**调用（viewport 坐标 + 半径）。
   void AuditContainer(float l, float t, float r, float b, float rx, float ry);
+  // D34：在**真正算内容变换的位置**记录两个尺度（见头文件 MorphScaleAudit 说明）。
+  void AuditMorphScale(float frameScale, float contentScale, float frameAspect);
   // 两块同尺寸预乘缓冲按权重线性合成（wa + wb 归一到 1，保持整体不透明度连续）。
   static void BlendSurfaces(const RenderSurface& a, const RenderSurface& b,
                             float wa, float wb, RenderSurface* out);
