@@ -1,0 +1,54 @@
+MacFolder · D53 附带发现：构建期"头文件依赖跟踪失效"（验证链隐患）的实测与修法
+================================================================================
+时间：2026-10-16 22:1x~22:2x   触发场景：D53 修动画时的构建/还原流程
+脚本：%TEMP%\mfanim\deps-check.ps1（体检）、neg-deps.ps1（反证）
+工具：C:\Program Files\Microsoft Visual Studio\18\Community\...\Ninja\ninja.exe
+
+一、现象（实测）
+--------------------------------------------------------------------------------
+1) `ninja -C build -t deps` → **30/30 目标 `#deps 0`**（"VALID"但空）。
+2) 只 touch 头文件后构建：
+      (Get-Item src\ui\Animator.h).LastWriteTime = Get-Date ; ninja -C build
+      → "[0/2] Re-checking globbed directories... / ninja: no work to do."
+   ⇒ **改头文件永不触发重编**；改 .cpp 仍会（.cpp 是编译输入，按 mtime 比较）。
+3) 后果（本轮真实踩到两次）：
+   · 把"备选形状档 kShapeReturnAtDur=true→false"写进 **头文件** 后构建 ⇒ 行为不变，
+     我一度以为"档位没生效/断言错了"；
+   · 用 Copy-Item 还原源码后构建 ⇒ 跑的是破坏版 exe（KI-170）。
+   ⇒ 两者都会让**门禁对着不含该改动的二进制报绿**。
+
+二、根因（实测定位，不是推断）
+--------------------------------------------------------------------------------
+`build/CMakeFiles/rules.ninja` 里的 `msvc_deps_prefix` 与 `cl.exe /showIncludes` 的**实际输出**
+不匹配时，Ninja 解析不到任何依赖行 ⇒ 记 `#deps 0`。
+反证实验：把前缀改成 `__WRONG_PREFIX__` → 重编一个 TU → `Animator.cpp.obj: #deps 0 (VALID)` ✓
+（正向：前缀正确时同一 TU 记 `#deps 1`——它只 include 一个项目头文件，数目正确。）
+触发路径：只跑 `cmake --build build`（**不重新 configure**）不会重新生成 rules.ninja，
+错误前缀一直留着；而 `tools\build-b1.cmd` 第 1/2 步本来就会 reconfigure ⇒ 用它构建可自愈。
+
+三、修法（实测有效）
+--------------------------------------------------------------------------------
+1) `ninja -C build -t clean` + `tools\build-b1.cmd Release`（reconfigure + 全量重编）：
+   实测 **30/30 目标 `#deps ≥ 1`**（1~14 个），`#deps 0` 计数 = **0**。
+2) 再验一次"只改头文件"：touch `src\ui\Animator.h` → 构建 → 输出里出现
+   `Building CXX object ...\src\ui\Animator.cpp.obj` ✓（不设 VSLANG 也成立 ⇒ 与编译器语言无关）。
+3) 固化到 `tools/build-b1.cmd`：新增 `[3/3] dependency self-check` ——
+   任何目标出现 `#deps 0` 即 **exit=9** 并打印修复命令（不许静默用陈旧二进制报绿）。
+
+四、自检的反证（双向，必须两端都能被反证）
+--------------------------------------------------------------------------------
+· 故障态：前缀改错 → 重编 Animator.cpp（记录 #deps 0）→ 跑 `tools\build-b1.cmd`
+  → **exit=9**，输出：
+      [FAIL] header dependency tracking is DEAD -- objects recording "#deps 0":
+      CMakeFiles/MacFolder.dir/src/ui/Animator.cpp.obj: #deps 0, deps mtime ... (VALID)
+             effect: editing a header would NOT rebuild those objects (stale binary)
+             repair: ninja -C build -t clean  &&  tools\build-b1.cmd
+· 健康态：还原前缀 + 全量重编 → `[3/3] dependency self-check OK`、`#deps 0` 计数 = 0。
+
+五、对既有证据的影响（如实登记）
+--------------------------------------------------------------------------------
+任何"只改头文件"的轮次，若当时是用 `cmake --build`（不 reconfigure）构建的，
+其门禁结论可能是对**陈旧二进制**得出的。复核办法：用 `tools\build-b1.cmd` 全量重编后复跑同一门禁。
+本轮对 D53 自己已经这样做：全清重建后的 exe（sha256 6C841396…）复跑
+`run-gate.ps1` → test-widget 228/0 · test-render 90/0 · test-layout 68/0 → ALL GREEN
+（日志 docs/evidence/ANIM-scale-gate-d53clean-20261016-2222.log）。
