@@ -873,39 +873,84 @@ int RunTestWidget(const std::wstring& outDir) {
     //   （用户：「能不能完全复刻苹果那样的丝滑效果」⇒ 选"两步都做"）。
     //   因此本条不再断言"bezier 曲线上的点"，改为断言**弹簧解析解**在同一时刻的取值 ——
     //   且期望值**独立复算**（不调产品的 SpringValueAt，避免同义反复）：
-    //     ω₀ = kOmega0Calibration / (ζ·dur)（D45 包络口径），ζ = damping/(2√(k·m))；**欠阻尼分支**
+    //     ζ = damping/(2√(k·m))；标定口径见 Animator.h 的 Omega0ForDuration（D53 = 值口径）；**欠阻尼分支**
     //     `y(t) = 1 − e^(−ζω₀t)[cos(ω₁t) + (ζω₀/ω₁)·sin(ω₁t)]`
     //   ⚠⚠ 2026-10-16（D42）ζ 由 0.997 调到 **0.80**（苹果区间）⇒ 期望值随 ζ 改变。
     //   ⚠⚠ 2026-10-16（D45）**取消帧数锁定**后，生长类动画首次真正走弹簧，
     //     当场暴露出 ω₀ 标定的口径错误（欠阻尼下用"瞬时残差"判静止 ⇒ 提前停）；
-    //     标定改为**包络**口径（`kOmega0Calibration` 6.6384 → **4.60517 = −ln(0.01)**，
-    //     且 `Omega0ForDuration` 增加 ζ 参数）⇒ **本组期望值全部随之重算**。
-    //     期望值来源：`tools/recheck/mock-d45-omega-calib.py`（独立复算，不调产品函数）。
+    //     标定口径：D41 临界支 6.6384 → D45 包络 4.60517 → **D53 值口径（本轮）**，
+    //     且 `Omega0ForDuration` 带 ζ 参数 ⇒ **本组期望值全部随之重算**。
+    //     期望值来源：`tools/recheck/mock-d53-shape.py`（独立复算，不调产品函数）。
     //   ⚠⚠ **ζ 必须由产品默认 SpringConfig 派生，不能沿用"0.80"这个近似值** ——
     //     实测踩过：配置 (k=170,c=20.86,m=1) 派生的 ζ = **0.799944483368**，
     //     与字面 0.80 差 5.55e-5，足以让本组 1e-5 容差的断言**全红**（差 4.4e-5）。
     //     ⇒ 下面用 `springForTest()` 派生，保证探针与产品对 ζ 的理解**同源**（KI-102 同族教训）。
     //   ⚠ **x=0.8 处实测 1.010989 > 1 —— 那是过冲**（"苹果味"的来源，不是缺陷）。
     //     故本组断言不能写成"progress ≤ 1"；过冲的存在与幅度另由专门用例断言（见下）。
+    // ⚠⚠ 2026-10-16（D53）**口径第三次修正**：期望值由"包络口径"改为"**值口径**"。
+    //   为什么（逐帧实测，known-issues §47 KI-168）：包络到 1% 时**值**还可以差 1.36%，
+    //   旧口径 `y(dur)=1.0136`（= 2.45px @275px），而 ζ<1 的弹簧在 **72.3%** 处先穿过 1
+    //   ⇒ 渲染侧 `p ≥ 1 → 终态` 把它夹住 ⇒ **运动在 72% 处硬停**（展开 7 帧、收起 6/22 帧
+    //   与静止终态**逐字节相同**）。
+    //   新口径：φ = atan(√(1−ζ²)/ζ)，形状档取"回落穿越"落在 dur ⇒
+    //     ω₁ = (2π − φ)/dur、ω₀ = ω₁/√(1−ζ²) ⇒ **y(dur) ≡ 1**（末帧吸附不再有跳变）。
+    //   期望值来源：`tools/recheck/mock-d53-shape.py`（独立复算，不调产品函数）。
     {
       const mf::Animator::SpringConfig dsc{};   // 产品默认配置
       const double zeta = dsc.damping / (2.0 * std::sqrt(dsc.stiffness * dsc.mass));
-      // 标定常数必须 = −ln(位移阈值)：两处各写一份必然分叉，这里钉死（KI-102 同族）
-      Check(L"D45 标定常数 == −ln(位移阈值)（单一来源，防止两处各写一份）",
-            std::fabs(mf::Animator::kOmega0Calibration -
-                      (-std::log(mf::Animator::kRestDisplacementThreshold))) < 1e-12,
-            L"常量=" + std::to_wstring(mf::Animator::kOmega0Calibration) + L" −ln(阈值)=" +
-                std::to_wstring(-std::log(mf::Animator::kRestDisplacementThreshold)));
-      (void)zeta;
+      // ---- D53 ① 标定的**定义性质**：值在 dur 处精确落 1（旧口径这里是 1.0136）----
+      //   这条取代了原先"D45 标定常数 == −ln(位移阈值)"那条 —— 因为包络阈值这个量
+      //   已经不再是判据（判据改成值残差），继续钉它等于钉一个没人用的常量。
+      for (int dur : {500, 360, 220}) {
+        const double yd = mf::Animator::SpringValueAtScaled(
+            (double)dur, zeta, mf::Animator::Omega0ForDuration(dur, zeta));
+        Check(L"D53 标定：值在 dur 处**精确**落 1（过冲不再被渲染侧夹掉）",
+              std::fabs(yd - 1.0) <= 1e-9,
+              L"dur=" + std::to_wstring(dur) + L"ms y(dur)=" + std::to_wstring(yd) +
+                  L" 旧口径为 1.013618（残差 2.45px@275px ⇒ 硬化成「运动在 72% 处硬停」）");
+      }
+      // ---- D53 ② 形状档的**可判定特征**：过冲峰值与它出现的位置 ----
+      //   ⚠ 为什么必须钉"位置"：旧口径的峰值出现在 **91%** 契约时长处（且被夹住看不见）；
+      //     新口径应在**动画中段**（55.7%）—— 只钉峰值不钉位置，就会漏掉"峰值跑到动画之外"
+      //     （备选档 kShapeTouchAtDur 的峰值就在 1.26·dur，即动画期之外，那档**无过冲**）。
+      //   理论峰值 = 1 + e^(−ζπ/√(1−ζ²))（只由 ζ 决定，与 dur、ω₀ 无关）。
+      {
+        const double s = std::sqrt(1.0 - zeta * zeta);
+        const double wantPeak = 1.0 + std::exp(-zeta * 3.14159265358979323846 / s);
+        const double dur = 500.0;
+        const double w0 = mf::Animator::Omega0ForDuration((int)dur, zeta);
+        double peak = 0.0, peakAt = 0.0;
+        for (int i = 0; i <= 4000; ++i) {
+          const double ms = i * 0.25;                       // 0..1000ms
+          const double v = mf::Animator::SpringValueAtScaled(ms, zeta, w0);
+          if (v > peak) { peak = v; peakAt = ms; }
+        }
+        Check(L"D53 形状档：过冲峰值 == 1 + e^(−ζπ/√(1−ζ²))（只由 ζ 决定）",
+              std::fabs(peak - wantPeak) <= 1e-6,
+              L"实测峰值=" + std::to_wstring(peak) + L" 理论=" + std::to_wstring(wantPeak));
+        Check(L"D53 形状档：过冲峰值落在契约时长的 50%~60%（动画**中段**，不再在 91% 处）",
+              peakAt >= 0.50 * dur && peakAt <= 0.60 * dur,
+              L"峰值@ " + std::to_wstring(peakAt) + L"ms（契约 " + std::to_wstring((int)dur) +
+                  L"ms；旧口径 455ms = 91%）");
+      }
+      // ---- D53 ③ 临界支（ζ ≥ 1）标定自洽：e^(−x)(1+x) == kRestValueTol ----
+      {
+        const double x = mf::Animator::kCritSettleExponent;
+        const double resid = std::exp(-x) * (1.0 + x);
+        Check(L"D53 临界支标定自洽：e^(−x)(1+x) == kRestValueTol（常数与阈值单一来源）",
+              std::fabs(resid - mf::Animator::kRestValueTol) <= 1e-4,
+              L"x=" + std::to_wstring(x) + L" 残差=" + std::to_wstring(resid) + L" 阈值=" +
+                  std::to_wstring(mf::Animator::kRestValueTol));
+      }
       struct PathCase { mf::AnimKind kind; const wchar_t* nm; double x; double want; };
       const PathCase cases[] = {
-          {mf::AnimKind::Expand, L"展开", 0.2, 0.355005},
-          {mf::AnimKind::Expand, L"展开", 0.4, 0.762710},
-          {mf::AnimKind::Expand, L"展开", 0.6, 0.956620},
-          {mf::AnimKind::Expand, L"展开", 0.8, 1.010989},
-          {mf::AnimKind::Collapse, L"收起", 0.5, 0.883905},
-          {mf::AnimKind::Page, L"翻页", 0.2, 0.355005},
-          {mf::AnimKind::Page, L"翻页", 0.5, 0.883905},
+          {mf::AnimKind::Expand, L"展开", 0.2, 0.636937},
+          {mf::AnimKind::Expand, L"展开", 0.4, 0.980247},
+          {mf::AnimKind::Expand, L"展开", 0.6, 1.014182},
+          {mf::AnimKind::Expand, L"展开", 0.8, 1.003679},
+          {mf::AnimKind::Collapse, L"收起", 0.5, 1.012284},
+          {mf::AnimKind::Page, L"翻页", 0.2, 0.636937},
+          {mf::AnimKind::Page, L"翻页", 0.5, 1.012284},
       };
       for (const PathCase& c : cases) {
         double fakeNow = 0.0;
@@ -925,14 +970,14 @@ int RunTestWidget(const std::wstring& outDir) {
       // ---- D42：苹果式**过冲**与**收敛**（用户：「先继续复刻苹果的效果」）----
       //   为什么要单列这组（此前完全没有守护）：
       //     · 过冲是"苹果味"的**可判定特征**，但它也是**容易被误当成 bug 而修掉**的东西
-      //       （例如顺手加一句 `p = min(p, 1.0)` 就会把过冲抹平、观感退回"平滑停止"）。
+      //       （例如顺手加一句 `p = min(p, 1.0)` 就会把过冲抹平 —— **本项目真的这么干过**：
+      //        渲染侧 `p ≥ 1 → 终态` 的夹取就是这句，实测把 7 帧过冲抹成终态图，见 D53）。
       //     · 反过来，过冲**过大**（ζ 调太低）会显得"弹"，也必须能被判出来。
       //   判据（两条，双向）：
       //     ① **存在**可辨过冲：峰值 ∈ [1.005, 1.06]（派生 ζ=0.799944 ⇒ 理论 +1.52%）
-      //     ② **必然收敛**：足够长时间后 |值−1| ≤ 1e-2（静止判据的位移阈值）
+      //     ② **必然收敛**：足够长时间后 |值−1| ≤ 1e-2
       {
         const double dur = 500.0;
-        // ⚠ ζ 由产品默认配置派生（不是字面 0.80）—— 理由见上一条注释
         const double z = dsc.damping / (2.0 * std::sqrt(dsc.stiffness * dsc.mass));
         double peak = 0.0;
         double peakAt = 0.0;
@@ -1380,12 +1425,19 @@ int RunTestWidget(const std::wstring& outDir) {
         }
       };
       const HWND h = widget.hwnd();
+      // ⚠ 2026-10-16（D53）按下**之前**先清一次输入队列：
+      //   本段用的是**真实窗口 + 真实消息**，前序段落（同样 post 过鼠标消息）可能在队列里
+      //   遗留一条坐标很远的 WM_MOUSEMOVE；它一旦落在"按下之后"，就会被算成"小步移动"
+      //   之外的**大步** ⇒ "小步不判拖动"这条会假红（实测本段曾出现过 1 次假红，
+      //   而同一次改动前后连跑三遍其余 227 条全绿 ⇒ 属于夹具时序问题，不是产品行为）。
+      pump(10);
       // 按下（在图标块上）
       PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(iconPt, h));
       pump(30);
       // 移动：先小步（不超过阈值），再大步越过阈值
+      const int stepX = 2, stepY = 1;
       PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON,
-                   lParamFor(POINT{iconPt.x + 2, iconPt.y + 1}, h));
+                   lParamFor(POINT{iconPt.x + stepX, iconPt.y + stepY}, h));
       pump(20);
       const bool notDraggingYet = !widget.dragging();   // ≤阈值 → 仍未判定为拖动
       PostMessageW(h, WM_MOUSEMOVE, MK_LBUTTON,
@@ -1398,7 +1450,14 @@ int RunTestWidget(const std::wstring& outDir) {
       PostMessageW(h, WM_LBUTTONUP, 0, lParamFor(POINT{iconPt.x + 90, iconPt.y + 45}, h));
       pump(60);
       const RECT afterMsg = widget.rect();
-      Check(L"真实消息路径：小步不判拖动（阈值生效）", notDraggingYet, L"");
+      // ⚠ 2026-10-16（D53）：补证据串 —— 原先传空串，一旦假红根本看不出"差多少、
+      //   阈值是多少、是不是被真实鼠标消息打断"。本项目对"无证据的断言"已多次留痕。
+      Check(L"真实消息路径：小步不判拖动（阈值生效）", notDraggingYet,
+            L"小步=(" + std::to_wstring(stepX) + L"," + std::to_wstring(stepY) + L") 系统拖动阈值=" +
+                std::to_wstring((std::max)((int)GetSystemMetrics(SM_CXDRAG),
+                                           (int)GetSystemMetrics(SM_CYDRAG))) +
+                L"px 实测 dragging=" + std::to_wstring(notDraggingYet ? 0 : 1) +
+                L"（=1 说明这条小步被判成了拖动：陈旧队列消息或**真实鼠标**移过窗口）");
       Check(L"真实消息路径：越阈值后进入拖动", nowDragging, L"");
       Check(L"真实消息路径：拖动后位置改变", afterMsg.left != beforeMsg.left ||
             afterMsg.top != beforeMsg.top,
@@ -2355,11 +2414,32 @@ int RunTestWidget(const std::wstring& outDir) {
       widget.SetGrowAnimForTest(true);
       const bool started = widget.SetExpanded(true);   // 启动真实展开
       int col = 0;
+      // ---- D53：逐帧记录"画面指纹 + 时刻"，用于**冻结守卫**（见下方 Check）----
+      //   为什么必须按**画面**而不是进度：旧实现在 p=1.000 就把画面钉成终态，
+      //   而 progress 仍在缓慢变化 ⇒ 只看 progress 会以为"动画还在动"。
+      auto frameHash = [](const RenderSurface& s) -> unsigned long long {
+        unsigned long long h = 1469598103934665603ULL;   // FNV-1a 64
+        for (size_t i = 0; i < s.bgra.size(); ++i) { h ^= s.bgra[i]; h *= 1099511628211ULL; }
+        h ^= (unsigned long long)s.w; h *= 1099511628211ULL;
+        h ^= (unsigned long long)s.h; h *= 1099511628211ULL;
+        return h;
+      };
+      std::vector<unsigned long long> hashes;
+      std::vector<unsigned long long> ticks;
+      std::vector<long long> intervals;
+      unsigned long long prevTick = 0;
+      bool hasPrevTick = false;
       while (widget.animating() && col < 200) {
         if (widget.TickAnimation()) {
           RenderSurface surf;
           const double pg = widget.animatorForTest().progress();
           if (widget.RenderToSurface(pg, &surf)) {
+            const unsigned long long nowTick = GetTickCount64();
+            hashes.push_back(frameHash(surf));
+            ticks.push_back(nowTick);
+            if (hasPrevTick) intervals.push_back((long long)(nowTick - prevTick));
+            prevTick = nowTick;
+            hasPrevTick = true;
             // ⚠⚠ 文件名带**进度千分位**（D48 修正）：原先只用帧序号 `p%03d`，
             //   于是"末帧"到底是**形变末帧**还是**静止帧**根本看不出来 —— 实测踩过：
             //   `Render()` 在 `p >= 0.999` 时**直接走静止路径**，所以 dump 的最后一帧
@@ -2375,6 +2455,55 @@ int RunTestWidget(const std::wstring& outDir) {
       widget.SetGrowAnimForTest(false);
       Check(L"D46 真实展开动画逐帧 dump（≥10 帧，供包含性量测）", col >= 10,
             L"started=" + std::to_wstring(started ? 1 : 0) + L" frames=" + std::to_wstring(col));
+
+      // ---- D53：**画面冻结守卫**（"硬停"的可判定形式；取代"只看平均间隔"）----
+      //   ⚠ 为什么必须补（旧门禁为什么看不见这个缺陷）：
+      //     既有的"流畅度"判据只钉**平均**发帧间隔（本文件下方那条 `≤14ms`），而它自己的
+      //     注释里还写着"末尾那个 30~50ms 尖峰发生在 progress 已到 **1.01（画面已视觉静止）**
+      //     之后 ⇒ 不可见" —— 那句话描述的**正是缺陷本身**：画面已与终态逐字节相同。
+      //     平均间隔对此完全无感（帧照发，只是每帧一样）。
+      //   ⚠ 判据为什么用"最长连续相同画面的**时长**"而不是"帧数"：
+      //     探针循环带 Sleep+Png 落盘，帧率远低于产品（~20ms/帧），帧数不可比；时长可比。
+      //   实测（双向）：
+      //     · 旧实现（D52 基线落盘件）：25 个逐帧图中 **7 个**（p=1.000~1.015）与静止展开态
+      //       sha256 完全相同，收起方向 **6/22** 帧相同 ⇒ 冻结段 ≈ **27.7%** 契约时长 ⇒ 报红；
+      //     · 新实现：只有末 1~2 帧因亚像素变化而像素相同 ⇒ ≈2~5% ⇒ 绿。
+      if (hashes.size() >= 5) {
+        size_t bestLen = 1, bestStart = 0;
+        size_t i = 0;
+        while (i < hashes.size()) {
+          size_t j = i + 1;
+          while (j < hashes.size() && hashes[j] == hashes[i]) ++j;
+          if (j - i > bestLen) { bestLen = j - i; bestStart = i; }
+          i = j;
+        }
+        const unsigned long long runBegin = ticks[bestStart];
+        const size_t afterRun = bestStart + bestLen;
+        const unsigned long long runEnd =
+            (afterRun < ticks.size()) ? ticks[afterRun] : ticks.back();
+        const double runMs = (double)(runEnd - runBegin);
+        const double contractMs = (double)widget.animatorForTest().durationMs();
+        Check(L"D53 画面冻结守卫：最长「连续相同画面」时长 ≤ 15% 契约时长",
+              contractMs > 0.0 && runMs <= 0.15 * contractMs,
+              L"最长相同画面 " + std::to_wstring(bestLen) + L" 帧 / " +
+                  std::to_wstring((int)runMs) + L"ms（契约 " + std::to_wstring((int)contractMs) +
+                  L"ms，容许 ≤" + std::to_wstring((int)(0.15 * contractMs)) +
+                  L"ms）；旧实现实测 27.7%（展开 p≥1.000 起 7 帧与终态逐字节相同）");
+        // 发帧间隔的**分布**（不是平均值）—— D52 的教训："判断流畅必须看分布"。
+        //   ⚠ 这里**只打印不判红**：目前没有一个"能按需复现的坏节拍"可供双向证明
+        //     （D45 那条"按帧数循环"的回归是**均匀** 16.7ms，不是抖动），
+        //     按本项目"永不失败的断言不许加"的纪律，先留分布给下一轮定阈值。
+        if (!intervals.empty()) {
+          std::vector<long long> sorted = intervals;
+          std::sort(sorted.begin(), sorted.end());
+          const long long p50 = sorted[sorted.size() / 2];
+          const long long p90 = sorted[(size_t)(sorted.size() * 0.9)];
+          Row(L"     发帧间隔分布（诊断，未判红）：min=" + std::to_wstring(sorted.front()) +
+              L"ms P50=" + std::to_wstring(p50) + L"ms P90=" + std::to_wstring(p90) +
+              L"ms max=" + std::to_wstring(sorted.back()) + L"ms  n=" +
+              std::to_wstring(sorted.size()) + L"（D52 实测摆幅 8.1~26.7ms ⇒ 见 KI-167）");
+        }
+      }
     }
     bool growing = (areas.size() == 5);
     for (size_t i = 1; i < areas.size() && growing; ++i) {
@@ -2428,6 +2557,46 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"形变终点(p=1)与展开态的不透明像素数一致（终点就是面板本身）",
           expN > 0 && p1N > 0 && llabs(p1N - expN) * 100 <= expN * 8,
           L"展开态=" + std::to_wstring(expN) + L" p=1=" + std::to_wstring(p1N));
+
+    // ---- D53：过冲必须**真的画出来**（不是"数值上有过冲、画面上被夹掉"）----
+    //   为什么必须补这条（本轮实测的缺陷本体）：
+    //     旧实现在渲染侧把 `p ≥ 1` 夹成终态 ⇒ p=1.0 与 p=1.0152 出的是**同一张图**。
+    //     逐帧 PNG sha256 实测（探针自己落盘的文件）：
+    //       `expandframe-q1000/1003/1007/1011/1013/1014/1015`（7 帧，p=1.000~1.015）
+    //       全部 == 静止展开态 `35C095283DBCC87E` —— 过冲**从未上屏**。
+    //   判据两条（都对着画面，不看数值）：
+    //     ① 过冲帧的位图必须**大于**终态帧（窗口等比外推：275 → 278）
+    //     ② 两帧的重叠区像素必须有差异（内容随 mt 一起外推）
+    {
+      widget.SetGrowAnimForTest(true);
+      RenderSurface endS, overS;
+      const bool okEnd = widget.RenderToSurface(1.0, &endS);
+      const bool okOver = widget.RenderToSurface(1.0152, &overS);
+      long long pixDiff = -1;
+      if (okEnd && okOver && endS.w > 0 && endS.h > 0 && overS.w > 0 && overS.h > 0) {
+        const int cw = (endS.w < overS.w) ? endS.w : overS.w;
+        const int chh = (endS.h < overS.h) ? endS.h : overS.h;
+        pixDiff = 0;
+        for (int yy = 0; yy < chh; ++yy) {
+          for (int xx = 0; xx < cw; ++xx) {
+            const size_t i = ((size_t)yy * (size_t)endS.w + (size_t)xx) * 4;
+            const size_t j = ((size_t)yy * (size_t)overS.w + (size_t)xx) * 4;
+            for (int k = 0; k < 4; ++k) {
+              if (endS.bgra[i + k] != overS.bgra[j + k]) ++pixDiff;
+            }
+          }
+        }
+      }
+      widget.SetGrowAnimForTest(false);
+      Check(L"D53 过冲**上屏**：p=1.0152 的位图大于终态（窗口真的外推了）",
+            okEnd && okOver && overS.w > endS.w && overS.h > endS.h,
+            L"p=1.0=" + std::to_wstring(endS.w) + L"x" + std::to_wstring(endS.h) + L" p=1.0152=" +
+                std::to_wstring(overS.w) + L"x" + std::to_wstring(overS.h) +
+                L"（旧实现两者相等 —— `p>=1 return to` + 渲染侧夹取）");
+      Check(L"D53 过冲**上屏**：过冲帧与终态帧的重叠区像素不同（内容也一起外推）",
+            pixDiff > 0,
+            L"重叠区差异字节=" + std::to_wstring(pixDiff) + L"（0 = 过冲被夹掉，画面完全一样）");
+    }
 
     // ---- (f) 强断言：形变**全程容器连续**（KI-121 —— 这条此前完全空缺）----
     // 为什么必须补（独立复检实测）：KI-116 的修复（形变期抑制收起态容器 ⇒ 宣称"全程单一连续
@@ -3450,9 +3619,19 @@ int RunTestWidget(const std::wstring& outDir) {
       //      D34 落地后这里一直绿，而末帧停在 86x86、随后硬跳到 120x85（实测）。
       //      根因是等比插值到不了非正方形端点（见 GrowRect 的 D38 注释）。
       //   ⇒ 本节补三类**判别性**断言（缺了它们同类问题会再次溜过）：
-      //     ① **端点保真**：GrowRect(0) == from、GrowRect(1) == to（逐值）
+      //     ① **端点可达**：GrowRect(ε) 必须**逼近** from、GrowRect(1−ε) 逼近 to
       //     ② **末段连续**：末帧尺寸必须已经**接近**收起态（不再"停住"）
-      //     ③ **交接连续**：kTailP 处左右极限相等（不许有台阶）
+      //     ③ **过冲外推**：p>1 时窗口必须**真的比终态大**（D53 新增；旧代码在此恒等）
+      //
+      //   ⚠⚠ 2026-10-16（D53）**更正本节 ① 的写法** —— 这原先是两条**恒真**断言（永绿门禁）：
+      //     旧写法 `GrowRect(0) == from` / `GrowRect(1) == to` 是**函数前两行直接 return** 的
+      //     结果（`if (p == 0) return from; if (p == 1) return to;`）⇒ 无论等比式写成什么、
+      //     无论两端宽高比差多少，都**永远为真**。它守不住 D38 想守的东西：
+      //     真正会红的形式是"**ε 处**是否已经贴近端点"（= 等比式能否达到端点）。
+      //     实测：3×3 方形面板下 ε=0.001 的差 ≤1px ✓ 绿；而**空态**（收起 95×95 ↔ 展开
+      //     190×109，两端宽高比不同）差 40px ⇒ 本节会**正确报红** ——
+      //     这正是 D39 只修了"收起端是正方形"、没保证"展开端也是正方形"的残留缺陷
+      //     （登记为 KI-169，本轮不动几何，留给下一批）。本条现在**有判别力**了。
       {
         const RECT g0 = mf::FolderWindow::GrowRect(0.0, wc, we);
         const RECT g1 = mf::FolderWindow::GrowRect(1.0, wc, we);
@@ -3464,6 +3643,24 @@ int RunTestWidget(const std::wstring& outDir) {
               g1.left == we.left && g1.top == we.top && g1.right == we.right &&
                   g1.bottom == we.bottom,
               L"GrowRect(1)=" + RectStr(g1) + L" 展开=" + RectStr(we));
+        // ---- ①（判别性）端点**可达**：ε 处必须已经贴近端点 ----
+        //   阈值 2px：正常（两端宽高比相同）实测 ≤1px（lround 残差）；若等比式达不到端点
+        //   （例如空态那种两端不同比），差会到几十像素 ⇒ 报红。
+        const RECT e0 = mf::FolderWindow::GrowRect(0.001, wc, we);
+        const RECT e1 = mf::FolderWindow::GrowRect(0.999, wc, we);
+        const int d0w = std::abs((int)(e0.right - e0.left) - cw);
+        const int d0h = std::abs((int)(e0.bottom - e0.top) - ch);
+        const int d1w = std::abs((int)(e1.right - e1.left) - (int)(we.right - we.left));
+        const int d1h = std::abs((int)(e1.bottom - e1.top) - (int)(we.bottom - we.top));
+        Check(L"D53 端点**可达**：GrowRect(0.001) 已贴近收起端（等比式能达到端点）",
+              d0w <= 2 && d0h <= 2,
+              L"ε处=" + RectStr(e0) + L" 收起=" + RectStr(wc) + L" 差=" +
+                  std::to_wstring(d0w) + L"," + std::to_wstring(d0h) +
+                  L"（要求 ≤2px；非正方形展开端会在这里报红 —— 见 KI-169）");
+        Check(L"D53 端点**可达**：GrowRect(0.999) 已贴近展开端",
+              d1w <= 2 && d1h <= 2,
+              L"1−ε处=" + RectStr(e1) + L" 展开=" + RectStr(we) + L" 差=" +
+                  std::to_wstring(d1w) + L"," + std::to_wstring(d1h) + L"（要求 ≤2px）");
         // ② 末段连续：末帧尺寸与收起态的差必须很小（原 bug 是差 34px 宽）
         const int prevW = prev.right - prev.left, prevH = prev.bottom - prev.top;
         const int dw = (prevW > cw) ? (prevW - cw) : (cw - prevW);
@@ -3473,23 +3670,22 @@ int RunTestWidget(const std::wstring& outDir) {
               L"末帧=" + std::to_wstring(prevW) + L"x" + std::to_wstring(prevH) + L" 收起=" +
                   std::to_wstring(cw) + L"x" + std::to_wstring(ch) + L" 宽差=" +
                   std::to_wstring(dw) + L" 高差=" + std::to_wstring(dh) + L"（要求 ≤8）");
-        // ③ 交接连续：p 略小于/略大于 kTailP 的尺寸必须几乎相同（不许台阶）
-        //   ⚠ 这是"补形变段与等比段接得上"的可判定形式；若两段各自独立设计，这里必红。
-        const double kp = 0.85;   // 与 kTailP 同值（改一处必须两处，已在 GrowRect 注明）
-        const RECT a = mf::FolderWindow::GrowRect(kp - 0.001, wc, we);
-        const RECT b = mf::FolderWindow::GrowRect(kp + 0.001, wc, we);
-        const int da = ((a.right - a.left) > (b.right - b.left))
-                           ? ((a.right - a.left) - (b.right - b.left))
-                           : ((b.right - b.left) - (a.right - a.left));
-        const int db = ((a.bottom - a.top) > (b.bottom - b.top))
-                           ? ((a.bottom - a.top) - (b.bottom - b.top))
-                           : ((b.bottom - b.top) - (a.bottom - a.top));
-        Check(L"D38 补形变段与等比段**交接连续**（kTailP 两侧尺寸几乎相同）",
-              da <= 2 && db <= 2,
-              L"k-ε=" + std::to_wstring(a.right - a.left) + L"x" + std::to_wstring(a.bottom - a.top) +
-                  L" k+ε=" + std::to_wstring(b.right - b.left) + L"x" +
-                  std::to_wstring(b.bottom - b.top) + L" 差=" + std::to_wstring(da) + L"," +
-                  std::to_wstring(db));
+        // ---- ③ 过冲**外推**（D53 新增，取代原"kTailP 交接连续"那条）----
+        //   ⚠ 原 ③ 测的是"补形变段与等比段在 kTailP=0.85 处接得上" —— 但**那个机制在 D39
+        //     就被撤掉了**（FolderWindow 的 GrowRect 注释里只剩历史留痕），
+        //     `GrowRect` 现在是 p 的单一连续函数 ⇒ 该断言**永远不会失败**（±0.001 的步长
+        //     不可能跳 2px）。属"永久无效断言"，本轮换成 D53 真正需要守的东西：
+        //     **p>1（弹簧过冲）必须让窗口真的变大** —— 旧代码 `p >= 1 → return to` 在这里恒等。
+        //   实测：275px 面板、ζ=0.8 的峰值 1.0152 ⇒ 窗口 +3px（275→278）。
+        const double overP = 1.0152;
+        const RECT ov = mf::FolderWindow::GrowRect(overP, wc, we);
+        const int ovW = ov.right - ov.left, ovH = ov.bottom - ov.top;
+        const int weW = we.right - we.left, weH = we.bottom - we.top;
+        Check(L"D53 过冲**外推**：p=1.0152 的窗口必须大于终态（过冲真的上屏）",
+              ovW > weW && ovH > weH,
+              L"p=1.0152=" + std::to_wstring(ovW) + L"x" + std::to_wstring(ovH) + L" 终态=" +
+                  std::to_wstring(weW) + L"x" + std::to_wstring(weH) +
+                  L"（旧实现在这里恒等 —— 过冲被 `p>=1 return to` 吃掉）");
       }
     }
   }

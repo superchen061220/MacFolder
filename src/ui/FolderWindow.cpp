@@ -461,8 +461,20 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
 //    ⚠ 与之配套的断言（D34/D38 当时**都没有**这类断言）：`GrowRect(0) == from`、
 //      `GrowRect(1) == to`（逐值）—— 见 --test-widget 的「D38 端点保真」一组。
 RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
-  if (p <= 0.0) return from;
-  if (p >= 1.0) return to;
+  // ---- D53（2026-10-16）端点只认**恰好 0 / 恰好 1**，其余（含 p>1 与 t<0）一律走下面的等比式 ----
+  //   ⚠ 旧实现是 `if (p <= 0) return from; if (p >= 1) return to;` —— 两个**单边夹取**。
+  //     它把弹簧的过冲**整个吃掉**：D42 特意把 ζ 调到 0.8 要"冲过头再稳住"，
+  //     而 `p ≥ 1` 这一行让 p=1.000~1.015 这几帧与终态**逐字节相同**（探针逐帧图 sha256 实测）。
+  //   ⚠ 为什么必须保留"恰好 0 / 恰好 1"这两条：它们是 D38/D39 的**端点保真契约**
+  //     （GrowRect(0) 逐值 == 收起端、GrowRect(1) 逐值 == 展开端），而等比式在两端
+  //     **只是近似**（`w = lround(w1*s0)` 可能差 1px；且收起端用 `t = 1−progress` 表达，
+  //     末帧 progress 恰为 1 ⇒ t 恰为 0）。写成 `<= 0` / `>= 1` 就会把过冲吃掉；
+  //     写成 `== 0` / `== 1` 则既保住端点、又放过过冲 —— 这是本轮修法的关键一行。
+  //   ⚠ 收起端的过冲表现为 **t < 0**（progress > 1）⇒ 窗口会**比收起端再小约 2.7px** 后回来；
+  //     若不放过它（旧写法 `p <= 0` 直接 return from），收起端最后 ~20% 又会退化成"静止不动"，
+  //     那正是本次要修的缺陷换了个方向出现。
+  if (p == 0.0) return from;
+  if (p == 1.0) return to;
   const double w0 = (double)(from.right - from.left);
   const double h0 = (double)(from.bottom - from.top);
   const double w1 = (double)(to.right - to.left);
@@ -598,7 +610,14 @@ bool FolderWindow::TickAnimation() {
                avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
                overBudgetFrames_);
     Log::Info(buf);
-    UpdateLayeredContent(1.0);
+    // ---- D53：删掉这里的第二次 `UpdateLayeredContent(1.0)` ----
+    //   ⚠ 旧代码在本段末尾又画了一帧"终态"，但**上面第 552 行画的已经是同一帧**：
+    //     `AdvanceTo()` 判停时已经调过 `Finish()`（progress_ 精确置 1），且此刻
+    //     `anim_.running()` 已为 false ⇒ 552 行走的是同一条"静止路径"、同一个 origin。
+    //     实测每次动画白花一次完整渲染（D2D + DIB + ULW，本机 ~3~9ms/帧）。
+    //   ⚠ 留着它还**掩盖过**一个问题：这多出来的一帧在 `DwmFlush()` 之后才提交，
+    //     于是"末尾帧率尖峰"里混着一次纯浪费的提交，诊断时容易误读（ProbeWidget 1213 行
+    //     那段注释就在解释这个尖峰"不可见"）。
   }
   return true;
 }

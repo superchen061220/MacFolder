@@ -25,6 +25,12 @@
 *.cmake text eol=lf
 CMakeLists.txt text eol=lf
 
+# 复检/诊断脚本（Python，LF）
+#   ⚠ 2026-10-16（D53）补：此前没有 `*.py` 规则，本机全局 `core.autocrlf` 会在下次
+#     checkout 时把工具脚本换成 CRLF，而仓库里既有的 .py 全是 LF ⇒ 会产生"整文件 diff"
+#     （正是本文件开头要防的那件事）。与 .c/.cpp/.h/.md 的口径保持一致。
+*.py    text eol=lf
+
 # 二进制资源
 *.png   binary
 *.jpg   binary

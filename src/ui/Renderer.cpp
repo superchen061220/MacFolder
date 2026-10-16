@@ -378,13 +378,24 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
                       in.viewportOverride.bottom > in.viewportOverride.top);
   const bool hasBlk = (in.morphBlockRect.right > in.morphBlockRect.left &&
                        in.morphBlockRect.bottom > in.morphBlockRect.top);
+  // ---- D53：p 允许**超过 1**（弹簧的过冲），只保留 [0, 1.5] 的防御性夹取 ----
+  //   ⚠ 旧写法 `expandProgress >= 1 → 1` 把过冲抹平成"终态图"：实测展开 p=1.000~1.015
+  //     共 7 帧、收起最后 6/22 帧与静止终态**逐字节相同**（探针逐帧 PNG sha256）。
+  //   ⚠ 上界 1.5 与 `Animator::AdvanceTo` 的进度夹取**同值**（那里也夹 1.5），两处一致；
+  //     ζ=0.8 的实际峰值是 1.0152，远在界内。
+  constexpr double kMaxProgress = 1.5;
   const double p = (in.expandProgress <= 0.0) ? 0.0
-                   : ((in.expandProgress >= 1.0) ? 1.0 : in.expandProgress);
+                   : ((in.expandProgress >= kMaxProgress) ? kMaxProgress : in.expandProgress);
   // 非形变（静止 / 终态 / 未提供窗口矩形）⇒ 走原路径，输出与改动前**逐字节一致**。
   //   ⚠ p 必须**允许为 0**：p=0 是"形变的起点"，要画的是块本身。
   //     首版误写成 `p <= 0.0` 也走原路径 ⇒ 起点落进"展开态画面板"分支，而窗口此时只有
   //     块那么大、面板矩形远在视口之外 ⇒ 定序帧 p=0 是一张**空白图**（PNG 仅 144 字节）。
-  if (!hasVp || !hasBlk || p >= 0.999) return RenderPass(in, surface);
+  //   ⚠ D53：静态路径的判据由 `p >= 0.999` 收紧为 **`p ∈ [0.999, 1.0]`** ——
+  //     p > 1 是**过冲**，必须继续走形变路径（内容按 mt 外推、容器按窗口铺满），
+  //     否则过冲段又会退化成终态图（正是本轮修的缺陷）。
+  //     `p ≥ 0.999 且 ≤ 1` 仍走静态路径：这是 D43/D48 端点保真契约依赖的那一段
+  //     （p=0.999 处形变末帧与静止终态的残差实测 0.42px，走静态路径可让它逐值落在终态）。
+  if (!hasVp || !hasBlk || (p >= 0.999 && p <= 1.0)) return RenderPass(in, surface);
 
   // ⚠ 2026-10-15（修"收回 bug"）：收起动画里 progress 0→1 是"大 → 小"，
   //   而两条权重曲线与"内容端点插值"都是按"小 → 大"定义的（块在前、面板在后）
@@ -860,8 +871,13 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       return m;
     };
     const bool morphHere = (in.morphSingleContent && in.morphT > 0.0);
-    const double mt = morphHere ? ((in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT))
-                                : 0.0;
+    // ---- D53：mt 允许**大于 1**（形变外推 = 过冲），只夹下界与一个防御上界 ----
+    //   ⚠ 旧写法 `clamp(mt, 0, 1)` 让 p>1 时内容停在终点位置、而窗口已按 p 长大
+    //     ⇒ "外框在动、内部不动"（正是用户抱怨的"内部没有跟外框一起"的反面）。
+    //   ⚠ 收起方向的过冲表现为 mt = 1−p < 0 ⇒ 仍夹到 0（内容停在收起端，
+    //     窗口/容器继续"呼吸"），这与 D43 的收敛语义一致。
+    const double mtRaw = in.morphT;
+    const double mt = morphHere ? ((mtRaw < 0.0) ? 0.0 : ((mtRaw > 1.5) ? 1.5 : mtRaw)) : 0.0;
     // 单趟形变的两张端点映射（起点：收起包围盒 → 窗口；终点：面板 → 窗口）
     const Map MA = morphHere ? mkMap(in.morphBlockRect) : Map{1.0f, 0.0f, 0.0f};
     const Map MB = morphHere ? mkMap(in.layout.panel) : Map{1.0f, 0.0f, 0.0f};
