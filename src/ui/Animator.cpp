@@ -116,7 +116,6 @@ void Animator::Start(AnimKind kind) {
   }
   running_ = true;
   progress_ = 0.0;
-  frameIndex_ = 0;      // D35：帧数锁定从第 0 帧起
   startMs_ = Now();
   ResetSpring();        // D41：弹簧状态归零（springLastMs_ 用 Now() 起算）
   springLastMs_ = startMs_;
@@ -131,37 +130,21 @@ void Animator::Stop() {
   running_ = false;
   kind_ = AnimKind::None;
   progress_ = 1.0;
-  frameIndex_ = kFrameLockCount;
 }
 
 void Animator::Finish() {
   running_ = false;
   progress_ = 1.0;
-  frameIndex_ = kFrameLockCount;
   // kind_ 保留（调用方要据此做收尾，例如把最终态落定），由下一次 Start 覆盖
 }
 
 bool Animator::Advance() { return AdvanceTo(Now()); }
 
-// ---- D35：帧数锁定推进（用户「把缩小和放大的动画都锁定 60 帧」）----
-//   每调用一次 = 画一帧，进度 = Ease(frameIndex / 60)。与墙钟无关 ⇒ 帧序列完全可复现。
-//   `Advance()`（时间驱动）仍保留：探针的虚拟时钟用例与翻页动画走它。
-bool Animator::AdvanceFrame() {
-  if (!running_) return false;         // 未运行 → 不该重绘
-  if (kFrameLockCount <= 0) { Finish(); return true; }
-  if (frameIndex_ >= kFrameLockCount) { Finish(); return true; }
-  ++frameIndex_;
-  const double x = frameIndex_ / (double)kFrameLockCount;
-  if (frameIndex_ >= kFrameLockCount) {
-    // 末帧：落终态（progress = 1）。先算再 Finish，保证"最后一帧 == 终态"。
-    progress_ = 1.0;
-    Finish();
-    progress_ = 1.0;
-    return true;
-  }
-  progress_ = Ease(x);
-  return true;
-}
+// ---- D45（2026-10-16 用户：「不锁帧率了」）：`AdvanceFrame()` 已整体删除 ----
+//   原实现（D35）：每调用一次 = 画一帧，进度 = `Ease(frameIndex / 60)`，与墙钟无关。
+//   删除原因见 Animator.h 的 D45 段与 known-issues §39 KI-149/KI-152 ——
+//   核心是"锁 60 帧"与"收起 360ms 契约"在 120Hz 上物理互斥，且它挡住了 D41/D42 的弹簧。
+//   现在展开/收起/翻页**共用** `Advance()` 这一条时间/弹簧路径。
 
 // ---- D41：弹簧解析解（照搬 wobble@1.5.1 / rebound 的欠阻尼分支）----
 //   y(t) = 1 − e^(−ζω₀t)·[cos(ω₁t) + (ζω₀/ω₁)·sin(ω₁t)]
@@ -194,21 +177,26 @@ double Animator::SpringValueAtScaled(double tMs, double zeta, double omega0) {
   return 1.0 - env * (x0 + (v0 + omega0 * x0) * tMs);
 }
 
-// 由"期望总时长"反推 ω₀：让弹簧在 `durMs` 处**恰好到位 99%**（残差 1%）。
+// 由"期望总时长"与"阻尼比"反推 ω₀：让**包络**在 `durMs` 处恰好衰减到位移阈值（1%）。
 //   为什么需要它：弹簧本身**没有时长概念**，会一直衰减下去；
-//   而产品的动画有"展开 500ms / 收起 360ms"的既有契约（D30）。
-//   ⇒ 用时长标定 ω₀，既保留弹簧的**形状**（过冲/回弹），又让"多久到位"落在既有契约上。
+//   而产品的动画有"展开 500ms / 收起 360ms / 翻页 220ms"的既有契约（D30）。
+//   ⇒ 用时长标定 ω₀，既保留弹簧的**形状**（过冲/回弹），又让"多久安定"落在既有契约上。
 //
-//   ⚠⚠ 标定常数是 **6.6384**，不是 4.6 —— 这里我第一版算错过，如实留痕：
-//     我最初按"包络 e^(−ζω₀·dur) 衰减到 1%"取 4.6（因为 e^−4.6≈0.01）。
-//     但**包络 ≠ 残差**：临界阻尼下 `1 − y(t) = e^(−ω₀t)·(1 + ω₀t)`，多乘了一个 `(1+ω₀t)` 因子。
-//     实测后果（探针当场报红）：500ms 时只到 **0.9453**（残差 5.5%）⇒ 静止判据（1e-3）
-//     **永远不满足** ⇒ 动画卡在中途不动（实测停在 progress=0.1295 那一帧）。
-//     正解：解 `e^(−x)·(1+x) = 0.01` ⇒ **x = 6.6384**。
-//     修正后实测：500ms 处到达 0.990（残差 1%），25%/50%/75% 分别为 0.494/0.844/0.959。
-double Animator::Omega0ForDuration(int durMs) {
+//   ⚠⚠ D45（2026-10-16）改口径：**用包络，不用瞬时残差**。这是一处真实缺陷的修正，如实留痕：
+//     旧实现（D41）用 `kOmega0Calibration = 6.6384`（解临界阻尼下 `e^(−x)(1+x)=0.01`）。
+//     它对 **ζ = 1** 是对的（残差单调衰减）；但 D42 把 ζ 调到 **0.80（欠阻尼）**后，
+//     弹簧**穿过 1 来回振荡** ⇒ 过零点处瞬时残差≈0、极值点处速度≈0
+//     ⇒ 静止判据在 **~68% 契约时长**处就被满足 ⇒ 动画提前停。
+//     **为什么长期没暴露**：D35 锁了 60 帧，展开/收起**根本不走弹簧**，只有翻页走而无人量过。
+//     D45 取消锁帧后立刻现形：实测展开 **312ms**（契约 500ms）、收起 **228ms**（契约 360ms）。
+//   正解：安定程度由**包络** `env(t) = e^(−ζω₀t)` 度量（与振荡相位无关）：
+//     `env(dur) = kRestDisplacementThreshold` ⇒ `ω₀ = −ln(阈值) / (ζ · dur)`。
+//   实测（`tools/recheck/mock-d45-omega-calib.py`）：新口径首停 = 契约的 **1.00x**。
+double Animator::Omega0ForDuration(int durMs, double zeta) {
   if (durMs <= 0) return 0.030;
-  return kOmega0Calibration / (double)durMs;   // kOmega0Calibration = 6.6384（见头文件）
+  // ζ 为 0 会让公式除零；夹一个很小的正数（纯无阻尼本就没有"安定"的概念，属非法输入）
+  const double z = (zeta > 1e-6) ? zeta : 1e-6;
+  return kOmega0Calibration / (z * (double)durMs);
 }
 
 // D41：动画启动时重置弹簧状态
@@ -248,12 +236,11 @@ bool Animator::AdvanceTo(double nowMs) {
   }
   springLastMs_ = nowMs;
 
-  // ω₀ 由**时长契约**标定（而不是直接照搬 wobble 的 k/m ⇒ 那会让"多久稳定"失去约束）
-  const double durMs = (double)dur;
+  // ω₀ 由**时长契约 + 阻尼比**标定（而不是直接照搬 wobble 的 k/m ⇒ 那会让"多久安定"失去约束）
   const SpringConfig sc = spring_;
   double zeta = sc.damping / (2.0 * std::sqrt(sc.stiffness * sc.mass));
   if (zeta > 1.0) zeta = 1.0;
-  const double omega0 = Omega0ForDuration(dur);
+  const double omega0 = Omega0ForDuration(dur, zeta);
   const double v = SpringValueAtScaled(springTimeMs_, zeta, omega0);
   // 数值微分求速度（用于静止判据）：用 1ms 步长，避免 ζ→1 处解析速度式的除零风险
   const double vNext = SpringValueAtScaled(springTimeMs_ + 1.0, zeta, omega0);
@@ -261,13 +248,18 @@ bool Animator::AdvanceTo(double nowMs) {
   springVelocity_ = vel;
 
   // ---- 静止判据（照搬 wobble：位移与速度**都**低于阈值才算停）----
-  //   ⚠ 与 wobble 的一处**必要差异**（如实登记）：wobble 的阈值是给"任意量纲的弹簧"用的
-  //     （它的 fromValue/toValue 可以是像素、可以是 0..1）。我们这里值域恒为 0..1，
-  //     而标定只保证 `dur` 处残差 1%（1e-2），**远大于** wobble 的 1e-3 阈值
-  //     ⇒ 若直接照搬 1e-3，动画会越过 dur 继续"爬"很久（实测：600ms 仍有 2.5% 残差）。
-  //   故把**位移阈值**按"标定后 dur 处的残差"取（1e-2），速度阈值沿用 wobble 的相对口径。
-  //     这样"多久到位"与时长契约一致，而"是否已停"仍由**几何量**判（不是"走满 N 帧"）。
-  const bool atRest = (std::fabs(1.0 - v) <= kRestDisplacementThreshold) &&
+  //   ⚠⚠ D45（2026-10-16）改的是**位移那一项的量法**：由"瞬时残差 `|1−v|`"改成"**包络**"。
+  //     为什么必须改（这是一处真实缺陷，known-issues §39 KI-153）：
+  //       欠阻尼弹簧（ζ=0.80）会**穿过 1 来回振荡** ⇒ `|1−v|` 在**过零点**处本来就是 0，
+  //       于是判据在 **~68% 契约时长**处就被满足 ⇒ 动画提前停（实测展开 312ms/契约 500ms）。
+  //       临界阻尼（ζ=1）时残差单调衰减，所以旧写法当时看不出问题 ——
+  //       是 D42 把 ζ 调到 0.80 之后才失效，而锁帧又把它盖住了。
+  //     包络 `env(t)=e^(−ζω₀t)` 度量的是"还剩多少振幅没耗完"，**与振荡相位无关**，
+  //       且 `Omega0ForDuration` 正是按 `env(dur)=阈值` 标定的 ⇒ 两者自洽，时长精确落契约。
+  //   ⚠ wobble 的阈值是给"任意量纲弹簧"用的（值可以是像素）；我们值域恒 0..1，
+  //     故位移阈值取"标定目标"本身（1e-2），速度阈值沿用 wobble 的相对口径。
+  const double env = std::exp(-zeta * omega0 * springTimeMs_);
+  const bool atRest = (env <= kRestDisplacementThreshold) &&
                       (std::fabs(vel) <= kRestVelocityThreshold);
   if (atRest) {
     Finish();      // 末帧**吸附**：Finish 会把 progress_ 精确置 1（见其实现）

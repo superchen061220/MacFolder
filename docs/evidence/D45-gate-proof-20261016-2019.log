@@ -1,0 +1,33 @@
+=== D45 gate proof at 2026-10-16 20:19:59 ===
+
+--- 控制组 ---
+  test-widget: exit=0 checks=208 fail=0
+  [OK] 控制组全绿
+
+--- P1 退回"一唤醒一帧"（D44 的失效写法 ⇒ 发帧卡在 60fps） ---
+  注入完成：sha256 B5C1B8E335F9 -> 3CD3BD55B9F9
+  构建成功
+  test-widget: exit=2 checks=208 fail=1
+      FAIL D45 真实路径平均发帧间隔 ≤ 14ms（≈≥70fps；卡在 60fps 时会 ~16.7ms）  实测最佳平均间隔=16.645161ms 上界=14ms（按帧数循环的回归实测恒 16.7ms）
+  [OK] 破坏被抓到，且命中指定断言（含「平均发帧间隔」）
+  还原：sha256 逐字节一致
+
+--- P2 收起时长改回 ~520ms（模拟"收起被锁成与展开同长"） ---
+  注入完成：sha256 F71A2CD9F8C8 -> 0FE0619118E0
+  构建成功
+  test-widget: exit=2 checks=208 fail=3
+      FAIL D45 收起动画时长 ≈ 360ms 契约（±25%，锁帧时恒为 ~531ms）  实测=536ms 契约=360ms 容差=[270,450] 帧数=51（帧数仅诊断）
+      FAIL 时长分派（实例）收起 = 360ms  实测=520
+      FAIL D45 真实路径收起时长 ≈ 360ms 契约（3 轮最小 ≤ 450ms；锁帧会回到 ~500ms）  实测最小=531ms 契约=360ms 上界=450ms
+  [OK] 破坏被抓到，且命中指定断言（含「收起时长」）
+  还原：sha256 逐字节一致
+
+--- 还原后 ---
+  test-widget: exit=0 checks=208 fail=0
+  [OK] 还原后回绿
+
+--- 关键源文件 sha256（最终态）---
+  FolderWindow.cpp  B5C1B8E335F965B93E585D3E8005F7E1619F083F47E779958569E7E6F2BD127B
+  Animator.cpp      F71A2CD9F8C8A55987F76715ACDC046735831208C5307C040F2B728658341D25
+
+=== RESULT: PROOF PASS（失败计 0）===

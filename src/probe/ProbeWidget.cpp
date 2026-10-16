@@ -736,16 +736,18 @@ int RunTestWidget(const std::wstring& outDir) {
       Sleep(2);   // 让真实时钟前进，动画才能推进到结束
     }
     const double elapsed = mf::Animator{}.Now() - t0;
-    // ---- D35（用户「把缩小和放大的动画都锁定 60 帧」）----
-    //   这是本轮**核心契约**：帧数必须**恰好**等于 kFrameLockCount，多一帧少一帧都算违约。
-    //   为什么不再断言"耗时 200–600ms"：帧数锁定后**时长是结果、不是契约** ——
-    //     机器忙时总时长会变长（这正是"不丢帧"的代价与保证），拿时长当判据会误报。
-    //     故：帧数用**精确相等**，时长只记不判（留作诊断）。
-    Check(L"展开动画帧数 == 60（D35 帧数锁定，精确相等）",
-          ticks == mf::Animator::kFrameLockCount,
-          L"ticks=" + std::to_wstring(ticks) + L" 期望=" +
-              std::to_wstring(mf::Animator::kFrameLockCount) + L" 耗时=" +
-              std::to_wstring((int)elapsed) + L"ms（时长仅诊断，不作判据）");
+    // ---- D45（2026-10-16 用户：「不锁帧率了」）判据随之改变 ----
+    //   原判据（D35）：`ticks == kFrameLockCount`（帧数**精确** 60，时长只记不判）。
+    //     D35 的理由是"帧数锁定后时长是**结果**、不是契约"。
+    //   现在取消锁定 ⇒ **时长重新成为契约**，帧数变成**结果**（= 时长 ÷ 刷新周期）。
+    //   ⇒ 判据换成「时长 ≈ 契约」，帧数只记不判。
+    //   ⚠ 容差由来（实测，不拍脑袋）：展开契约 500ms，弹簧按 `Omega0ForDuration(500)` 标定、
+    //     由几何静止判据停下 ⇒ 实测落在契约附近（见下方打印）。容差取 **±25%**：
+    //     下界防"没播动画/秒退"，上界防"停在半路/爬太久"，同时容忍探针循环的 `Sleep(2)` 粒度。
+    Check(L"D45 展开动画时长 ≈ 500ms 契约（±25%，取消帧数锁定后时长即契约）",
+          elapsed >= 375.0 && elapsed <= 625.0,
+          L"实测=" + std::to_wstring((int)elapsed) + L"ms 契约=500ms 容差=[375,625] "
+          L"帧数=" + std::to_wstring(ticks) + L"（帧数仅诊断 —— D45 起它是结果不是契约）");
     Check(L"动画期间持续出帧", ticks >= 10, L"ticks=" + std::to_wstring(ticks));
     Check(L"动画结束后不再出帧（零重绘）", !widget.TickAnimation(), L"");
     // 帧时统计（A3）：本机是开发机，负载不可控，故只断言"统计被采集到 + 无异常值"
@@ -765,21 +767,25 @@ int RunTestWidget(const std::wstring& outDir) {
     const bool started = widget.SetExpanded(false);
     Check(L"收起启动动画", started && widget.animating(), L"");
     int ticks = 0;
+    const double tC0 = mf::Animator{}.Now();
     while (widget.animating() && ticks < 400) {
       if (widget.TickAnimation()) ++ticks;
       Sleep(2);
     }
+    const double collapseElapsed = mf::Animator{}.Now() - tC0;
     Check(L"D39 收起动画结束且窗口回正方形包围盒", !widget.animating() &&
           (widget.rect().right - widget.rect().left) == expColW &&
           (widget.rect().bottom - widget.rect().top) == expColH,
           L"ticks=" + std::to_wstring(ticks) + L" win=" + RectStr(widget.rect()) + L" 期望=" +
               std::to_wstring(expColW) + L"x" + std::to_wstring(expColH));
-    // D35：收起与展开**同样是 60 帧**（用户「把缩小和放大的动画都锁定 60 帧」——"都"字是关键，
-    //   两者若不等，用户会看到"放大比缩小更细腻"，这种不对称本身就是不稳定感）
-    Check(L"收起动画帧数 == 60（与展开一致，D35 帧数锁定）",
-          ticks == mf::Animator::kFrameLockCount,
-          L"ticks=" + std::to_wstring(ticks) + L" 期望=" +
-              std::to_wstring(mf::Animator::kFrameLockCount));
+    // ---- D45：收起时长**回到 360ms 契约**（这正是取消锁帧要解决的问题）----
+    //   ⚠ 实测对照（本轮）：锁帧时收起恒为 ~531ms（1.48x 契约，因为它被锁成与展开同帧数）；
+    //     取消锁帧后按时长契约驱动 ⇒ 应落回 360ms 附近。
+    //   容差 ±25%：下界防"秒退"，上界防"没走完/爬太久"。
+    Check(L"D45 收起动画时长 ≈ 360ms 契约（±25%，锁帧时恒为 ~531ms）",
+          collapseElapsed >= 270.0 && collapseElapsed <= 450.0,
+          L"实测=" + std::to_wstring((int)collapseElapsed) + L"ms 契约=360ms 容差=[270,450] "
+          L"帧数=" + std::to_wstring(ticks) + L"（帧数仅诊断）");
   }
 
   // ================= ⑤-c 缓动曲线正确性（2026-10-14 修正的回归门）=================
@@ -867,21 +873,39 @@ int RunTestWidget(const std::wstring& outDir) {
     //   （用户：「能不能完全复刻苹果那样的丝滑效果」⇒ 选"两步都做"）。
     //   因此本条不再断言"bezier 曲线上的点"，改为断言**弹簧解析解**在同一时刻的取值 ——
     //   且期望值**独立复算**（不调产品的 SpringValueAt，避免同义反复）：
-    //     ω₀ = kOmega0Calibration / dur，ζ = damping/(2√(k·m))；**欠阻尼分支**
+    //     ω₀ = kOmega0Calibration / (ζ·dur)（D45 包络口径），ζ = damping/(2√(k·m))；**欠阻尼分支**
     //     `y(t) = 1 − e^(−ζω₀t)[cos(ω₁t) + (ζω₀/ω₁)·sin(ω₁t)]`
     //   ⚠⚠ 2026-10-16（D42）ζ 由 0.997 调到 **0.80**（苹果区间）⇒ 期望值随 ζ 改变。
-    //   ⚠ **x=0.8 处实测 1.015135 > 1 —— 那是过冲**（"苹果味"的来源，不是缺陷）。
+    //   ⚠⚠ 2026-10-16（D45）**取消帧数锁定**后，生长类动画首次真正走弹簧，
+    //     当场暴露出 ω₀ 标定的口径错误（欠阻尼下用"瞬时残差"判静止 ⇒ 提前停）；
+    //     标定改为**包络**口径（`kOmega0Calibration` 6.6384 → **4.60517 = −ln(0.01)**，
+    //     且 `Omega0ForDuration` 增加 ζ 参数）⇒ **本组期望值全部随之重算**。
+    //     期望值来源：`tools/recheck/mock-d45-omega-calib.py`（独立复算，不调产品函数）。
+    //   ⚠⚠ **ζ 必须由产品默认 SpringConfig 派生，不能沿用"0.80"这个近似值** ——
+    //     实测踩过：配置 (k=170,c=20.86,m=1) 派生的 ζ = **0.799944483368**，
+    //     与字面 0.80 差 5.55e-5，足以让本组 1e-5 容差的断言**全红**（差 4.4e-5）。
+    //     ⇒ 下面用 `springForTest()` 派生，保证探针与产品对 ζ 的理解**同源**（KI-102 同族教训）。
+    //   ⚠ **x=0.8 处实测 1.010989 > 1 —— 那是过冲**（"苹果味"的来源，不是缺陷）。
     //     故本组断言不能写成"progress ≤ 1"；过冲的存在与幅度另由专门用例断言（见下）。
     {
+      const mf::Animator::SpringConfig dsc{};   // 产品默认配置
+      const double zeta = dsc.damping / (2.0 * std::sqrt(dsc.stiffness * dsc.mass));
+      // 标定常数必须 = −ln(位移阈值)：两处各写一份必然分叉，这里钉死（KI-102 同族）
+      Check(L"D45 标定常数 == −ln(位移阈值)（单一来源，防止两处各写一份）",
+            std::fabs(mf::Animator::kOmega0Calibration -
+                      (-std::log(mf::Animator::kRestDisplacementThreshold))) < 1e-12,
+            L"常量=" + std::to_wstring(mf::Animator::kOmega0Calibration) + L" −ln(阈值)=" +
+                std::to_wstring(-std::log(mf::Animator::kRestDisplacementThreshold)));
+      (void)zeta;
       struct PathCase { mf::AnimKind kind; const wchar_t* nm; double x; double want; };
       const PathCase cases[] = {
-          {mf::AnimKind::Expand, L"展开", 0.2, 0.428738},
-          {mf::AnimKind::Expand, L"展开", 0.4, 0.843394},
-          {mf::AnimKind::Expand, L"展开", 0.6, 1.000000},
-          {mf::AnimKind::Expand, L"展开", 0.8, 1.015135},
-          {mf::AnimKind::Collapse, L"收起", 0.5, 0.943205},
-          {mf::AnimKind::Page, L"翻页", 0.2, 0.428738},
-          {mf::AnimKind::Page, L"翻页", 0.5, 0.943205},
+          {mf::AnimKind::Expand, L"展开", 0.2, 0.355005},
+          {mf::AnimKind::Expand, L"展开", 0.4, 0.762710},
+          {mf::AnimKind::Expand, L"展开", 0.6, 0.956620},
+          {mf::AnimKind::Expand, L"展开", 0.8, 1.010989},
+          {mf::AnimKind::Collapse, L"收起", 0.5, 0.883905},
+          {mf::AnimKind::Page, L"翻页", 0.2, 0.355005},
+          {mf::AnimKind::Page, L"翻页", 0.5, 0.883905},
       };
       for (const PathCase& c : cases) {
         double fakeNow = 0.0;
@@ -904,16 +928,18 @@ int RunTestWidget(const std::wstring& outDir) {
       //       （例如顺手加一句 `p = min(p, 1.0)` 就会把过冲抹平、观感退回"平滑停止"）。
       //     · 反过来，过冲**过大**（ζ 调太低）会显得"弹"，也必须能被判出来。
       //   判据（两条，双向）：
-      //     ① **存在**可辨过冲：峰值 ∈ [1.005, 1.06]（ζ=0.80 ⇒ 理论 +1.52%）
+      //     ① **存在**可辨过冲：峰值 ∈ [1.005, 1.06]（派生 ζ=0.799944 ⇒ 理论 +1.52%）
       //     ② **必然收敛**：足够长时间后 |值−1| ≤ 1e-2（静止判据的位移阈值）
       {
         const double dur = 500.0;
+        // ⚠ ζ 由产品默认配置派生（不是字面 0.80）—— 理由见上一条注释
+        const double z = dsc.damping / (2.0 * std::sqrt(dsc.stiffness * dsc.mass));
         double peak = 0.0;
         double peakAt = 0.0;
-        for (int i = 0; i <= 1200; ++i) {
-          const double ms = i * 0.5;   // 0..600ms，0.5ms 步长
+        for (int i = 0; i <= 2400; ++i) {
+          const double ms = i * 0.25;   // 0..600ms，0.25ms 步长（更细，避免采样错过峰顶）
           const double v = mf::Animator::SpringValueAtScaled(
-              ms, 0.80, mf::Animator::Omega0ForDuration((int)dur));
+              ms, z, mf::Animator::Omega0ForDuration((int)dur, z));
           if (v > peak) { peak = v; peakAt = ms; }
         }
         Check(L"D42 弹簧存在**可辨过冲**（苹果味：冲过头再稳住，峰值 1.5%~2%）",
@@ -921,7 +947,7 @@ int RunTestWidget(const std::wstring& outDir) {
               L"峰值=" + std::to_wstring(peak) + L" @ " + std::to_wstring((int)peakAt) +
                   L"ms（期望 1.005~1.06；若峰值=1.000 说明过冲被抹平 ⇒ 退回\"平滑停止\"观感）");
         const double tail = mf::Animator::SpringValueAtScaled(
-            3000.0, 0.80, mf::Animator::Omega0ForDuration((int)dur));
+            3000.0, z, mf::Animator::Omega0ForDuration((int)dur, z));
         Check(L"D42 弹簧必然**收敛**到终值（不振荡不止）", std::fabs(tail - 1.0) <= 1e-2,
               L"t=3000ms 值=" + std::to_wstring(tail));
       }
@@ -1128,8 +1154,13 @@ int RunTestWidget(const std::wstring& outDir) {
             if (!started && widget.animating()) started = true;
             if (started && !widget.animating()) break;
           } else {
-            // 没有消息 ⇒ 短等（不 Sleep，避免把 15.6ms 粒度混进来）
-            MsgWaitForMultipleObjects(0, nullptr, FALSE, 4, QS_ALLINPUT);
+            // 没有消息 ⇒ 等到**有消息为止**（与真实消息循环的 GetMessage 等价）。
+            //   ⚠⚠ 这里**不能**用短的固定超时（我第一版用 4ms）：`MsgWaitForMultipleObjects`
+            //     的超时同样受 15.6ms 定时器粒度量化 ⇒ 没消息时会实等 ~15.6ms，
+            //     从而**推迟 WM_TIMER 的派发**，把夹具自己的延迟记到"最大间隔"上
+            //     （实测出 38~54ms 的假尖峰，而真实路径不会）。改用 1000ms 只作兜底：
+            //     正常情况下每次都是"有消息立即返回"，超时仅在动画卡死时才发生。
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 1000, QS_ALLINPUT);
             if (!started && widget.animating()) started = true;
             if (started && !widget.animating()) break;
           }
@@ -1137,40 +1168,55 @@ int RunTestWidget(const std::wstring& outDir) {
         return GetTickCount() - t0;
       };
 
-      // ① 收起（收起契约 360ms）② 展开（展开契约 500ms）—— 各跑 3 轮取**最小值**
-      //   ⚠ 为什么取最小值（而不是单次或均值）：实测单次会偶发尖峰
-      //     （最大间隔 16.7~25.1ms ⇒ 单次总时长可到 1014ms）。单次判据会**间歇性红**，
+      // ① 收起（契约 360ms）② 展开（契约 500ms）—— 各跑 3 轮取**最小值**（时长）
+      //   同时记录**平均发帧间隔**（取 3 轮里最好的一轮）—— 这才是"卡顿"的正主题：
+      //     时长对但帧率掉到 60fps，用户看到的是"一顿一顿"；
+      //     时长对且帧间隔 ≈ vsync，才是"丝滑"。
+      //   ⚠ 为什么取最小值 / 最好值：实测单次会偶发尖峰。单次判据会**间歇性红**，
       //     而"间歇性红的门禁会训练人忽略红灯"（与本文件 KI-126 同源）。
-      //     **结构性**回归（如 kFramesPerWake=1）则**每一轮都慢**，取最小值仍会红
-      //     —— 实测 k=1 三轮都是 938ms。
+      //     **结构性**回归则每一轮都差，取最好值仍会红 —— 实测锁帧/按帧数循环时恒为 16.7ms。
       DWORD expandMin = 0xFFFFFFFFu, collapseMin = 0xFFFFFFFFu;
+      double bestAvgIntervalMs = 1e9;
       for (int rep = 0; rep < 3; ++rep) {
         widget.SetExpanded(false);
         while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        widget.ResetFrameStats();          // 让 framesInWindow 只统计本轮
         widget.SetExpanded(true);
         const DWORD e = pumpUntilIdle();
+        const int eFrames = widget.framesInWindow();
         if (e < expandMin) expandMin = e;
+        if (eFrames > 0) {
+          const double avg = (double)e / (double)eFrames;
+          if (avg < bestAvgIntervalMs) bestAvgIntervalMs = avg;
+        }
         widget.SetExpanded(false);
         const DWORD c = pumpUntilIdle();
         if (c < collapseMin) collapseMin = c;
       }
-      Row(L"     真实 WM_TIMER 路径（3 轮取最小）：展开=" + std::to_wstring(expandMin) +
-          L"ms（契约 500ms）· 收起=" + std::to_wstring(collapseMin) + L"ms（契约 360ms）");
-      // ---- 断言（**上界**，不是精确值）----
-      //   为什么用上界：绝对时长与机器刷新率/负载相关（本机 120Hz ⇒ 60 帧 ≈ 500ms）。
-      //   而"**唤醒节拍被 15.6ms 定时器粒度腰斩**"（kFramesPerWake=1）会让时长翻到 ~1.9x
-      //   —— 那是可判定的缺陷。上界按实测两态夹出：
-      //     展开：正常 522~552ms，回归（k=1）938ms ⇒ 取 **800ms**（两侧余量 ≥1.45x）
-      //     收起：正常 540~600ms，回归（k=1）938ms ⇒ 取 **750ms**
-      //   ⚠ 不做"精确等于契约"的断言：那会把机器差异当成回归（本项目多次踩过）。
-      Check(L"D44 真实路径展开时长未掉到一半帧率（3 轮最小 ≤ 800ms）",
-            expandMin <= 800,
-            L"实测最小=" + std::to_wstring(expandMin) + L"ms 契约=500ms 上界=800ms"
-            L"（k=1 回归实测 938ms）");
-      Check(L"D44 真实路径收起时长未掉到一半帧率（3 轮最小 ≤ 750ms）",
-            collapseMin <= 750,
-            L"实测最小=" + std::to_wstring(collapseMin) + L"ms 契约=360ms 上界=750ms"
-            L"（k=1 回归实测 938ms）");
+      Row(L"     真实 WM_TIMER 路径（3 轮取最优）：展开=" + std::to_wstring(expandMin) +
+          L"ms（契约 500ms）· 收起=" + std::to_wstring(collapseMin) + L"ms（契约 360ms）"
+          L" · 最佳平均发帧间隔=" + std::to_wstring((int)(bestAvgIntervalMs * 10) / 10.0) + L"ms");
+      // ---- 改动（D45）：上界按契约收紧到 ±25% ----
+      //   取消锁帧后时长**就是契约**（实测展开 500 / 收起 360ms），不再有"锁帧导致收起慢 39%"。
+      //   上界取契约 ×1.25 ⇒ 收起 450ms：**能抓住"重新锁成 60 帧"**（那会让收起回到 ~500ms）。
+      Check(L"D45 真实路径展开时长 ≈ 500ms 契约（3 轮最小 ≤ 625ms）",
+            expandMin <= 625,
+            L"实测最小=" + std::to_wstring(expandMin) + L"ms 契约=500ms 上界=625ms");
+      Check(L"D45 真实路径收起时长 ≈ 360ms 契约（3 轮最小 ≤ 450ms；锁帧会回到 ~500ms）",
+            collapseMin <= 450,
+            L"实测最小=" + std::to_wstring(collapseMin) + L"ms 契约=360ms 上界=450ms");
+      // ---- D45：**发帧节拍**断言（"卡顿"的正主题）----
+      //   实测两态（本机 120Hz，单帧 ~9.3ms）：
+      //     · 正常（时间预算循环）：平均间隔 **10.0~10.4ms**（≈96~100fps）
+      //     · 回归（按帧数循环 / 一唤醒一帧被 15.6ms 粒度卡住）：恒为 **16.7ms**（60fps）
+      //   ⇒ 阈值取 **14ms**：落在两态之间，两侧余量 ≥1.2x。
+      //   ⚠ 判据用**平均**间隔而不是**最大**间隔：实测每段动画末尾会有一个 30~50ms 的尖峰，
+      //     但它发生在 progress 已到 1.01（画面已视觉静止）之后 ⇒ **不可见**，
+      //     拿它当判据只会制造间歇性红灯。平均间隔才对应"可见期间是否连续"。
+      Check(L"D45 真实路径平均发帧间隔 ≤ 14ms（≈≥70fps；卡在 60fps 时会 ~16.7ms）",
+            bestAvgIntervalMs <= 14.0,
+            L"实测最佳平均间隔=" + std::to_wstring(bestAvgIntervalMs) + L"ms 上界=14ms"
+            L"（按帧数循环的回归实测恒 16.7ms）");
       // ⚠ 曾经想再加一条"下界"（防 kFramesPerWake 过大导致多帧一次冲完），
       //   但**门禁 0 实测否证了它**：把 k 置 8 后时长仍 ~500ms（因为 `DwmFlush` 对
       //   **每一次**调用都按 vsync 阻塞 ⇒ 总时长 = 帧数 × 8.3ms，与 k 无关）。
