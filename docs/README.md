@@ -1,9 +1,9 @@
 # docs/ 索引 —— 哪份是现行、哪份是历史
 
-> **本文用途**：`docs/` 下平铺了 **17 份 `.md`（含本索引）**、`evidence/` 下 **14 个证据子目录 + 顶层 452 个文件**（计数为 2026-10-17 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
+> **本文用途**：`docs/` 下平铺了 **17 份 `.md`（含本索引）**、`evidence/` 下 **14 个证据子目录 + 顶层 465 个文件**（计数为 2026-10-17 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
 > **计数怎么复核**：`(Get-ChildItem docs -Filter *.md).Count` · `(Get-ChildItem docs\evidence -Directory).Count` · `(Get-ChildItem docs\evidence -File).Count`。
 > **维护规则**：**每次升版/新增文档时同步本文件**（与 [批次计划-v8 §F.1](MacFolder-工作流程与批次计划-v8.md) 的"改版新建文件"规则配套）。
-> **最后同步**：2026-10-17（**项目文件整理轮**）：头部计数按实测校正（原写"24 份文档、10 个证据目录"，实测 **17 / 14**）；§5 补 **`D36–D54-*`** 证据行；[tools/recheck/README.md](../tools/recheck/README.md) 补 **D 轮夹具节**。
+> **最后同步**：2026-10-17（**B5 拖放与排序施工轮**）：known-issues 范围更新到 **KI-185**（新增 §51）；§5 补 **`B5-*`** 证据行；[tools/recheck/README.md](../tools/recheck/README.md) 补 **D 轮夹具节**。
 > 上一处同步 = 2026-10-16（**D55 完整独立复检** + **D24–D55 索引同步轮**）：新增证据目录行 `D55-*`；known-issues 范围更新到 **KI-180**。
 > ✅ 上一处滞后的 **D33–D54 各轮索引同步已在本轮补齐** —— [优化清单](MacFolder-优化清单-v2.md) 新增 **§2.7「D24–D55 各轮入账」**与 **B7c** 行、[README](../README.md) 状态行正文重写到 D55（改前停在 2026-10-15 的 D32 前后）。
 > **⚠ 本目录刻意平铺**：不做子目录分类 —— 实测全库相对 `.md` 链接 **562 条**，其中 docs 内部同级互指 **522 条**、指向仓库根 **41 条**；任何移动都会打断 500+ 条链接。版本链靠**文件名后缀**区分。
@@ -18,7 +18,7 @@
 | [MacFolder-UI样式与交互-v8.md](MacFolder-UI样式与交互-v8.md) | **UI 规格唯一真源**：液态玻璃物理参数、三条硬规则、设置面板三组、条目菜单与状态反馈、展开形态（D26–D29）、**过渡时长与曲线（D30）**、**形变期内容模型（D31）**、**面板尺寸/格距 = 桌面网格步长（D32：§6 分轴公式与尺寸表、§7 形变终点 = 真实桌面格位）** | **v8（现行）** |
 | [MacFolder-工作流程与批次计划-v8.md](MacFolder-工作流程与批次计划-v8.md) | **施工流程 + 时间盒唯一真源**：门禁 0 / 五条门禁、证据规范、R0–R6 整改轮、B0–B8 施工批（含 **B4i / B6b / B7c**）、验收矩阵、参与点、**时间盒算法** | **v8（现行）** |
 | [decisions-v3.md](decisions-v3.md) | **决策表 D1–D32**（每条含定稿结论、备选代价、影响批次） | **v3（现行）** |
-| [known-issues.md](known-issues.md) | **缺陷登记 KI-001…KI-180** + 状态更新规则 | 逐条维护 |
+| [known-issues.md](known-issues.md) | **缺陷登记 KI-001…KI-185** + 状态更新规则 | 逐条维护 |
 
 > **一句话优先级**：**设计 + UI 定"做成什么样"，批次计划定"怎么做、多少工时"，decisions 定"当初为什么这么定"。**
 > 数字冲突时：**时间盒一律以批次计划 v8 §B.1 为准**（FD-23 教训）。
@@ -91,6 +91,7 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `D36-*` … `D54-*` | **D36–D54 各轮证据（2026-10-16 · 逐轮结论见 [优化清单 §2.7.1](MacFolder-优化清单-v2.md)）**：每轮必带 `<Dnn>-gate-proof-*`（**门禁 0 双向证明**）+ 该轮的量测/对照件 —— `D36-inset-models` · `D38-collapse-tail-models` · `D41-timing-curves` · `D42-spring-zeta` · `D43-endpoint-{gap,fixed}` · `D53-{shape-compare,neg-proof,build-deps-proof}` · `D53b-collapse-{before,after}-p010` · `D54F-composition-counter` 与 `D54F-trace-*`（**已弃用判据的留痕**：`cRefresh` 差值不是 vblank 计数）。各轮门禁逐轮日志沿用 `ANIM-scale-gate-dnn*` 前缀 |
 | `D55-*` | **D55 完整独立复检（2026-10-16 · 覆盖 `dd109df` 之后全部 39 个产品提交）**：`D55-recheck-*`（主复检：控制组 + 7 个破坏点 + 逐字节还原核对）· `D55-repeatability-*`（**夹具可重复性对照** —— 同二进制两遍即有 17 张帧不同）· `D55-supplement-b4h-*`（D48 水平收敛的忠实复现）· `D55-recheck-report-*.md`（**报告**）· 三支门禁逐轮 `ANIM-scale-gate-d55{ctl,B1..B7,restore,final}-*` |
 | `D56-*` | **D56 · D55 复检整改轮（2026-10-16）**：`D56-build-warnings-*`（**门禁 #1 的 warning 计数**：全清重建 `0 warning / 0 error`，工具 `tools/recheck/verify-build-warnings.ps1`）· `D56-gate-proof-*`（**验收 + 门禁 0 双向证明**：控制组 236/90/68 → KI-179 破坏报红 → KI-177 破坏报红 5 条 → 收尾回绿；含"删除前后画面逐字节不变 11/11"对照） |
+| `B5-*` | **B5 · 拖放与排序（2026-10-17）**：`B5-recheck-breaks-*`（**独立复检的破坏点覆盖**：6 个破坏点各自被指定门禁抓到 + 还原后回绿 = PROOF PASS）；门禁逐轮日志沿用 `ANIM-scale-gate-b5*` 前缀 |
 | `shots` | B1 验收截图（部分因环境限制如实 SKIP） |
 
 > **`*-break-out` 不是废料**：它们是**门禁 0 的证据本体**（证明夹具真能报红），**不得删除**。
