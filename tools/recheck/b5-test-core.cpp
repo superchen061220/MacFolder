@@ -307,6 +307,9 @@ int wmain(int argc, wchar_t** argv) {
     rm.removed = Snap(cur[4], 4);
     rm.ownedCopyPath = L"C:\\data\\owned\\i4.lnk";
     rm.ownedDeleted = true;
+    // B5 复检修正后的契约：删除前先建备份，撤销时**从备份恢复**。
+    //   （第一版这里 ownedBackupPath 为空，"没有备份"就等价于"恢复不了"，断言应走 NeedFile）
+    rm.ownedBackupPath = L"C:\\data\\owned\\.i4.lnk.b5bak-1234";
 
     // ⚠ 实测教训（本夹具第一版）：这条一开始给的是 cur（i4 还在），于是"不重复"与
     //   "恢复副本"两个判据互相打架 —— 断言写得让人看不出在测什么。
@@ -335,8 +338,18 @@ int wmain(int argc, wchar_t** argv) {
     Check(b.itemsAfter.size() == 9 && b.itemsAfter[4].path == L"C:\\t\\i4.exe",
           L"撤销移除：条目回到**原来的位置**（不是追加到末尾）", Join(b.itemsAfter));
 
-    UndoPlan c = PlanRemoveUndo(rm, false, without);
-    Check(c.outcome == UndoOutcome::NeedFile, L"撤销移除(副本已不在)：如实报 NeedFile，不假称成功");
+    // "副本已不在"必须**单独构造**（连备份都没有）：直接把上面那条带备份的记录拿来测，
+    //   现在会正确地"从备份恢复"，反而测不到 NeedFile 这条分支。
+    RemoveRecord noBackup = rm;
+    noBackup.ownedBackupPath.clear();
+    UndoPlan c = PlanRemoveUndo(noBackup, false, without);
+    Check(c.outcome == UndoOutcome::NeedFile, L"撤销移除(副本已不在且无备份)：如实报 NeedFile，不假称成功");
+
+    // 有备份时必须走"恢复副本"这条路（这才是 §7.3 要求的"引用与副本一并恢复"）
+    UndoPlan c2 = PlanRemoveUndo(rm, false, without);
+    Check(c2.outcome == UndoOutcome::Ok && c2.restoreOwnedCopy &&
+              c2.restoreCopyFrom == rm.ownedBackupPath,
+          L"撤销移除(有备份)：从备份恢复副本（§7.3 引用与副本一并恢复）", c2.restoreCopyFrom);
 
     RemoveRecord noFile = rm; noFile.ownedDeleted = false;
     UndoPlan d = PlanRemoveUndo(noFile, false, without);

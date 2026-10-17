@@ -1,0 +1,33 @@
+=== B5 独立复检 · 破坏点覆盖  tag=20261017-1619 ===
+
+--- 控制组（未破坏）---
+  test-drop exit=0  test-undo exit=0  （必须都为 0）
+
+--- B1：撤销「移除引用」不恢复 owned 副本 ---
+  test-drop exit=0  test-undo exit=2  （期望 b5-test-undo 报红）
+  [CAUGHT] B1 被门禁抓到
+
+--- B2：排序后不落盘（只改界面） ---
+  test-drop exit=2  test-undo exit=0  （期望 b5-test-drop 报红）
+  [CAUGHT] B2 被门禁抓到
+
+--- B3：撤销拖出时不检查 destPath 是否存在（§7.9.1 第 2 条） ---
+  test-drop exit=0  test-undo exit=2  （期望 b5-test-undo 报红）
+  [CAUGHT] B3 被门禁抓到
+
+--- B4：拖入时不再复制进 owned（直接引用源路径） ---
+  test-drop exit=2  test-undo exit=0  （期望 b5-test-drop 报红）
+  [CAUGHT] B4 被门禁抓到
+
+--- B5：移除引用不删 owned 副本（留下孤儿文件） ---
+  test-drop exit=2  test-undo exit=0  （期望 b5-test-drop 报红）
+  [CAUGHT] B5 被门禁抓到
+
+--- B6：菜单顺序与冻结清单不一致（把重命名挪到最后） ---
+  test-drop exit=2  test-undo exit=0  （期望 b5-test-drop 报红）
+  [CAUGHT] B6 被门禁抓到
+
+--- 还原后（必须回绿）---
+  test-drop exit=0  test-undo exit=0  （必须都为 0）
+
+=== RESULT: PROOF PASS（每个破坏点都被抓到，且还原后回绿） ===

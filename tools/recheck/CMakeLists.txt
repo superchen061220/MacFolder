@@ -61,6 +61,21 @@ add_executable(b5-test-core ${CMAKE_CURRENT_SOURCE_DIR}/b5-test-core.cpp
 target_include_directories(b5-test-core PRIVATE ${REPO}/src)
 target_link_libraries(b5-test-core PRIVATE shell32 ole32 shlwapi dwmapi)
 
+# ---- B5 独立复检：用**真实 OLE 对象**（真 IDataObject → 真 IDropTarget）与**真实磁盘配置**，
+#      换角度验证 A2 / A11 / A15 的落盘与拖放契约。与 --test-drop 不共享断言。
+add_executable(b5-recheck ${CMAKE_CURRENT_SOURCE_DIR}/b5-recheck.cpp
+  ${REPO}/src/b5/ItemModel.cpp
+  ${REPO}/src/b5/UndoStack.cpp
+  ${REPO}/src/b5/DropPolicy.cpp
+  ${REPO}/src/b5/OleDrop.cpp
+  ${REPO}/src/config/ConfigStore.cpp
+  ${REPO}/src/common/Json.cpp
+  ${REPO}/src/common/Log.cpp
+  ${REPO}/src/common/Util.cpp
+)
+target_include_directories(b5-recheck PRIVATE ${REPO}/src)
+target_link_libraries(b5-recheck PRIVATE shell32 ole32 shlwapi dwmapi)
+
 # test-format：分辨 ModeDesc 格式 vs 实际纹理格式
 add_executable(test-format ${CMAKE_CURRENT_SOURCE_DIR}/test-format.cpp
   ${REPO}/src/probe/DxgiCapture.cpp
