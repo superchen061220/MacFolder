@@ -15,6 +15,10 @@
 #include <string>
 #include <vector>
 
+#include "b5/DropPolicy.h"
+#include "b5/ItemModel.h"
+#include "b5/OleDrop.h"
+#include "b5/UndoStack.h"
 #include "config/ConfigStore.h"
 #include "ui/Animator.h"
 #include "ui/LayoutEngine.h"
@@ -417,6 +421,114 @@ class FolderWindow {
   // 持续记录的最后位置（窗口销毁后 GetWindowRect 会返回 0,0，不可信）
   POINT lastPos_{0, 0};
   bool hasLastPos_ = false;
+
+  // ======================= B5（2026-10-17）：拖放 / 排序 / 菜单 / 撤销 =======================
+ public:
+  // B5 的条目比 B4 的 Item 多带"来源/是否 owned 副本"两个字段 —— 那决定"移除引用"要不要删文件。
+  //   为了不破坏 B4 已有的 Item（探针大量在用），B5 用独立的 SetModel 入口。
+  void SetModel(std::vector<b5::Item> items, const std::wstring& ownedRoot);
+  const std::vector<b5::Item>& model() const { return model_; }
+  const std::wstring& ownedRoot() const { return ownedRoot_; }
+
+  // 落盘钩子：数据一变就调用它把 model 写进配置（产品里接到 ConfigStore::SaveAtomic）
+  using PersistFn = std::function<void(const std::vector<b5::Item>&)>;
+  void SetPersistHook(PersistFn f) { persist_ = std::move(f); }
+
+  // 右键菜单（F2）：条目 6 项，项与项序 = 设计-v6 §3 冻结清单。
+  //   返回被点击的菜单项 id；-1 = 用户取消。**不在这里执行动作**（执行要 IO，交给 main/probe），
+  //   这样"菜单长相与项序"可以被断言，而"执行结果"另用 --test-undo 覆盖。
+  enum MenuItem : int {
+    kMenuNone = -1,
+    kMenuRename = 1,
+    kMenuRemoveRef,
+    kMenuOpenFolder,
+    kMenuCopyPath,
+    kMenuRunAsAdmin,
+    kMenuProperties,
+  };
+  static const std::vector<std::wstring>& MenuLabels();   // 冻结清单（顺序即菜单顺序）
+  // 弹出条目菜单并返回所选 id（阻塞直到用户选择）。cell<0 = 收起态图标右键。
+  int ShowItemMenu(int cell);
+  // 菜单项 id ↔ 冻结清单下标（v0.5 起：顺序即菜单顺序，**别处不得再写一份**）
+  static int idForIndex(int index);
+  // 夹具：不弹真实菜单，直接注入"用户点了哪一项"
+  void InjectMenuChoiceForTest(int id) { injectedMenuChoice_ = id; }
+  // 对第 cell 个条目执行菜单动作（产品与夹具**同一条路径**）
+  //   返回 false = 该动作本次未执行（例如条目已失效、或不是可执行文件）
+  bool InvokeMenuItem(int cell, int id);
+  // 上一条撤销的提示文案（§7.9.1 要求"目标已不在"时必须明说；探针按它断言）
+  const std::wstring& lastUndoMessage() const { return lastUndoMessage_; }
+
+  // 内部拖动排序（M3b）：mouse-capture + 落点动画，不走 OLE（设计-v6 §7.9）
+  //   Begin/Cancel/Commit 三个入口让探针能驱动"按下→拖过 →松手"而不用注入真实输入。
+  bool BeginInternalDrag(int cell);
+  void UpdateInternalDrag(POINT ptScreen);
+  void CancelInternalDrag();
+  // 提交：order 重排 + 落盘 + 记撤销。返回是否真的改变了顺序。
+  bool CommitInternalDrag(POINT ptScreen);
+  bool internalDragging() const { return idrag_.active; }
+  int dropInsertionIndex() const { return dropIndex_; }   // <0 = 无插入位（供渲染/断言）
+
+  // 撤销（F6 / D17）：Ctrl+Z 或菜单。返回被撤销的那条记录的种类（用于日志/断言）
+  bool Undo();
+  size_t undoDepth() const { return undo_.depth(); }
+
+  // 拖去 / 拖出（S4）：对第 cell 个条目发起 OLE 拖出。effect **读回**目标实际采用的值。
+  //   onFinished 在 DoDragDrop 返回后同步调用（参数为实际 effect 与目标路径，后者可能为空）。
+  using DragOutFinishedFn = std::function<void(int cell, b5::DropEffect effect)>;
+  void SetDragOutFinishedHook(DragOutFinishedFn f) { dragOutFinished_ = std::move(f); }
+  bool StartDragOut(int cell);
+
+  // ---- 拖放宿主（供 OLE DropTarget 与 --test-drop 直接驱动）----
+  b5::DropTargetInfo QueryDropTargetInfo(POINT ptScreen, bool rightHalf) const;
+  // 拖入落点：返回 true = 已接受（此时面板上已经出现**占位条目**，A2 的 ≤300ms 从这里起算）
+  bool AcceptDropFiles(const std::vector<std::wstring>& paths, int insertionIndex);
+  void SetDropHighlight(int index);
+  // 后台复制完成的通知取样（**只在 UI 线程调用**）：有完成项就定稿/回滚并落盘
+  void PumpDropCompletions();
+  int pendingDropCopies() const;
+  // owned 根目录（默认 %APPDATA%\MacFolder\owned-<id>）
+  static std::wstring DefaultOwnedRoot(const std::wstring& folderId);
+  // 注册/撤销 OLE 拖放（Create 之后 / Destroy 之前）
+  bool RegisterDropTarget(std::wstring* err);
+  void UnregisterDropTarget();
+  b5::DropTarget* dropTarget() { return dropTarget_; }
+
+ private:
+  // 纯 IO：复制进 owned（worker 线程安全：只读参数，不碰成员）
+  static std::wstring CopyIntoOwnedBlocking(const std::wstring& sourcePath,
+                                            const std::wstring& ownedRoot);
+
+  std::vector<b5::Item> model_;
+  std::wstring ownedRoot_;
+  PersistFn persist_;
+  b5::UndoStack undo_;
+  b5::DropTarget* dropTarget_ = nullptr;
+  int injectedMenuChoice_ = -2;   // -2 = 未注入（走真实菜单）
+  int dropIndex_ = -1;            // 当前插入位（供日志与断言）
+  int menuCell_ = -1;
+  DragOutFinishedFn dragOutFinished_;
+
+  struct InternalDrag {
+    bool active = false;
+    int from = -1;
+    POINT start{0, 0};
+    int threshold = 4;
+    bool moved = false;
+  } idrag_;
+
+  // 由界面产生的写动作统一走这几条（**每条都落盘 + 记撤销**，不各写一份）
+  void RebuildRenderItemsFromModel();
+  void ApplyModelAndPersist(const std::wstring& why);
+  // 选中格 → 条目下标（当前页内）；越界返回 -1
+  int CellToItemIndex(int cell) const;
+  // 屏幕点 → 插入位（面板内）；不在面板内返回 -1
+  int InsertionIndexForPoint(POINT ptScreen) const;
+  // 重命名 / 移除引用的真正实现（菜单动作与夹具共用）
+  std::wstring RenameTarget(int idx) const;
+  void ApplyRename(int idx, const std::wstring& newName);
+  void ApplyRemoveReference(int idx);
+  std::wstring lastUndoMessage_;
 };
 
 }  // namespace mf

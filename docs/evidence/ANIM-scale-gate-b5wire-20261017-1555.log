@@ -1,0 +1,9 @@
+=== MacFolder gate run: tag=b5wire at 2026-10-17 15:55:53 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 4084C12A46BE5A875DEAFADD83E05BB7BCFD6F0B744CB985ABBDF71C5DB8474E
+
+--- test-widget: exit=0 checks=236 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+
+=== RESULT: ALL GREEN ===

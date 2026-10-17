@@ -418,6 +418,17 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
       SetPage(currentPage_ + 1);
       return;
 
+    // ---- B5：Ctrl+Z 撤销（F6 / D17）----
+    //   ⚠ winuser.h 没有 VK_Z 常量（只有 VK_A..VK_Z 那批里的少数字母并没有全给），
+    //   实测直接用 VK_Z 是 C2065 未声明标识符。字母键的码值就是其大写字符本身的 ASCII。
+    case 'Z':
+      if (GetKeyState(VK_CONTROL) < 0) {
+        Log::Info(L"FolderWindow: Ctrl+Z → 撤销");
+        Undo();
+        return;
+      }
+      return;
+
     case VK_RETURN:
       if (expanded_ && focusedCell_ >= 0 && focusedCell_ < layout_.itemsOnPage) {
         lastActivated_ = focusedCell_;
@@ -1191,8 +1202,24 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
 
     case WM_APP + 10:
+      // B5：取走后台复制的完成结果（只写队列的 worker → 只在这里定稿，见 FolderWindowB5.cpp 纪律②）
+      PumpDropCompletions();
       RelayoutAndRedraw();
       return 0;
+
+    // ---- B5：条目右键菜单（F2 / D16 冻结清单）----
+    //   收起态图标右键 = 同款菜单（FD-17）：此时 cell<0，菜单里只有对"整个文件夹"有意义的项
+    //   会生效（移除引用/重命名针对条目，条目下标非法时会明确返回 false，不静默）。
+    case WM_RBUTTONUP: {
+      POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ClientToScreen(hwnd_, &pt);
+      int cell = -1;
+      const HitPart part = HitTestPart(pt, &cell);
+      if (part != HitPart::Cell && part != HitPart::IconTile) return 0;
+      const int id = ShowItemMenu(part == HitPart::Cell ? cell : -1);
+      if (id != kMenuNone) InvokeMenuItem(part == HitPart::Cell ? cell : -1, id);
+      return 0;
+    }
     case WM_WINDOWPOSCHANGED: {
       auto* wpos = reinterpret_cast<WINDOWPOS*>(lp);
       // ⚠ 只在**不是引擎自己重排**时更新锚点：引擎会把窗口移到并集包围盒原点，
@@ -1364,7 +1391,10 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       } else if (part == HitPart::Cell) {
         focusedCell_ = cell;
         lastActivated_ = cell;
-        Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5）");
+        // ---- B5：条目格按下 = 内部排序的拖动候选（设计-v6 §7.9：不走 OLE，更跟手）----
+        //   为什么不用图标块那条 drag_：那条是"搬窗口"，语义完全不同，共用会把两件事混起来。
+        BeginInternalDrag(cell);
+        Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5 键盘路径）");
       } else if (part == HitPart::Panel) {
         // 面板空白处单击 —— 设计-v4 §3 未定义动作，保持"不收起"（避免误触收起）。
         Log::Info(L"FolderWindow: 单击面板空白（无动作）");
@@ -1391,6 +1421,13 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_MOUSEMOVE: {
+      // ---- B5：内部排序期间只更新插入位，不动窗口位置 ----
+      if (idrag_.active) {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ClientToScreen(hwnd_, &pt);
+        UpdateInternalDrag(pt);
+        return 0;
+      }
       if (!drag_.active) break;
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ClientToScreen(hwnd_, &pt);
@@ -1419,6 +1456,13 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONUP: {
+      // ---- B5：内部拖动结束 —— 落点决定新顺序，改了顺序就落盘并记撤销 ----
+      if (idrag_.active) {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ClientToScreen(hwnd_, &pt);
+        CommitInternalDrag(pt);
+        return 0;
+      }
       if (drag_.active) {
         const bool wasDrag = drag_.moved;
         drag_.active = false;
@@ -1469,6 +1513,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         drag_.moved = false;
         Log::Info(L"FolderWindow: 鼠标捕获被夺走 → 取消拖动");
       }
+      // B5：内部排序同样要退出（否则插入线会一直亮着，下一次按下就会从"旧位置"开始）
+      if (idrag_.active) CancelInternalDrag();
       if (expanded_ && wasHeld) {
         Log::Info(L"FolderWindow: 面板外点击（捕获转移）→ 收起");
         SetExpanded(false);
@@ -1483,11 +1529,18 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
       show_ = false;
       KillTimer(hwnd_, kAnimTimerId);
+      // B5：窗口没了必须撤销 OLE 拖放注册（否则 RevokeDragDrop 要等 hwnd 销毁后才由系统清理，
+      //   期间若有拖放落到这个 hwnd 会调用到已析构的宿主）
+      UnregisterDropTarget();
       return 0;
 
     default:
       break;
   }
+  // ---- B5：任何消息之后顺手取走后台复制的完成结果 ----
+  //   为什么放在这里而不是只靠 WM_APP+10：动画期间的帧循环泵消息会**吞掉** WM_APP+10，
+  //   若拖入恰好发生在动画期间，结果就得等到动画结束才被看到。这里给一条兜底。
+  PumpDropCompletions();
   return DefWindowProcW(hwnd_, msg, wp, lp);
 }
 
