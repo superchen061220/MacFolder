@@ -24,6 +24,8 @@ target_include_directories(test-hdr PRIVATE ${REPO}/src)
 target_link_libraries(test-hdr PRIVATE d3d11 dxgi dxguid dwmapi shell32 ole32)
 
 # test-config：对抗性配置文件测试（打到真实 ConfigStore/Json）
+#   ⚠ 它是 **B1 时期的诊断工具**：直接读写真实的 %APPDATA%\MacFolder\folders.json
+#   ⇒ 不要拿它当门禁（会污染用户配置）。B5 起的配置门禁是下面的 b5-test-config。
 add_executable(test-config ${CMAKE_CURRENT_SOURCE_DIR}/test-config.cpp
   ${REPO}/src/config/ConfigStore.cpp
   ${REPO}/src/common/Json.cpp
@@ -32,6 +34,32 @@ add_executable(test-config ${CMAKE_CURRENT_SOURCE_DIR}/test-config.cpp
 )
 target_include_directories(test-config PRIVATE ${REPO}/src)
 target_link_libraries(test-config PRIVATE shell32 ole32 dwmapi)
+
+# ---- B5（2026-10-17）：ConfigStore items[] 往返 ----
+# 与 test-config 的区别：**只操作调用方给的独立工作目录**，无副作用，可反复跑、可做门禁 0。
+add_executable(b5-test-config ${CMAKE_CURRENT_SOURCE_DIR}/b5-test-config.cpp
+  ${REPO}/src/config/ConfigStore.cpp
+  ${REPO}/src/common/Json.cpp
+  ${REPO}/src/common/Log.cpp
+  ${REPO}/src/common/Util.cpp
+)
+target_include_directories(b5-test-config PRIVATE ${REPO}/src)
+target_link_libraries(b5-test-config PRIVATE shell32 ole32 dwmapi)
+
+# ---- B5：条目模型 / 撤销栈 / 拖放处置（纯逻辑，无窗口）----
+# 复用的是**产品源码本身**（src/b5/*.cpp），不另写一份 —— 断言与产品同源（KI-102 纪律）。
+# 只用 B5 的核心与 config/common，刻意不链 FolderWindow（那要 D2D/窗口，归 --test-widget）。
+add_executable(b5-test-core ${CMAKE_CURRENT_SOURCE_DIR}/b5-test-core.cpp
+  ${REPO}/src/b5/ItemModel.cpp
+  ${REPO}/src/b5/UndoStack.cpp
+  ${REPO}/src/b5/DropPolicy.cpp
+  ${REPO}/src/config/ConfigStore.cpp
+  ${REPO}/src/common/Json.cpp
+  ${REPO}/src/common/Log.cpp
+  ${REPO}/src/common/Util.cpp
+)
+target_include_directories(b5-test-core PRIVATE ${REPO}/src)
+target_link_libraries(b5-test-core PRIVATE shell32 ole32 shlwapi dwmapi)
 
 # test-format：分辨 ModeDesc 格式 vs 实际纹理格式
 add_executable(test-format ${CMAKE_CURRENT_SOURCE_DIR}/test-format.cpp

@@ -4,6 +4,7 @@
 #include "common/Log.h"
 #include "common/Util.h"
 
+#include <algorithm>
 #include <knownfolders.h>
 #include <shlobj_core.h>
 
@@ -62,10 +63,25 @@ bool JsonToPos(const mf::json::Value& v, Position* out) {
 
 }  // namespace
 
+// ---- B5：条目规范化（纯函数）----
+//   为什么需要它：`items[].order` 是磁盘上的**权威顺序**，而数组本身也可能被手改过。
+//   两种顺序一旦不一致，"顺序落盘正确"就无从判定。这里统一成唯一表示：
+//     · 稳定排序（std::stable_sort）—— order 相同的条目保持原相对次序，不引入抖动；
+//     · 重编号为 0..n-1，消除空洞（用户手工删掉中间一项后 order 会出现 3,4,5 这类洞）。
+void NormalizeItems(MiniConfig* cfg) {
+  if (!cfg) return;
+  std::stable_sort(cfg->items.begin(), cfg->items.end(),
+                   [](const ConfigItem& a, const ConfigItem& b) { return a.order < b.order; });
+  for (size_t i = 0; i < cfg->items.size(); ++i) cfg->items[i].order = (int)i;
+}
+
 std::wstring ConfigStore::DefaultRoot() { return AppDataRoot(); }
 
 bool ConfigStore::Load(std::wstring* err) {
-  path = DefaultRoot() + L"\\folders.json";
+  // B5：只在调用方**没有**指定路径时才回落到默认位置。
+  //   改前这里无条件覆盖 `path` —— 夹具设了 path 也会被悄悄换成真实 %APPDATA%，
+  //   于是"独立工作目录里的往返测试"实际打到了用户配置上（B5 夹具第一次跑就踩到）。
+  if (path.empty()) path = DefaultRoot() + L"\\folders.json";
   std::wstring text;
   ReadResult rr = ReadFileText(&text);
   if (rr == ReadResult::Missing) {
@@ -133,8 +149,49 @@ bool ConfigStore::Load(std::wstring* err) {
       if (JsonToPos(v, &p)) cfg.positions.emplace_back(mf::json::ToWide(k), p);
     }
   }
+
+  // ---- B5：items[] ----
+  //   · 字段缺失 ⇒ hasItems=false（沿用代码内置条目，纯 B1 配置照旧可用）；
+  //   · 字段存在但**不是数组** ⇒ 记 Warn、按"未配置"处理（不静默把一串垃圾当条目）；
+  //   · 数组里的元素缺 `path` 或 path 为空 ⇒ **丢弃该元素并记 Warn**（空路径条目没有任何意义，
+  //     且会让"移除引用"删到数据根上去）；
+  //   · `order` 缺失/类型错 ⇒ 用它在数组里的下标（数组顺序就是用户的意图）。
+  cfg.items.clear();
+  cfg.hasItems = false;
+  if (const auto* its = f->Find("items")) {
+    if (!its->IsArray()) {
+      mf::Log::Warn(L"ConfigStore: items 不是数组，按「未配置」处理");
+    } else {
+      cfg.hasItems = true;
+      const auto& arr = its->AsArray();
+      for (size_t i = 0; i < arr.size(); ++i) {
+        const auto& e = arr[i];
+        if (!e.IsObject()) {
+          mf::Log::Warn(L"ConfigStore: items[" + std::to_wstring(i) + L"] 不是对象，已跳过");
+          continue;
+        }
+        ConfigItem ci;
+        if (const auto* p = e.Find("path"); p && p->IsString()) ci.path = mf::json::ToWide(p->AsString());
+        if (ci.path.empty()) {
+          mf::Log::Warn(L"ConfigStore: items[" + std::to_wstring(i) + L"] 缺 path，已跳过");
+          continue;
+        }
+        if (const auto* o = e.Find("order"); o && o->IsNumber())
+          ci.order = (int)o->AsInt((long long)i);
+        else
+          ci.order = (int)i;
+        if (const auto* d = e.Find("display"); d && d->IsString()) ci.display = mf::json::ToWide(d->AsString());
+        if (const auto* ic = e.Find("icon"); ic && ic->IsString()) ci.icon = mf::json::ToWide(ic->AsString());
+        cfg.items.push_back(std::move(ci));
+      }
+      NormalizeItems(&cfg);
+    }
+  }
+
   mf::Log::Info(std::wstring(L"ConfigStore: 已载入 ") + std::to_wstring(cfg.positions.size()) +
-                L" 个显示器位置");
+                L" 个显示器位置" +
+                (cfg.hasItems ? (L"，" + std::to_wstring(cfg.items.size()) + L" 个条目")
+                              : std::wstring(L"，未配置条目（用内置默认）")));
   return true;
 }
 
@@ -176,9 +233,14 @@ ConfigStore::ReadResult ConfigStore::ReadFileText(std::wstring* out) const {
   return ReadResult::Ok;
 }
 
-bool ConfigStore::Save(std::wstring* err) const {
+// ---- B5：配置 → JSON 文本（Save / SaveAtomic 的**唯一实现**）----
+//   改前 Save 与 SaveAtomic 各抄一份同样的组装代码；B5 要往里加 items[]，
+//   若继续两处各加一份，就是 KI-105/113 同族的"两处口径各算一遍"。
+//   现在抽成这一个函数，两边都调它。
+namespace {
+std::string ConfigToJsonText(const MiniConfig& cfg) {
   mf::json::Object positions;
-  for (auto& [mon, p] : cfg.positions) {
+  for (const auto& [mon, p] : cfg.positions) {
     positions[mf::json::ToUtf8(mon)] = PosToJson(p);
   }
   mf::json::Object folder;
@@ -188,12 +250,33 @@ bool ConfigStore::Save(std::wstring* err) const {
   folder["lastMonitor"] = mf::json::Value(mf::json::ToUtf8(cfg.lastMonitor));
   folder["positions"] = mf::json::Value(std::move(positions));
 
+  // B5：items[] —— **只在 hasItems 时写出**。
+  //   为什么不是无条件写：老配置（纯 B1 形态、没有 items）若被我们无脑补一个空数组，
+  //   就等于把"未配置（用内置默认条目）"静默改写成"配置为空"，用户重启后桌面上的
+  //   程序文件夹会突然变空 —— 一次纯位置保存就能造成这种数据丢失。
+  if (cfg.hasItems) {
+    mf::json::Array arr;
+    arr.reserve(cfg.items.size());
+    for (const auto& it : cfg.items) {
+      mf::json::Object e;
+      e["path"] = mf::json::Value(mf::json::ToUtf8(it.path));
+      e["order"] = mf::json::Value(it.order);
+      e["display"] = mf::json::Value(mf::json::ToUtf8(it.display));
+      e["icon"] = mf::json::Value(mf::json::ToUtf8(it.icon));
+      arr.push_back(mf::json::Value(std::move(e)));
+    }
+    folder["items"] = mf::json::Value(std::move(arr));
+  }
+
   mf::json::Object root;
   root["schema"] = mf::json::Value((double)cfg.schema);
   root["folder"] = mf::json::Value(std::move(folder));
+  return mf::json::Value(std::move(root)).Dump(true);
+}
+}  // namespace
 
-  std::string text = mf::json::Value(std::move(root)).Dump(true);
-
+bool ConfigStore::Save(std::wstring* err) const {
+  const std::string text = ConfigToJsonText(cfg);
   // 确保目录存在
   SHCreateDirectoryExW(nullptr, DefaultRoot().c_str(), nullptr);
   return WriteFileAtomic(path, text, err);
@@ -253,23 +336,8 @@ bool ConfigStore::SaveAtomic(std::wstring* err) const {
   // 现在是真原子写了（见 WriteFileAtomic 的说明）。
   // ⚠ Save() 也走这条路，但它要先确定路径 —— 用局部变量，不在 const 方法里改成员。
   std::wstring target = path.empty() ? (DefaultRoot() + L"\\folders.json") : path;
-
-  mf::json::Object positions;
-  for (auto& [mon, p] : cfg.positions) {
-    positions[mf::json::ToUtf8(mon)] = PosToJson(p);
-  }
-  mf::json::Object folder;
-  folder["id"] = mf::json::Value(mf::json::ToUtf8(cfg.id));
-  folder["name"] = mf::json::Value(mf::json::ToUtf8(cfg.name));
-  folder["label"] = mf::json::Value(mf::json::ToUtf8(cfg.label));   // B4k
-  folder["lastMonitor"] = mf::json::Value(mf::json::ToUtf8(cfg.lastMonitor));
-  folder["positions"] = mf::json::Value(std::move(positions));
-
-  mf::json::Object root;
-  root["schema"] = mf::json::Value((double)cfg.schema);
-  root["folder"] = mf::json::Value(std::move(folder));
-  std::string text = mf::json::Value(std::move(root)).Dump(true);
-
+  // B5：与 Save() 共用**同一个** JSON 组装实现（此前两份是各抄一份）
+  const std::string text = ConfigToJsonText(cfg);
   return WriteFileAtomic(target, text, err);
 }
 
