@@ -430,6 +430,16 @@ class FolderWindow {
   const std::vector<b5::Item>& model() const { return model_; }
   const std::wstring& ownedRoot() const { return ownedRoot_; }
 
+  // 启动钩子（B5）：键盘 1-9 / Enter 真正启动条目。返回 false = 启动失败（由调用方记日志）。
+  //   为什么不直接调 LaunchService：FolderWindow 不认识 shell 层（依赖方向单向），
+  //   而且探针要能在不真启动程序的前提下断言"按了 1 启动的是第几项"。
+  using LaunchFn = std::function<bool(const b5::Item& item, bool admin)>;
+  void SetLaunchHook(LaunchFn f) { launch_ = std::move(f); }
+  // 最近一次"启动某条目"对应的**全局条目下标**（-1 = 无）。B5 起不再只是页内格号。
+  int lastLaunchedItemIndex() const { return lastLaunchedGlobal_; }
+  // 启动当前页第 n 项（键盘 1-9 / Enter 的**唯一实现**）
+  bool LaunchCell(int cell, bool admin);
+
   // 落盘钩子：数据一变就调用它把 model 写进配置（产品里接到 ConfigStore::SaveAtomic）
   using PersistFn = std::function<void(const std::vector<b5::Item>&)>;
   void SetPersistHook(PersistFn f) { persist_ = std::move(f); }
@@ -472,6 +482,14 @@ class FolderWindow {
   // 撤销（F6 / D17）：Ctrl+Z 或菜单。返回被撤销的那条记录的种类（用于日志/断言）
   bool Undo();
   size_t undoDepth() const { return undo_.depth(); }
+  // 夹具：清空撤销栈（每个用例独立，避免上一条用例的记录混进来）
+  void undoStackClearForTest() { undo_.Clear(); }
+  // 夹具：模拟"拖出后发生的破坏性变更"——**走产品同一条落盘+记撤销路径**。
+  //   为什么不直接调 b5::PlanDragOutUndo 就完事：那样验的是纯函数，验不到"产品是否真的
+  //   先查 destPath 再反做、是否把条目表写回、是否落盘"。这两个入口把这条链跑通。
+  //   （真实的 DoDragDrop 不能无人值守地发起 —— 它会接管用户鼠标，违反"不打扰用户"的原则）
+  void simulateDragOutMoveForTest(int cell, const std::wstring& destPath);
+  void simulateDragOutCopyForTest(int cell, const std::wstring& destPath);
 
   // 拖去 / 拖出（S4）：对第 cell 个条目发起 OLE 拖出。effect **读回**目标实际采用的值。
   //   onFinished 在 DoDragDrop 返回后同步调用（参数为实际 effect 与目标路径，后者可能为空）。
@@ -508,6 +526,8 @@ class FolderWindow {
   int dropIndex_ = -1;            // 当前插入位（供日志与断言）
   int menuCell_ = -1;
   DragOutFinishedFn dragOutFinished_;
+  LaunchFn launch_;
+  int lastLaunchedGlobal_ = -1;
 
   struct InternalDrag {
     bool active = false;
@@ -528,6 +548,11 @@ class FolderWindow {
   std::wstring RenameTarget(int idx) const;
   void ApplyRename(int idx, const std::wstring& newName);
   void ApplyRemoveReference(int idx);
+  // owned 副本的"删除前备份"（同目录隐藏文件，同卷改名 = 原子）
+  //   为什么需要：直接删除之后撤销**无从恢复**（--test-undo 实测），而 §7.3 要求撤销时
+  //   "同时恢复引用与副本"。备份文件在撤销成功后即被取走，不会长期滞留。
+  std::wstring BackupOwnedCopy(const std::wstring& path);
+  bool RestoreFromBackup(const std::wstring& backup, const std::wstring& target);
   std::wstring lastUndoMessage_;
 };
 

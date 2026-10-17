@@ -50,4 +50,13 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak = false);
 // 退出码：0 = 全部断言通过；2 = 有 FAIL。自带负向自证（故意错 → 必须报红）。
 int RunTestWidget(const std::wstring& outDir);
 
+// ---- B5（拖放与排序 · M3b）----
+// --test-drop=<目录>：A2（拖入 ≤300ms + 落盘）+ A11（面板内排序 50 次零丢失 + 落盘顺序）
+//   + A15（条目菜单 6 项与项序 + 移除引用连带删 owned 副本 + 落盘）。退出码 0 = 全过，2 = 有 FAIL。
+// injectBreak=true（`--test-drop-break`）为门禁 0 的负向证明。
+int RunTestDrop(const std::wstring& outDir, bool injectBreak = false);
+// --test-undo=<目录>：A14（连续 ≥3 次破坏性操作后逐步还原 + 落盘正确），
+//   且**逐条覆盖设计-v6 §7.9.1 的三条边界用例**（正常还原 / 目标已删还原 / 目标仍在按 effect 反做）。
+int RunTestUndo(const std::wstring& outDir, bool injectBreak = false);
+
 }  // namespace mf

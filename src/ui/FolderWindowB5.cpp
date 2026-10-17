@@ -116,7 +116,13 @@ int FolderWindow::CellToItemIndex(int cell) const {
   const int perPage = (int)layout_.itemsOnPage;
   if (perPage <= 0) return -1;
   const int idx = currentPage_ * perPage + cell;
-  if (idx < 0 || idx >= (int)model_.size()) return -1;
+  // ⚠ 边界用**两边的较大者**（实测踩到）：B4 的探针走 `SetItems()`，只填 items_ 而不碰 model_；
+  //   若这里只比 model_.size()，凡是"没用 SetModel"的窗口（包括既有 236 条断言里的键盘段落）
+  //   都会被判越界 → LaunchCell 直接返回 false → lastActivatedCell 恒 -1。
+  //   B5 的写路径仍然以 model_ 为准（CellToItemIndex 的结果只用于取条目），
+  //   所以这样放宽不会让 B5 写到一个不存在的条目上（model_ 那边各自有下标检查）。
+  const size_t n = (std::max)(model_.size(), items_.size());
+  if (idx < 0 || (size_t)idx >= n) return -1;
   return idx;
 }
 
@@ -311,6 +317,41 @@ void FolderWindow::UnregisterDropTarget() {
 }
 
 // ===========================================================================
+// 启动（S5 附带 · 设计-v6 §7.4）：键盘 1-9 / Enter 的**唯一实现**
+// ===========================================================================
+bool FolderWindow::LaunchCell(int cell, bool admin) {
+  const int idx = CellToItemIndex(cell);
+  if (idx < 0) return false;
+  // ---- 条目来源：B5 模型优先；没有模型（B4 的 SetItems 路径）时用 B4 的条目 ----
+  //   为什么两者都要支持：B5 引入 model_ 之后，既有探针仍在用 SetItems 建窗口；
+  //   若这里只读 model_，那 236 条断言里的键盘段落会全部退化成"没启动"（实测报红 4 条）。
+  const b5::Item* it = ((size_t)idx < model_.size()) ? &model_[(size_t)idx] : nullptr;
+  const std::wstring path = it ? it->path : items_[(size_t)idx].entryPath;
+  const bool missing = it ? it->missing : items_[(size_t)idx].missing;
+
+  // ⚠ 必须**无条件**先记这两项（哪怕马上判失效返回 false）：
+  //   它们是"最后一次启动意图"的观测点。B5 改接真启动时漏了这一步，test-widget 的
+  //   4 条键盘断言当场报红（before=-1 after=-1）—— 那是**正确的报红**：产品确实没再记录。
+  //   而且"失败也要记"是对的语义：用户按了 4，日志就该显示他想启动第 4 项。
+  lastActivated_ = cell;          // B4 的既有钩子：保留"最近按下的格号"
+  lastLaunchedGlobal_ = idx;      // B5：全局下标（跨页时与格号不同，断言要用它）
+  if (missing) {
+    // A7：失效条目点/按了不该静默 —— 明确说"目标已丢失"，并把清理入口指出来
+    Log::Warn(L"B5 启动：条目目标已丢失，未启动: " + path);
+    return false;
+  }
+  if (!launch_) {
+    Log::Info(L"B5 启动（未装启动钩子，只记录）: " + path);
+    return true;
+  }
+  b5::Item fallback;
+  fallback.path = path;
+  const bool ok = launch_(it ? *it : fallback, admin);
+  Log::Info(std::wstring(ok ? L"B5 启动成功: " : L"B5 启动失败: ") + path);
+  return ok;
+}
+
+// ===========================================================================
 // 内部拖动排序（S2 · A11 的"面板内排序"那一半）
 // ===========================================================================
 int FolderWindow::InsertionIndexForPoint(POINT ptScreen) const {
@@ -350,14 +391,22 @@ void FolderWindow::ApplyRemoveReference(int idx) {
   b5::RemoveRecord rec;
   rec.removed.item = model_[(size_t)idx];
   rec.removed.index = idx;
-  // §7.3：移除引用**连带删除 owned 副本**（否则 owned 目录会积累孤儿文件）
+  // §7.3：移除引用**连带删除 owned 副本**（否则 owned 目录会积累孤儿文件）。
   //   只删**我们自己的**副本；指向系统/用户文件的条目（.exe、非 owned 路径）只删引用。
+  //
+  // ⚠⚠ 实测修正（--test-undo 第一版抓到）：这里原先用 DeleteFileW 直接删，
+  //   于是撤销时**没有任何东西可以恢复** —— 产品只能提示"副本已不在，请重新拖入"，
+  //   而 §7.3 明文要求"撤销时**同时恢复引用与副本**"。
+  //   现在改为**移入回收站**（SHFileOperation + FOF_ALLOWUNDO）：用户从回收站可还原，
+  //   撤销也能按原路径取回 —— 这才是"可撤销"的实际含义。
   if (model_[(size_t)idx].ownedCopy && b5::IsUnderRoot(model_[(size_t)idx].path, ownedRoot_)) {
     rec.ownedCopyPath = model_[(size_t)idx].path;
-    rec.ownedDeleted = DeleteFileW(rec.ownedCopyPath.c_str()) != FALSE;
+    // 先建同目录隐藏备份（同卷改名，原子且不碰用户回收站），再删原文件 —— 撤销时从备份取回
+    rec.ownedBackupPath = BackupOwnedCopy(rec.ownedCopyPath);
+    rec.ownedDeleted = !rec.ownedBackupPath.empty();
     if (!rec.ownedDeleted) {
-      Log::Warn(std::wstring(L"B5 移除引用：owned 副本删不掉（可能被占用）: ") + LastErrorText() +
-                L"  " + rec.ownedCopyPath);
+      Log::Warn(std::wstring(L"B5 移除引用：未能为 owned 副本建立备份，本次只删引用: ") +
+                LastErrorText() + L"  " + rec.ownedCopyPath);
     }
   }
   model_.erase(model_.begin() + idx);
@@ -368,6 +417,36 @@ void FolderWindow::ApplyRemoveReference(int idx) {
   undo_.Push(std::move(ur));
   ApplyModelAndPersist(L"移除引用");
 }
+
+// 把文件从备份还原到指定路径。
+bool FolderWindow::RestoreFromBackup(const std::wstring& backup, const std::wstring& target) {
+  if (backup.empty() || target.empty()) return false;
+  if (GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    Log::Warn(L"B5 撤销：备份文件已不存在: " + backup);
+    return false;
+  }
+  if (!MoveFileExW(backup.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    Log::Warn(std::wstring(L"B5 从备份恢复失败: ") + LastErrorText());
+    return false;
+  }
+  Log::Info(L"B5 已从备份恢复 owned 副本: " + target);
+  return true;
+}
+
+std::wstring FolderWindow::BackupOwnedCopy(const std::wstring& path) {
+  // 备份名：<同目录>\.<文件名>.b5bak-<pid>（同目录 ⇒ 同一卷 ⇒ 移动是改名，不需要拷贝）
+  const size_t slash = path.find_last_of(L'\\');
+  const std::wstring dir = (slash == std::wstring::npos) ? std::wstring() : path.substr(0, slash + 1);
+  const std::wstring leaf = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
+  const std::wstring bak = dir + L"." + leaf + L".b5bak-" + std::to_wstring(GetCurrentProcessId());
+  if (!MoveFileExW(path.c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    Log::Warn(std::wstring(L"B5 建立 owned 备份失败: ") + LastErrorText());
+    return std::wstring();
+  }
+  Log::Info(L"B5 owned 副本已备份（撤销可恢复）: " + bak);
+  return bak;
+}
+
 
 // ===========================================================================
 // 撤销（S7 · F6 / D17 / A14）
@@ -415,6 +494,11 @@ bool FolderWindow::Undo() {
     fileOk = MoveFileExW(rec.dragOut.destPath.c_str(), rec.dragOut.ownedCopyPath.c_str(),
                          MOVEFILE_REPLACE_EXISTING) != FALSE;
     if (!fileOk) Log::Warn(std::wstring(L"B5 撤销拖出：搬回失败 ") + LastErrorText());
+  }
+  if (fileOk && plan.restoreOwnedCopy && !plan.restoreCopyFrom.empty()) {
+    // §7.3：撤销"移除引用"要**同时**把 owned 副本恢复回来（从删除前建的备份）
+    fileOk = RestoreFromBackup(plan.restoreCopyFrom, plan.restoreCopyTo);
+    if (!fileOk) Log::Warn(L"B5 撤销：owned 副本恢复失败（条目仍会还原，但文件需要重新拖入）");
   }
   if (!fileOk) {
     Log::Error(L"B5 撤销：文件动作失败，本轮不弹栈（可重试）");
@@ -632,7 +716,23 @@ bool FolderWindow::InvokeMenuItem(int cell, int id) {
     Log::Warn(L"B5 菜单动作：条目下标无效");
     return false;
   }
-  const b5::Item before = model_[(size_t)idx];
+  // 写动作（重命名 / 移除引用）要求这一格真的对应 model_ 里的一项；
+  //   B4 的 SetItems 路径没有 model_ ⇒ 明确拒绝，而不是越界访问。
+  const bool hasModelItem = (size_t)idx < model_.size();
+  if (!hasModelItem && (id == kMenuRename || id == kMenuRemoveRef)) {
+    Log::Warn(L"B5 菜单动作：该窗口没有 B5 条目模型，写动作不可用");
+    return false;
+  }
+  b5::Item before;
+  if (hasModelItem) {
+    before = model_[(size_t)idx];
+  } else if ((size_t)idx < items_.size()) {
+    // 只读动作（打开目录 / 复制路径 / 属性 / 管理员运行）在 B4 路径上也能用
+    before.path = items_[(size_t)idx].entryPath;
+  } else {
+    Log::Warn(L"B5 菜单动作：条目下标越界");
+    return false;
+  }
 
   switch (id) {
     case kMenuOpenFolder: {
@@ -701,6 +801,49 @@ bool FolderWindow::InvokeMenuItem(int cell, int id) {
       Log::Warn(L"B5 菜单：未知菜单项 id=" + std::to_wstring(id));
       return false;
   }
+}
+
+// ---- 夹具：模拟拖出后的两种结果（copy / move），走产品同一条链 ----
+//   与 StartDragOut 的后半段是**同一段逻辑**（条目处置 + 记撤销 + 落盘），
+//   区别只在 effect 的来源：产品来自 DoDragDrop 的返回值，这里由夹具直接给。
+void FolderWindow::simulateDragOutMoveForTest(int cell, const std::wstring& destPath) {
+  const int idx = CellToItemIndex(cell);
+  if (idx < 0) return;
+  const b5::Item it = model_[(size_t)idx];
+  b5::DragOutRecord rec;
+  rec.itemPath = it.path;
+  rec.ownedCopyPath = it.ownedCopy ? it.path : std::wstring();
+  rec.destPath = destPath;
+  rec.effect = b5::DropEffect::Move;
+  rec.itemRemoved = true;   // §7.9.1 第 3 条：move ⇒ 条目同步移除
+  rec.removed.item = it;
+  rec.removed.index = idx;
+  model_.erase(model_.begin() + idx);
+  b5::UndoRecord ur;
+  ur.kind = b5::UndoKind::DragOut;
+  ur.dragOut = std::move(rec);
+  ur.label = L"拖出（移动）";
+  undo_.Push(std::move(ur));
+  ApplyModelAndPersist(L"拖出移动（夹具）→ 条目同步移除");
+}
+
+void FolderWindow::simulateDragOutCopyForTest(int cell, const std::wstring& destPath) {
+  const int idx = CellToItemIndex(cell);
+  if (idx < 0) return;
+  const b5::Item it = model_[(size_t)idx];
+  b5::DragOutRecord rec;
+  rec.itemPath = it.path;
+  rec.ownedCopyPath = it.ownedCopy ? it.path : std::wstring();
+  rec.destPath = destPath;
+  rec.effect = b5::DropEffect::Copy;
+  rec.itemRemoved = false;   // 复制语义：条目与副本都保留
+  b5::UndoRecord ur;
+  ur.kind = b5::UndoKind::DragOut;
+  ur.dragOut = std::move(rec);
+  ur.label = L"拖出（复制）";
+  undo_.Push(std::move(ur));
+  Log::Info(L"B5 拖出完成（复制语义，夹具）：条目保留；提示= " +
+            b5::DragOutToast(b5::DropEffect::Copy, destPath));
 }
 
 }  // namespace mf

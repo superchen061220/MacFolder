@@ -41,6 +41,10 @@ struct RemoveRecord {
   ItemSnapshot removed;
   std::wstring ownedCopyPath;   // 被连带删除的 owned 副本（空 = 没删文件）
   bool ownedDeleted = false;    // 是否真的删掉了文件（撤销时要把它恢复回来）
+  // ⚠ B5 实测补上（--test-undo 抓到）：直接 DeleteFile 之后，撤销时**没有东西可恢复**，
+  //   只能提示"副本已不在"，与设计-v6 §7.3「撤销时同时恢复引用与副本」不符。
+  //   现在删除前先把文件改名为同目录隐藏备份，这里记它的路径；撤销成功后备份消耗掉。
+  std::wstring ownedBackupPath;
 };
 
 struct RenameRecord {
@@ -80,8 +84,10 @@ struct UndoPlan {
   bool deleteDestFile = false;    // copy/link 的撤销：删掉 destPath 那一份
   bool moveDestBack = false;      // move 的撤销：把 destPath 搬回 ownedCopyPath
   bool restoreOwnedCopy = false;  // 移除引用 / move 的撤销：恢复 owned 副本文件
-  std::wstring restoreCopyFrom;   // 从哪恢复（通常是 destPath 或回收站）
+  std::wstring restoreCopyFrom;   // 从哪恢复（移除引用 = ownedBackupPath；move = destPath）
   std::wstring restoreCopyTo;     // 恢复到哪（ownedCopyPath）
+  // 备份已被消耗（恢复成功）⇒ 调用方要把备份文件路径清掉，避免下次又"恢复"一遍同一份
+  bool consumeBackup = false;
   std::vector<Item> itemsAfter;   // 撤销后的条目表（已按记录还原好，调用方直接采用）
   std::wstring message;           // 要提示用户的文案（§7.9.1 要求 DestGone 时明说）
 };

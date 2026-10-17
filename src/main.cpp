@@ -22,6 +22,7 @@
 #include "config/ConfigStore.h"
 #include "probe/Probes.h"
 #include "shell/IconService.h"
+#include "shell/LaunchService.h"
 #include "ui/FolderWindow.h"
 
 #pragma comment(lib, "shell32.lib")
@@ -126,7 +127,8 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
   // （2026-10-15 D29：原 `--expand=down|right` 已删除 —— 面板不再"朝某一侧展开"，
   //   改为**以块中心为中心对称放大**，方向概念整体作废。）
 
-  // B4 切片 3：给挂件喂**真实条目 + 真实图标**（B6 之后改读配置；现在先让挂件有内容可动）。
+  // B4 切片 3 + **B5**：给挂件喂条目与图标。
+  //   B5 起数据源 = 配置的 items[]；配置里**没有** items 时才用内置的演示条目（B1/B4 沿用）。
   //   图标解析走产品自己的 IconService —— 按当前 DPI 传 dim（KI-070：不传会在 200% 下模糊）。
   {
     using mf::FolderWindow;
@@ -138,27 +140,68 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
       return r.ok ? r.pngPath : std::wstring();
     });
 
-    std::vector<FolderWindow::Item> items;
-    struct Src { const wchar_t* name; const wchar_t* path; };
-    const Src srcs[] = {
-        {L"记事本",     L"C:\\Windows\\System32\\notepad.exe"},
-        {L"命令提示符", L"C:\\Windows\\System32\\cmd.exe"},
-        {L"字符映射表", L"C:\\Windows\\System32\\charmap.exe"},
-        {L"注册表编辑器", L"C:\\Windows\\regedit.exe"},
-        {L"Windows 目录", L"C:\\Windows"},
-        {L"用户目录",   L"C:\\Users"},
-        {L"资源管理器", L"C:\\Windows\\explorer.exe"},
-        {L"DirectX 诊断", L"C:\\Windows\\System32\\dxdiag.exe"},
-        {L"坏条目（不存在）", L"C:\\no\\such\\target.exe"},   // A7：失效条目
-    };
-    for (const auto& s : srcs) {
-      FolderWindow::Item it;
-      it.name = s.name;
-      it.entryPath = s.path;
-      it.missing = (std::wstring(s.path).find(L"\\no\\such\\") != std::wstring::npos);
-      items.push_back(it);
+    // ---- B5：条目来源 ----
+    const std::wstring ownedRoot = FolderWindow::DefaultOwnedRoot(store.cfg.id);
+    std::vector<mf::b5::Item> model;
+    if (store.cfg.hasItems) {
+      model = mf::b5::FromConfig(store.cfg, ownedRoot);
+      mf::Log::Info(L"B5: 条目来自配置（" + std::to_wstring(model.size()) + L" 项）");
+    } else {
+      struct Src { const wchar_t* name; const wchar_t* path; };
+      const Src srcs[] = {
+          {L"记事本",     L"C:\\Windows\\System32\\notepad.exe"},
+          {L"命令提示符", L"C:\\Windows\\System32\\cmd.exe"},
+          {L"字符映射表", L"C:\\Windows\\System32\\charmap.exe"},
+          {L"注册表编辑器", L"C:\\Windows\\regedit.exe"},
+          {L"Windows 目录", L"C:\\Windows"},
+          {L"用户目录",   L"C:\\Users"},
+          {L"资源管理器", L"C:\\Windows\\explorer.exe"},
+          {L"DirectX 诊断", L"C:\\Windows\\System32\\dxdiag.exe"},
+          {L"坏条目（不存在）", L"C:\\no\\such\\target.exe"},   // A7：失效条目
+      };
+      for (const auto& s : srcs) {
+        mf::b5::Item it;
+        it.path = s.path;
+        it.sourcePath = s.path;
+        it.display = s.name;
+        model.push_back(std::move(it));
+      }
+      mf::Log::Info(L"B5: 配置里没有 items，使用内置演示条目（" + std::to_wstring(model.size()) + L" 项）");
     }
-    widget.SetItems(std::move(items));
+    widget.SetModel(std::move(model), ownedRoot);
+
+    // ---- B5：落盘钩子（**每一条写动作的唯一出口**，见 FolderWindowB5.cpp 纪律①）----
+    //   为什么在这里弯一层：FolderWindow 不该认识 ConfigStore；配置写盘的所有权留在 main。
+    //   ⚠ 顺序要紧：它必须在 `--label` 那次 SaveAtomic **之前**装好。否则 label 落盘时
+    //     store.cfg.items 还是空的（hasItems=false），一旦被写成 items:[]，
+    //     用户面板上的条目就会在下次启动时整体消失（B5 的"未配置 ≠ 空配置"防的就是这个）。
+    widget.SetPersistHook([&store, &err](const std::vector<mf::b5::Item>& items) {
+      mf::b5::ToConfig(items, &store.cfg);
+      if (!store.SaveAtomic(&err)) mf::Log::Error(L"B5 条目落盘失败: " + err);
+    });
+    if (store.cfg.hasItems) {
+      // 配置里本来就有条目 ⇒ 先把 canonical 形态（order 已规范化）同步给 store，
+      // 这样即便本次运行**不做任何操作**，只会写位置/标签的 Save 也不会把条目表丢掉。
+      mf::b5::ToConfig(widget.model(), &store.cfg);
+    }
+
+
+    // ---- B5：注册 OLE 拖放（必须在窗口已创建、且线程是 STA 之后）----
+    {
+      std::wstring derr;
+      if (!widget.RegisterDropTarget(&derr)) {
+        mf::Log::Error(L"B5: 拖放注册失败（拖入/拖出不可用）: " + derr);
+      }
+    }
+
+    // ---- B5：启动钩子（键盘 1-9 / Enter / 菜单"以管理员运行"共用）----
+    //   走 B2′ 的 LaunchService（ShellExecuteEx + 失败文案），不注入输入（附录 C）。
+    widget.SetLaunchHook([](const mf::b5::Item& it, bool admin) {
+      const mf::LaunchResult r = mf::LaunchService::Launch(it.path, L"", L"", admin);
+      if (!r.ok) mf::Log::Error(L"启动失败: " + it.path + L"  " + r.failureHint);
+      return r.ok;
+    });
+
     widget.SetGrid(mf::GridSpec{3, 3});
     // B4k（D23）：收起态标签 —— 配置 label 字段（默认「文件夹」）；--label=xxx 一键改名并落盘。
     //   改名为什么写盘：用户用 --label 就是要持久改名，"改了但重启就丢"等于没改；
@@ -179,12 +222,14 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
     //   刻意做成开关而不是改默认行为：设计 §3 的常态是"收起"，常驻语义不能被试用改掉。
     if (trialMode) {
       widget.SetExpanded(true);
-      mf::Log::Info(L"—— B4 试用模式 ——");
+      mf::Log::Info(L"—— 试用模式（B4 + B5）——");
       mf::Log::Info(L"· 单击图标块：展开 / 收起（展开 500ms 动画，D30 后）");
-      mf::Log::Info(L"· Esc：收起");
-      mf::Log::Info(L"· 1-9：启动当前页第 N 项（日志可见，真启动归 B5）");
-      mf::Log::Info(L"· PageUp / PageDown 或 ← / →：翻页");
-      mf::Log::Info(L"· Enter：启动聚焦项");
+      mf::Log::Info(L"· 把文件/快捷方式从桌面拖到面板或图标上：加入并落盘（.exe 不复制实体）");
+      mf::Log::Info(L"· 面板内按住条目拖到别处：排序（松手即落盘）");
+      mf::Log::Info(L"· 把条目从面板拖出去：复制到桌面/资源管理器（系统文件只允许复制）");
+      mf::Log::Info(L"· 右键条目：重命名 / 移除引用 / 打开所在目录 / 复制路径 / 以管理员运行 / 属性");
+      mf::Log::Info(L"· Ctrl+Z：撤销上一步（排序 / 重命名 / 移除引用 / 拖出）");
+      mf::Log::Info(L"· Esc：收起；PageUp/PageDown 或 ←/→：翻页；1-9 / Enter：启动条目");
       mf::Log::Info(L"· 托盘右键 → 退出；日志在 %APPDATA%\\MacFolder\\MacFolder-*.log");
     }
   }
@@ -243,11 +288,18 @@ namespace {
 //   更麻烦的是它**时好时坏**（WIC 工厂有时能建成功）—— 这种"偶发失败"最容易在
 //   B2′（IShellLink / IShellItemImageFactory）和 B4（D2D/DComp）里变成难查的随机故障。
 //   故：主线程统一 STA 初始化，退出时反初始化。
+//
+// ⚠⚠ B5（2026-10-17）实测移除 `COINIT_DISABLE_OLE1DDE`：
+//   `--test-drop` 首次跑时 `RegisterDragDrop` 返回 **0x8007000E (E_OUTOFMEMORY)**，而进程刚启动、
+//   内存充足 —— 这个错误码在这里的真实含义是"OLE 拖放设施没有初始化"。
+//   **拖放（IDropTarget/IDataObject/DoDragDrop）依赖 OLE1 DDE 那套设施**，把它关掉就等于
+//   把 B5 的整条拖放路径关掉（注册失败 → 用户拖不进也拖不出）。
+//   现在只保留 APARTMENTTHREADED（拖放要求的单线程套间），不再禁用 OLE1DDE。
 struct ComScope {
   HRESULT hr = E_FAIL;
   bool owned = false;
   ComScope() {
-    hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     // RPC_E_CHANGED_MODE：本线程已是别的套间模型（不该发生），不算失败，也不由我们反初始化
     owned = SUCCEEDED(hr);
   }
@@ -303,6 +355,15 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunTestRender(cl.Get(L"test-render", L"render-out"), cl.Has(L"test-render-break"));
   } else if (cl.Has(L"test-widget")) {
     rc = mf::RunTestWidget(cl.Get(L"test-widget", L"widget-out"));
+  } else if (cl.Has(L"test-drop")) {
+    rc = mf::RunTestDrop(cl.Get(L"test-drop", L"drop-out"), cl.Has(L"test-drop-break"));
+  } else if (cl.Has(L"test-drop-break")) {
+    // 只给 break：同目录，且**故意把关卡弄红**（门禁 0 的"这套夹具真的会红吗"证明）
+    rc = mf::RunTestDrop(cl.Get(L"test-drop-break", L"drop-break-out"), true);
+  } else if (cl.Has(L"test-undo")) {
+    rc = mf::RunTestUndo(cl.Get(L"test-undo", L"undo-out"), cl.Has(L"test-undo-break"));
+  } else if (cl.Has(L"test-undo-break")) {
+    rc = mf::RunTestUndo(cl.Get(L"test-undo-break", L"undo-break-out"), true);
   } else if (cl.Has(L"help")) {
     mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′）：");
     mf::Log::Info(L"  --probe-desktop-layer   桌面层 Z 序实验（A 组机器可判 / B 组人工）+ 共存进程记录");

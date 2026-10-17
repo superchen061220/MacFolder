@@ -102,15 +102,30 @@ UndoPlan PlanRemoveUndo(const RemoveRecord& rec, bool ownedCopyExists,
 
   if (rec.ownedDeleted) {
     // 副本文件没了 ⇒ 撤不回来。**如实反映**，不假装还原成功。
-    p.outcome = ownedCopyExists ? UndoOutcome::Ok : UndoOutcome::NeedFile;
-    p.restoreOwnedCopy = ownedCopyExists;
-    // ⚠ 实测（b5-test-core 第一次跑到的真缺陷）：这里原先只置了布尔标志，
-    //   而 restoreCopyTo 留空 —— 调用方拿不到"恢复到哪"，只好自己再猜一遍路径。
-    //   现在把恢复目标显式写出来（来源由调用方按 needFile 的情形决定，见 UndoPlan 注释）。
+    //
+    // ⚠ 实测修正（--test-undo 抓到）：这里原先在"文件不存在"时直接判 NeedFile，
+    //   而调用方传进来的 exists 是查 **ownedCopyPath** —— 但删除后磁盘上已经没有了，
+    //   于是**每次**都判 NeedFile，撤销永远恢复不了副本（"那句提示"其实是缺陷的自白）。
+    //   现在：存在备份就恢复备份（这才是 §7.3 要的"同时恢复引用与副本"），
+    //   只有备份也没了才如实报 NeedFile。
+    const bool haveBackup = !rec.ownedBackupPath.empty();
     p.restoreCopyTo = rec.ownedCopyPath;
-    p.message = ownedCopyExists
-                    ? L"已撤销：恢复条目与 owned 副本"
-                    : L"条目已恢复，但 owned 副本已不在，请重新拖入该文件";
+    if (haveBackup) {
+      p.outcome = UndoOutcome::Ok;
+      p.restoreOwnedCopy = true;
+      p.restoreCopyFrom = rec.ownedBackupPath;
+      p.consumeBackup = true;
+      p.message = L"已撤销：恢复条目与 owned 副本";
+    } else if (ownedCopyExists) {
+      // 文件居然还在（例如删除失败）⇒ 只需恢复引用
+      p.outcome = UndoOutcome::Ok;
+      p.restoreOwnedCopy = false;
+      p.message = L"已撤销：恢复条目引用";
+    } else {
+      p.outcome = UndoOutcome::NeedFile;
+      p.restoreOwnedCopy = false;
+      p.message = L"条目已恢复，但 owned 副本已不在，请重新拖入该文件";
+    }
   } else {
     p.outcome = UndoOutcome::Ok;
     p.message = L"已撤销：恢复条目引用";

@@ -431,9 +431,8 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
 
     case VK_RETURN:
       if (expanded_ && focusedCell_ >= 0 && focusedCell_ < layout_.itemsOnPage) {
-        lastActivated_ = focusedCell_;
-        Log::Info(L"FolderWindow: Enter 启动条目 #" + std::to_wstring(focusedCell_) +
-                  L"（真启动归 B5）");
+        // B5：Enter 真正启动（改前只记日志、注释写"真启动归 B5"）
+        LaunchCell(focusedCell_, false);
       }
       return;
 
@@ -446,9 +445,8 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
     const int n = (int)(vk - '1');
     if (expanded_ && n < layout_.itemsOnPage) {
       focusedCell_ = n;
-      lastActivated_ = n;
-      Log::Info(L"FolderWindow: 键盘 " + std::to_wstring((int)vk) + L" → 当前页第 " +
-                std::to_wstring(n + 1) + L" 项（真启动归 B5）");
+      // B5：真正启动（改前只记 lastActivated_、注释写"真启动归 B5"）
+      LaunchCell(n, false);
     }
   }
 }

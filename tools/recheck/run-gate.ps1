@@ -55,7 +55,13 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
 $gates = @(
   @{ Name = 'test-widget'; Arg = { param($d) @(('--test-widget=' + $d)) }; Report = 'widget-report.txt' },
   @{ Name = 'test-render'; Arg = { param($d) @(('--test-render=' + $d)) }; Report = 'render-report.txt' },
-  @{ Name = 'test-layout'; Arg = { param($d) @(('--test-layout=' + $d)) }; Report = 'layout-report.txt' }
+  @{ Name = 'test-layout'; Arg = { param($d) @(('--test-layout=' + $d)) }; Report = 'layout-report.txt' },
+  # ---- B5（2026-10-17）验收：拖放与排序 ----
+  @{ Name = 'b5-test-drop'; Arg = { param($d) @(('--test-drop=' + $d)) }; Report = 'b5-drop-report.txt' },
+  @{ Name = 'b5-test-undo'; Arg = { param($d) @(('--test-undo=' + $d)) }; Report = 'b5-undo-report.txt' },
+  # 门禁 0：同一套夹具在**故意破坏**下必须报红（对照组在上，实验组在此）
+  @{ Name = 'b5-test-drop-break'; Arg = { param($d) @(('--test-drop-break=' + $d)) }; Report = 'b5-drop-report.txt'; ExpectRed = $true },
+  @{ Name = 'b5-test-undo-break'; Arg = { param($d) @(('--test-undo-break=' + $d)) }; Report = 'b5-undo-report.txt'; ExpectRed = $true }
 )
 
 Emit ("=== MacFolder gate run: tag={0} at {1} ===" -f $tag, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
@@ -83,10 +89,17 @@ foreach ($g in $gates) {
   $checks = if ($sum.Success) { $sum.Groups[1].Value } else { '?' }
   $failN  = if ($sum.Success) { $sum.Groups[2].Value } else { '?' }
 
+  # ---- 门禁 0（B5）：ExpectRed 的条目**必须红**，红了才算通过 ----
+  #   为什么并入同一支：否则"这一套夹具会不会红"要靠另一个人记住去跑，
+  #   而本轮已经出现过"夹具自证口径写反、看起来全绿"的情况（--test-undo 第一版）。
   $bad = ($r.Code -ne 0) -or ($fails.Count -gt 0)
-  if ($bad) { $anyFail = $true }
-  $mark = 'OK'
-  if ($bad) { $mark = 'RED' }
+  if ($g.ContainsKey('ExpectRed') -and $g.ExpectRed) {
+    if (-not $bad) { $anyFail = $true; $mark = 'FALSE-GREEN(应当报红却报绿)' }
+    else { $mark = 'RED-AS-EXPECTED(门禁 0 通过)' }
+  } else {
+    if ($bad) { $anyFail = $true }
+    $mark = if ($bad) { 'RED' } else { 'OK' }
+  }
 
   Emit ("--- {0}: exit={1} checks={2} fail={3} 非自证FAIL行={4} [{5}]" -f `
         $g.Name, $r.Code, $checks, $failN, $fails.Count, $mark)

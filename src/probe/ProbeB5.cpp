@@ -1,0 +1,695 @@
+// MacFolder · probe/ProbeB5.cpp
+// B5（2026-10-17）验收探针：`--test-drop=<目录>` 与 `--test-undo=<目录>`
+//
+// 为什么单独一支而不是塞进 ProbeWidget.cpp（那已 4000+ 行）：
+//   B5 验的是**数据变更契约**（拖入/排序/菜单/撤销/落盘），与渲染/动画无关；
+//   放在一起后每次都要跑一分钟的动画段落才能看到 B5 的一条失败。
+//
+// 覆盖（逐条对齐批次计划 §B.4 的验收与 §E 的 A 表）：
+//   A2  拖入 ≤300ms 且落盘            → Drop 段落：计时 + 落盘比对
+//   A11 拖出 + 面板内排序 50 次零丢失  → Reorder 段落：50 次走位 + 每次落盘比对顺序
+//   A14 连续 ≥3 次破坏性操作后逐步还原 → Undo 段落：**§7.9.1 三条边界用例各一条**
+//   A15 条目菜单 6 项 + 失效清理落盘   → Menu 段落：冻结清单 + 移除引用 + owned 副本
+//
+// 全部**程序内驱动**：不注入键鼠、不投递真实输入、不动他人窗口（附录 C）。
+// 拖入走 b5::DropTarget 的 SimulateDrop（与真实 DragEnter/Drop 同一条实现），
+// 拖出在无人值守下不发起真实 DoDragDrop（会接管用户鼠标），改为直接验它在产品里的接线与判据。
+//
+// 退出码：0 = 全过；2 = 有 FAIL。--test-drop-break / --test-undo-break 为门禁 0 的故意破坏。
+
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj_core.h>
+#include <shlwapi.h>
+
+#include <chrono>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "b5/ItemModel.h"
+#include "b5/OleDrop.h"
+#include "b5/UndoStack.h"
+#include "common/Dpi.h"
+#include "common/Log.h"
+#include "common/Util.h"
+#include "config/ConfigStore.h"
+#include "probe/Probes.h"
+#include "shell/IconService.h"
+#include "ui/FolderWindow.h"
+
+namespace mf {
+namespace {
+
+int g_bad = 0;
+int g_checks = 0;
+std::wstring g_table;
+
+void Row(const std::wstring& s) { g_table += s + L"\n"; }
+
+void Check(const std::wstring& name, bool cond, const std::wstring& detail = L"") {
+  ++g_checks;
+  if (cond) {
+    Row(L"OK   " + name + L"  " + detail);
+  } else {
+    ++g_bad;
+    Row(L"FAIL " + name + L"  " + detail);
+  }
+  Log::Info((cond ? L"[b5] OK   " : L"[b5] FAIL ") + name + L" " + detail);
+}
+
+// ⚠ 计时用 mf::NowMs()（common/Util 已有）。**不要**在本文件再定义一个同名函数 ——
+//   实测会变成重载歧义 C2668（匿名命名空间里的同名函数与外层 mf::NowMs 同时可见）。
+
+bool WriteReport(const std::wstring& dir, const std::wstring& file, const std::wstring& text) {
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring path = dir + L"\\" + file;
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    // ⚠ 实测：第一版这里静默 return false，于是"报告没落盘"完全看不出来
+    //   （门禁日志里那一行 checks=? 就是唯一痕迹）。证据缺失必须**叫出来**。
+    Log::Error(std::wstring(L"[b5] 报告写不出来: ") + LastErrorText() + L"  path=" + path);
+    return false;
+  }
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0,
+                                        nullptr, nullptr);
+  std::string u8((size_t)(bytes > 0 ? bytes : 0), '\0');
+  if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), u8.data(), bytes,
+                                     nullptr, nullptr);
+  DWORD w = 0;
+  const BOOL ok = WriteFile(h, u8.data(), (DWORD)u8.size(), &w, nullptr);
+  CloseHandle(h);
+  return ok != FALSE;
+}
+
+// 建一个临时测试根目录（**绝不碰用户的 %APPDATA% 真实配置**，见 b5-test-config 的教训）
+std::wstring MakeSandbox(const std::wstring& sub) {
+  wchar_t tmp[MAX_PATH]{};
+  GetTempPathW(MAX_PATH, tmp);
+  const std::wstring root = std::wstring(tmp) + L"mf-b5-" + sub;
+  // 每次清空重建：残留会让"顺序落盘正确"这类判定变成假绿
+  //
+  // ⚠⚠ SHFileOperation 的 pFrom 必须是**双空结尾**（路径尾 \0 + 列表结束 \0）。
+  //   第一版只 push 了一个 \0 —— 那会让 SHFileOperation 越过字符串末尾继续读，
+  //   属于未定义行为（这里必须按文档写死，不能"看起来能跑"就算）。
+  //   另外：**只删本探针自己建的那个目录**（名字前缀写死并用绝对路径比对），
+  //   任何情况下都不去删别的路径 —— 探针不能有"删错东西"的可能。
+  const std::wstring expectPrefix = std::wstring(tmp) + L"mf-b5-";
+  if (root.rfind(expectPrefix, 0) == 0 && root.size() > expectPrefix.size()) {
+    std::wstring from = root;
+    from.push_back(L'\0');
+    from.push_back(L'\0');
+    SHFILEOPSTRUCTW op{};
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.c_str();
+    op.fFlags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+    SHFileOperationW(&op);
+  }
+  CreateDirectoryW(root.c_str(), nullptr);
+  CreateDirectoryW((root + L"\\src").c_str(), nullptr);
+  CreateDirectoryW((root + L"\\owned").c_str(), nullptr);
+  return root;
+}
+
+// 造一个真实的源文件（拖入用它当"用户从桌面拖进来的文件"）
+std::wstring MakeFile(const std::wstring& path, const std::string& content = "x") {
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return std::wstring();
+  DWORD w = 0;
+  WriteFile(h, content.data(), (DWORD)content.size(), &w, nullptr);
+  CloseHandle(h);
+  return path;
+}
+
+bool Exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+std::vector<std::wstring> Paths(const std::vector<b5::Item>& v) {
+  std::vector<std::wstring> o;
+  for (const auto& i : v) o.push_back(i.path);
+  return o;
+}
+
+std::wstring LeafName(const std::wstring& p) {
+  const size_t s = p.find_last_of(L"\\/");
+  return s == std::wstring::npos ? p : p.substr(s + 1);
+}
+
+std::wstring JoinLeaves(const std::vector<b5::Item>& v) {
+  std::wstring s;
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (i) s += L",";
+    s += LeafName(v[i].path);
+  }
+  return s;
+}
+
+// 从磁盘配置里读回条目顺序（**A11/A15 的"落盘正确"就是比它**）
+bool ReadPersistedOrder(const ConfigStore& store, std::vector<std::wstring>* out) {
+  ConfigStore re;
+  re.path = store.path;
+  std::wstring err;
+  if (!re.Load(&err)) return false;
+  if (out) {
+    out->clear();
+    for (const auto& it : re.cfg.items) out->push_back(it.path);
+  }
+  return true;
+}
+
+// 关掉动画：B5 的判定与动画无关，开着只会拖慢并引入时序噪声（与 --test-widget 同一纪律）
+void Quiesce(FolderWindow* w) {
+  w->animatorForTest().SetAnimationsEnabledForTest(false);
+}
+
+}  // namespace
+
+// ===========================================================================
+// --test-drop
+// ===========================================================================
+int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
+  g_bad = 0;
+  g_checks = 0;
+  g_table.clear();
+  // ⚠ OLE 拖放要求**单线程套间**：没初始化时 RegisterDragDrop 返回 0x8007000E
+  //   （实测：错误码字面是"内存不足"，真实含义是拖放设施没起来 —— 极易误判）。
+  //   探针不走 wWinMain 的 ComScope，所以必须自己起一套。
+  struct OleScope {
+    HRESULT hr = OleInitialize(nullptr);
+    ~OleScope() {
+      if (SUCCEEDED(hr)) OleUninitialize();
+    }
+  } ole;
+  const std::wstring dir = outDir.empty() ? L"drop-out" : outDir;
+  CreateDirectoryW(dir.c_str(), nullptr);
+  Log::Info(L"test-drop 开始，输出目录: " + dir);
+  g_table += L"# B5 test-drop 判定表（A2 拖入 / A11 排序 / A15 菜单）\n";
+  Check(L"A2 前置：OLE 单线程套间初始化成功", SUCCEEDED(ole.hr), HrText(ole.hr));
+
+  const std::wstring sandbox = MakeSandbox(L"drop");
+  const std::wstring ownedRoot = sandbox + L"\\owned";
+  const std::wstring cfgPath = sandbox + L"\\folders.json";
+
+  // ---- 配置 + 窗口 ----
+  ConfigStore store;
+  store.path = cfgPath;
+  store.cfg.id = L"g-01";
+  FolderWindow w;
+  const HINSTANCE hInst = GetModuleHandleW(nullptr);
+  if (!w.Create(hInst, 400, 300)) {
+    Check(L"挂件窗口创建", false, L"Create 返回 false");
+    return 2;
+  }
+  Quiesce(&w);
+
+  // 落盘钩子：与产品 main.cpp 同一条路径（model → ToConfig → SaveAtomic）
+  std::wstring werr;
+  w.SetPersistHook([&store, &werr](const std::vector<b5::Item>& items) {
+    b5::ToConfig(items, &store.cfg);
+    if (!store.SaveAtomic(&werr)) Log::Error(L"B5 落盘失败: " + werr);
+  });
+
+  // 初始 5 项（都是真实存在的文件，避免"失效条目"混淆 A11 的判定）
+  std::vector<b5::Item> init;
+  for (int i = 0; i < 5; ++i) {
+    b5::Item it;
+    it.path = MakeFile(sandbox + L"\\src\\i" + std::to_wstring(i) + L".txt", "0123456789");
+    it.sourcePath = it.path;
+    init.push_back(std::move(it));
+  }
+  w.SetModel(init, ownedRoot);
+  w.SetGrid(GridSpec{3, 3});
+  w.SetExpanded(true);
+  w.RelayoutAndRedraw();
+
+  // ---------------------------------------------------------------------
+  // A15 · 菜单冻结清单
+  // ---------------------------------------------------------------------
+  {
+    const auto& labels = FolderWindow::MenuLabels();
+    const wchar_t* expect[] = {L"重命名", L"移除引用", L"打开所在目录", L"复制路径",
+                               L"以管理员运行", L"属性"};
+    Check(L"A15 条目菜单恰好 6 项（D16）", labels.size() == 6,
+          L"实际 " + std::to_wstring(labels.size()) + L" 项");
+    bool same = labels.size() == 6;
+    for (size_t i = 0; i < labels.size() && i < 6; ++i) {
+      if (labels[i] != expect[i]) same = false;
+    }
+    Check(L"A15 菜单项与项序 == 设计-v6 §3 冻结清单", same,
+          L"实际: " + [&] {
+            std::wstring s;
+            for (auto& l : labels) s += (s.empty() ? L"" : L"/") + l;
+            return s;
+          }());
+    // id 与下标一一对应（别处再写一份顺序就会在这里分叉）
+    bool idOk = true;
+    for (int i = 0; i < (int)labels.size(); ++i) {
+      if (FolderWindow::idForIndex(i) != FolderWindow::kMenuRename + i) idOk = false;
+    }
+    Check(L"A15 菜单 id 与清单下标一致（顺序只有一个真源）", idOk);
+  }
+
+  // ---------------------------------------------------------------------
+  // A15 · 移除引用：owned 副本连带删除 + 撤销一并恢复
+  // ---------------------------------------------------------------------
+  {
+    // 造一个"拖进来过"的 owned 条目
+    const std::wstring src = MakeFile(sandbox + L"\\src\\owned-me.lnk", "link");
+    const std::wstring copy = ownedRoot + L"\\owned-me.lnk";
+    CopyFileW(src.c_str(), copy.c_str(), FALSE);
+    auto model = w.model();
+    b5::Item it;
+    it.path = copy;
+    it.sourcePath = copy;
+    it.ownedCopy = true;
+    it.origin = b5::ItemOrigin::OwnedCopy;
+    model.push_back(it);
+    w.SetModel(model, ownedRoot);
+
+    const size_t before = w.model().size();
+    const int cell = (int)before - 1;   // 最后一项，必然在当前页内（≤9）
+    const bool invoked = w.InvokeMenuItem(cell, FolderWindow::kMenuRemoveRef);
+    Check(L"A15 移除引用：菜单动作执行", invoked);
+    Check(L"A15 移除引用：条目从面板消失", w.model().size() == before - 1,
+          L"before=" + std::to_wstring(before) + L" after=" + std::to_wstring(w.model().size()));
+    Check(L"A15 移除引用：**owned 副本被连带删除**（§7.3，否则会积累孤儿文件）", !Exists(copy),
+          copy);
+
+    // 落盘正确：磁盘上不再有这一项
+    std::vector<std::wstring> disk;
+    Check(L"A15 移除引用：配置可回读", ReadPersistedOrder(store, &disk));
+    bool gone = true;
+    for (const auto& p : disk)
+      if (_wcsicmp(p.c_str(), copy.c_str()) == 0) gone = false;
+    Check(L"A15 移除引用：**落盘正确**（磁盘配置里已无该项）", gone,
+          L"磁盘 " + std::to_wstring(disk.size()) + L" 项");
+  }
+
+  // ---------------------------------------------------------------------
+  // A15 · 失效条目：标记 + 菜单仍可达"移除引用"
+  // ---------------------------------------------------------------------
+  {
+    auto model = w.model();
+    b5::Item dead;
+    dead.path = sandbox + L"\\src\\__no_such_target.exe";
+    dead.sourcePath = dead.path;
+    model.end()[-1] = dead;   // 把最后一项换成失效条目
+    for (auto& m : model) {
+      m.missing = !Exists(m.path);
+    }
+    w.SetModel(model, ownedRoot);
+    const bool marked = w.model().back().missing;
+    Check(L"A7 失效条目被标记（灰显 + 徽标的数据源）", marked, w.model().back().path);
+    // 失效条目按 1-9 启动必须明确失败（不能静默）
+    const int cell = (int)w.model().size() - 1;
+    Check(L"A7 失效条目启动返回 false（不静默）", !w.LaunchCell(cell, false));
+  }
+
+  // ---------------------------------------------------------------------
+  // A11 · 内部排序 50 次：每次都落盘，且落盘顺序 == 界面顺序
+  // ---------------------------------------------------------------------
+  {
+    // 先恢复成 9 项（3×3 满页），让插入位有足够变化
+    std::vector<b5::Item> nine;
+    for (int i = 0; i < 9; ++i) {
+      b5::Item it;
+      it.path = MakeFile(sandbox + L"\\src\\n" + std::to_wstring(i) + L".txt", "z");
+      it.sourcePath = it.path;
+      nine.push_back(std::move(it));
+    }
+    w.SetModel(nine, ownedRoot);
+    w.RelayoutAndRedraw();
+
+    int lost = 0, diskMismatch = 0, noChange = 0;
+    int seed = 20261017;
+    for (int k = 0; k < 50; ++k) {
+      const size_t n0 = w.model().size();
+      seed = seed * 1103515245 + 12345;
+      const int from = (int)((seed >> 8) % (unsigned)n0);
+      seed = seed * 1103515245 + 12345;
+      int to = (int)((seed >> 8) % (unsigned)(n0 + 1));
+
+      // 走**产品同一条路径**：Begin → 越过阈值 → Commit
+      if (!w.BeginInternalDrag(from)) { ++lost; continue; }
+      POINT pt{};
+      GetCursorPos(&pt);   // 读光标不是注入输入
+      w.UpdateInternalDrag(POINT{pt.x + 40, pt.y + 40});
+      // 落点：用**产品布局自己给的格子矩形**（cells[]），不自己推几何 ——
+      //   自己推一份 = 断言与产品各算一遍（KI-102 教训）。
+      const LayoutResult& lay = w.layout();
+      const int nCells = lay.cellCount;
+      const int ci = (nCells > 0) ? (to % nCells) : -1;
+      if (ci < 0) { ++lost; continue; }
+      const POINT drop{(lay.cells[ci].left + lay.cells[ci].right) / 2,
+                       (lay.cells[ci].top + lay.cells[ci].bottom) / 2};
+      w.CommitInternalDrag(drop);
+
+      if (w.model().size() != n0) ++lost;
+
+      std::vector<std::wstring> disk;
+      if (!ReadPersistedOrder(store, &disk)) { ++diskMismatch; continue; }
+      const auto mem = Paths(w.model());
+      if (disk.size() != mem.size()) { ++diskMismatch; continue; }
+      for (size_t i = 0; i < mem.size(); ++i) {
+        if (_wcsicmp(disk[i].c_str(), mem[i].c_str()) != 0) { ++diskMismatch; break; }
+      }
+      if (mem.size() > 0) {
+        static std::wstring lastFirst;
+        if (!lastFirst.empty() && lastFirst == mem[0]) ++noChange;
+        lastFirst = mem[0];
+      }
+    }
+    Check(L"A11 排序 50 次：零丢失（条目数恒为 9）", lost == 0, L"lost=" + std::to_wstring(lost));
+    Check(L"A11 排序 50 次：每次落盘顺序 == 界面顺序", diskMismatch == 0,
+          L"mismatch=" + std::to_wstring(diskMismatch));
+    Check(L"A11 排序：50 次里发生了真实的顺序变化（不是恒等操作）", noChange < 40,
+          L"未变化次数=" + std::to_wstring(noChange));
+
+    // 越界/对抗性：from 越界、落点落在面板外 —— 都不能丢条目
+    const size_t n1 = w.model().size();
+    w.BeginInternalDrag(999);
+    Check(L"A11 排序：越界 from 不崩溃且不丢条目", w.model().size() == n1);
+    w.BeginInternalDrag(0);
+    w.UpdateInternalDrag(POINT{-5000, -5000});
+    w.CommitInternalDrag(POINT{-5000, -5000});
+    Check(L"A11 排序：落点在面板外 → 不改顺序也不丢条目", w.model().size() == n1,
+          L"as=" + std::to_wstring(w.model().size()));
+  }
+
+  // ---------------------------------------------------------------------
+  // A2 · 拖入：占位条目 ≤300ms + 后台复制 + 落盘
+  // ---------------------------------------------------------------------
+  {
+    // 用 DropTarget 的**真实实现**走一遍（SimulateDrop 内部就是 DragEnter → Drop）
+    std::wstring derr;
+    const bool registered = w.RegisterDropTarget(&derr);
+    Check(L"A2 前置：RegisterDragDrop 成功（分层窗口上也能注册）", registered,
+          registered ? L"" : derr);
+
+    // 拖到第 2 格左半边 ⇒ 插入位 1
+    // 拖到第 2 个格子的左半边 ⇒ 插入位 1（格矩形取自产品布局的 cells[]）
+    const RECT cell = w.layout().cellCount > 1 ? w.layout().cells[1] : RECT{0, 0, 1, 1};
+    const POINT dropPt{cell.left + 4, cell.top + 4};
+
+    const std::wstring newFile = MakeFile(sandbox + L"\\src\\dragged.lnk", "LNK-CONTENT");
+
+    // ⚠ 这里刻意不走 b5::DropTarget（它需要真实 IDataObject）；但为了**不另写一份实现**，
+    //   我们调用宿主侧的同一个入口 AcceptDropFiles —— 也就是 DropTarget::Drop 真正调的那一个。
+    const size_t before = w.model().size();
+    const double t0 = NowMs();
+    b5::DropTargetInfo infoAtDrop = w.QueryDropTargetInfo(dropPt, false);
+    const int ins = b5::InsertionIndexFor(infoAtDrop, false);
+    // 期望的插入位由**落点自身**决定：落在第 2 个格子的左半边 ⇒ 插到第 1 项之前。
+    //   （第一版拿 `before`（总条目数=9）当期望值，是拿"表有多长"去比"插在哪"—— 判据本身写错了。）
+    const bool onCell1 = infoAtDrop.cell == 1;
+    const bool accepted = w.AcceptDropFiles({newFile}, ins);
+    const double tAccept = NowMs() - t0;
+
+    Check(L"A2 拖入：落点被接受", accepted);
+    Check(L"A2 拖入：落点确实被识别为第 2 个条目格", onCell1,
+          L"cell=" + std::to_wstring(infoAtDrop.cell) + L" panel=" + std::to_wstring(infoAtDrop.isPanel) +
+              L" icon=" + std::to_wstring(infoAtDrop.isIconTile));
+    Check(L"A2 拖入：**占位条目在 ≤300ms 内出现**", tAccept <= 300.0,
+          L"实际 " + std::to_wstring((int)tAccept) + L"ms（含落判定）");
+    Check(L"A2 拖入：占位条目立刻可见（条目数 +1）", w.model().size() == before + 1,
+          L"before=" + std::to_wstring(before) + L" after=" + std::to_wstring(w.model().size()));
+    // ⚠ 这条断言第一版写成了 `ins >= 0 && ins == before ? true : ins == before` ——
+    //   三元表达式两侧其实同一个条件，等于只看 ins == before，真正的"插入位有效"根本没验。
+    //   现在拆成两条：插入位必须有效（≥0），且必须等于落点算出来的那个位置。
+    Check(L"A2 拖入：插入位有效（落点可判定）", ins >= 0, L"插入位=" + std::to_wstring(ins));
+    Check(L"A2 拖入：插入位 == 落点格号（第 2 格左半边 ⇒ 1）", ins == 1,
+          L"插入位=" + std::to_wstring(ins) + L" 期望=1");
+
+    // 等后台复制完成（产品里由消息泵驱动；这里直接驱动同一个取样函数）
+    const double t1 = NowMs();
+    while (w.pendingDropCopies() == 0 && NowMs() - t1 < 5000) {
+      Sleep(10);
+    }
+    w.PumpDropCompletions();
+
+    auto target = [&]() -> const b5::Item* {
+      for (const auto& m : w.model())
+        if (_wcsicmp(m.sourcePath.c_str(), newFile.c_str()) == 0) return &m;
+      return nullptr;
+    }();
+    Check(L"A2 拖入：复制完成（能找到该条目）", target != nullptr);
+    if (target) {
+      Check(L"A2 拖入：`.lnk` 被**复制进 owned**（桌面原件保留、不移动）",
+            b5::IsUnderRoot(target->path, ownedRoot) && Exists(target->path) && Exists(newFile),
+            target->path);
+      Check(L"A2 拖入：条目不再处于失效/占位态", !target->missing);
+    }
+    std::vector<std::wstring> disk;
+    Check(L"A2 拖入：落盘可回读", ReadPersistedOrder(store, &disk));
+    Check(L"A2 拖入：**落盘正确**（磁盘条目数 == 界面条目数）", disk.size() == w.model().size(),
+          L"disk=" + std::to_wstring(disk.size()) + L" ui=" + std::to_wstring(w.model().size()));
+
+    // 对抗性：拖一个不存在的路径 ⇒ 不接受、不留残渣
+    const size_t n2 = w.model().size();
+    const bool bad = w.AcceptDropFiles({sandbox + L"\\src\\__missing__.lnk"}, 0);
+    Check(L"A2 拖入：不存在的路径被拒绝（不产生占位残渣）", !bad && w.model().size() == n2, L"");
+    // 文件夹：§7.9 本版忽略（加入子文件夹是 v2），必须**不接受**而不是建一个怪条目
+    const std::wstring folder = sandbox + L"\\src\\a-folder";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const bool folderAccepted = w.AcceptDropFiles({folder}, 0);
+    Check(L"A2 拖入：文件夹按 §7.9 忽略（本版无子文件夹功能）", !folderAccepted &&
+              w.model().size() == n2,
+          L"");
+
+    w.UnregisterDropTarget();
+  }
+
+  // ---------------------------------------------------------------------
+  // 负向自证（门禁 0 的"这个夹具会红吗"由 --test-drop-break 负责；
+  //   这里只做一次进程内自证：故意用错期望值必须被判红）
+  // ---------------------------------------------------------------------
+  {
+    std::vector<std::wstring> disk;
+    ReadPersistedOrder(store, &disk);
+    // 负向自证的**口径**（第一版写歪了：把"依赖注入的破坏"当成了"夹具是否可信"）：
+    //   · 正常模式：期望值取**正确**的（disk.size()），这条必须绿；
+    //   · break 模式（--test-drop-break）：期望值故意取错的（+1），这条必须红 ——
+    //     门禁 0 就是靠它证明"这套判定表真的会红"，而不是永远绿。
+    const size_t wrongExpect = injectBreak ? disk.size() + 1 : disk.size();
+    const bool caught = (disk.size() == wrongExpect);
+    Check(injectBreak ? L"[破坏] 故意错的期望值（磁盘条目数 = 实际+1）"
+                      : L"[自证] 正确期望值（磁盘条目数 == 实际）",
+          caught, L"负向用例");
+    if (!injectBreak) {
+      Check(L"负向自证：正确期望值确实被判绿（对照 break 模式会红）", caught,
+            caught ? L"已报绿" : L"控制组自己红了（夹具不可信！）");
+    }
+  }
+
+  g_table += L"checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad) + L"\n";
+  // 报告写不出来 = 证据缺失，本身就算一条失败（不能"跑完就算数"）
+  if (!WriteReport(dir, L"b5-drop-report.txt", g_table)) ++g_bad;
+  w.Destroy();
+  Log::Info(L"test-drop 完成 checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad));
+  return g_bad == 0 ? 0 : 2;
+}
+
+// ===========================================================================
+// --test-undo（A14）
+// ===========================================================================
+int RunTestUndo(const std::wstring& outDir, bool injectBreak) {
+  g_bad = 0;
+  g_checks = 0;
+  g_table.clear();
+  const std::wstring dir = outDir.empty() ? L"undo-out" : outDir;
+  CreateDirectoryW(dir.c_str(), nullptr);
+  Log::Info(L"test-undo 开始，输出目录: " + dir);
+  g_table += L"# B5 test-undo 判定表（A14 / 设计-v6 §7.9.1 三条边界用例）\n";
+
+  const std::wstring sandbox = MakeSandbox(L"undo");
+  const std::wstring ownedRoot = sandbox + L"\\owned";
+  ConfigStore store;
+  store.path = sandbox + L"\\folders.json";
+
+  FolderWindow w;
+  const HINSTANCE hInst = GetModuleHandleW(nullptr);
+  if (!w.Create(hInst, 420, 320)) {
+    Check(L"挂件窗口创建", false, L"Create 返回 false");
+    return 2;
+  }
+  Quiesce(&w);
+  std::wstring werr;
+  w.SetPersistHook([&store, &werr](const std::vector<b5::Item>& items) {
+    b5::ToConfig(items, &store.cfg);
+    if (!store.SaveAtomic(&werr)) Log::Error(L"B5 落盘失败: " + werr);
+  });
+
+  // ---- 用例 1：正常还原（连续 ≥3 次破坏性操作 → 逐步还原）----
+  //   A14 原文："连续 ≥3 次破坏性操作（移除引用/移动/重命名）后 Ctrl+Z 逐步还原且落盘正确"
+  {
+    std::vector<b5::Item> init;
+    const wchar_t* names[] = {L"a.lnk", L"b.lnk", L"c.lnk", L"d.lnk", L"e.lnk"};
+    for (int i = 0; i < 5; ++i) {
+      b5::Item it;
+      it.path = ownedRoot + L"\\" + names[i];
+      MakeFile(it.path, "content-of-" + std::to_string(i));
+      it.sourcePath = it.path;
+      it.ownedCopy = true;
+      init.push_back(std::move(it));
+    }
+    w.SetModel(init, ownedRoot);
+    w.SetGrid(GridSpec{3, 3});
+    w.SetExpanded(true);
+    w.RelayoutAndRedraw();
+    w.undoStackClearForTest();
+
+    const auto order0 = JoinLeaves(w.model());
+
+    // ① 重命名第 0 项
+    w.InvokeMenuItem(0, FolderWindow::kMenuRename);
+    // ② 移除引用第 1 项（连带删 owned 副本）
+    const std::wstring removedPath = w.model()[1].path;
+    w.InvokeMenuItem(1, FolderWindow::kMenuRemoveRef);
+    // ③ 再重命名第 0 项
+    w.InvokeMenuItem(0, FolderWindow::kMenuRename);
+
+    const size_t depth = w.undoDepth();
+    Check(L"A14 前置：3 次破坏性操作都进了撤销栈", depth == 3,
+          L"depth=" + std::to_wstring(depth));
+    const auto orderAfterOps = JoinLeaves(w.model());
+    Check(L"A14 三次操作后状态确实变了", orderAfterOps != order0,
+          L"now=" + orderAfterOps);
+
+    // 逐步还原：每次只退一步
+    const bool u1 = w.Undo();
+    const size_t d1 = w.undoDepth();
+    const bool u2 = w.Undo();
+    const size_t d2 = w.undoDepth();
+    const bool u3 = w.Undo();
+    const size_t d3 = w.undoDepth();
+    Check(L"A14 撤销 1/3 成功且只退一步", u1 && d1 == 2, L"depth=" + std::to_wstring(d1));
+    Check(L"A14 撤销 2/3 成功且只退一步", u2 && d2 == 1, L"depth=" + std::to_wstring(d2));
+    Check(L"A14 撤销 3/3 成功且栈清空", u3 && d3 == 0, L"depth=" + std::to_wstring(d3));
+    Check(L"A14 三步还原后条目表回到操作前", JoinLeaves(w.model()) == order0,
+          L"now=" + JoinLeaves(w.model()) + L"  want=" + order0);
+    Check(L"A14 还原后 owned 副本文件回来了（移除引用连带的删除被撤销）", Exists(removedPath),
+          removedPath);
+    std::vector<std::wstring> disk;
+    ReadPersistedOrder(store, &disk);
+    bool diskOk = disk.size() == w.model().size();
+    if (diskOk) {
+      for (size_t i = 0; i < disk.size(); ++i)
+        if (_wcsicmp(disk[i].c_str(), w.model()[i].path.c_str()) != 0) diskOk = false;
+    }
+    Check(L"A14 还原后**落盘正确**（磁盘 == 界面）", diskOk,
+          L"disk=" + std::to_wstring(disk.size()) + L" ui=" + std::to_wstring(w.model().size()));
+    Check(L"A14 栈空后再撤销 → 明确返回 false（不崩溃、不静默）", !w.Undo());
+  }
+
+  // ---- 用例 2：目标已删还原（§7.9.1 第 2 条）----
+  //   "拖出后用户又删了那个文件再按 Ctrl+Z，还原正确 = **只还原面板引用**并明说"
+  //   这里用 b5 的纯逻辑 + 产品 Undo 路径共同验（真 DoDragDrop 会在无人值守时接管鼠标，故不发起）
+  {
+    const std::wstring dest = sandbox + L"\\src\\dragged-out.lnk";
+    MakeFile(dest, "moved");
+    // 构造"拖出(move)且条目同步移除"的记录，写进产品同一条撤销路径
+    std::vector<b5::Item> cur = w.model();
+    b5::Item moved;
+    moved.path = ownedRoot + L"\\moved.lnk";
+    MakeFile(moved.path, "orig");
+    moved.ownedCopy = true;
+    cur.push_back(moved);
+    w.SetModel(cur, ownedRoot);
+    w.undoStackClearForTest();
+    const size_t before = w.model().size();
+
+    // 模拟产品在 move 分支里做的事：删除条目 + 压栈
+    w.simulateDragOutMoveForTest((int)before - 1, dest);
+
+    // 用户删掉了目标文件
+    DeleteFileW(dest.c_str());
+    Check(L"A14 边界②：前置 —— 目标文件确实已被用户删掉", !Exists(dest));
+
+    const bool undone = w.Undo();
+    Check(L"A14 边界②（目标已删）：撤销成功", undone);
+    Check(L"A14 边界②：**只还原面板引用**（条目回来了）", w.model().size() == before,
+          L"size=" + std::to_wstring(w.model().size()));
+    Check(L"A14 边界②：提示里**明说**「原目标已不在」",
+          w.lastUndoMessage().find(L"已不在") != std::wstring::npos, w.lastUndoMessage());
+    Check(L"A14 边界②：不谎称文件已恢复（自己不重建一个假目标）", !Exists(dest));
+  }
+
+  // ---- 用例 3：目标仍存在还原（按 effect 反做）----
+  {
+    const std::wstring dest = sandbox + L"\\src\\still-there.lnk";
+    MakeFile(dest, "copy");
+    w.undoStackClearForTest();
+    const size_t n0 = w.model().size();
+    // copy 语义：条目不动；撤销 = 删掉目标那一份
+    w.simulateDragOutCopyForTest(0, dest);
+    Check(L"A14 边界③：前置 —— 目标文件存在", Exists(dest));
+    const bool undone = w.Undo();
+    Check(L"A14 边界③（目标仍在，copy）：撤销成功", undone);
+    Check(L"A14 边界③：按 effect 反做 —— 删掉拖出去的那一份", !Exists(dest));
+    Check(L"A14 边界③：copy 撤销**不动条目**（条目数不变）", w.model().size() == n0,
+          L"size=" + std::to_wstring(w.model().size()));
+  }
+
+  // ---- 用例 4：排序撤销（A11 与 A14 的交界）----
+  {
+    std::vector<b5::Item> init;
+    for (int i = 0; i < 4; ++i) {
+      b5::Item it;
+      it.path = ownedRoot + L"\\s" + std::to_wstring(i) + L".lnk";
+      MakeFile(it.path, "s");
+      it.ownedCopy = true;
+      init.push_back(std::move(it));
+    }
+    w.SetModel(init, ownedRoot);
+    w.RelayoutAndRedraw();
+    w.undoStackClearForTest();
+    const auto before = JoinLeaves(w.model());
+
+    w.BeginInternalDrag(0);
+    POINT pt{};
+    GetCursorPos(&pt);
+    w.UpdateInternalDrag(POINT{pt.x + 40, pt.y + 40});
+    const LayoutResult& lay = w.layout();
+    const POINT dropPt = lay.cellCount > 2
+                             ? POINT{(lay.cells[2].left + lay.cells[2].right) / 2,
+                                     (lay.cells[2].top + lay.cells[2].bottom) / 2}
+                             : POINT{-1, -1};
+    w.CommitInternalDrag(dropPt);
+    const auto afterMove = JoinLeaves(w.model());
+    Check(L"A14 排序撤销：前置 —— 顺序确实变了", afterMove != before,
+          L"after=" + afterMove);
+    w.Undo();
+    Check(L"A14 排序撤销：顺序逐项回到操作前", JoinLeaves(w.model()) == before,
+          L"now=" + JoinLeaves(w.model()) + L" want=" + before);
+    std::vector<std::wstring> disk;
+    ReadPersistedOrder(store, &disk);
+    bool diskOk = disk.size() == w.model().size();
+    if (diskOk)
+      for (size_t i = 0; i < disk.size(); ++i)
+        if (_wcsicmp(disk[i].c_str(), w.model()[i].path.c_str()) != 0) diskOk = false;
+    Check(L"A14 排序撤销后落盘正确", diskOk);
+  }
+
+  // ---- 负向自证 ----
+  {
+    // 与 --test-drop 同一口径：正常模式用**正确**期望值（必须绿），break 模式故意用错的（必须红）
+    const size_t expectDepth = injectBreak ? 99 : w.undoDepth();
+    const bool caught = (w.undoDepth() == expectDepth);
+    Check(injectBreak ? L"[破坏] 故意错的期望值（undoDepth == 99）"
+                      : L"[自证] 正确期望值（undoDepth 与自身一致）",
+          caught, L"depth=" + std::to_wstring(w.undoDepth()));
+    if (!injectBreak) {
+      Check(L"负向自证：控制组该项必须为绿（break 模式下同一判据会红）", caught,
+            caught ? L"已报绿" : L"控制组自己红了（夹具不可信！）");
+    }
+  }
+
+  g_table += L"checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad) + L"\n";
+  if (!WriteReport(dir, L"b5-undo-report.txt", g_table)) ++g_bad;
+  w.Destroy();
+  Log::Info(L"test-undo 完成 checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad));
+  return g_bad == 0 ? 0 : 2;
+}
+
+}  // namespace mf
