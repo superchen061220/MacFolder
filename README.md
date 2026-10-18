@@ -40,7 +40,7 @@
 > ⚠ **真实人工拖放（2026-10-18 更新）**：10-18 凌晨的试用暴露了 **KI-186** —— 真实启动路径只做 `CoInitializeEx`、缺 `OleInitialize`，
 > `RegisterDragDrop` 每次都返回 `0x8007000E`（**拖入/拖出在真机上从第一天就是死的**；门禁全绿是因为 `--test-drop` 探针自己初始化了 OLE）。
 > **已修**（`src/common/Com.h`）：改用 `OleInitialize` + 探针不再自行初始化 + 新增判别性断言；门禁 **236/90/68/32/23 回绿**，
-> 门禁 0 双向证明 **PROOF PASS**（[known-issues §52](docs/known-issues.md)）。「从面板拖到桌面」这一手势**仍需你试一次**（这次日志应出现 `RegisterDragDrop 成功`）。
+> 门禁 0 双向证明 **PROOF PASS**（[known-issues §52](docs/known-issues.md)）。「从面板拖到桌面」这一手势**仍需你试一次**（启动路径的注册已实测成功，见 `docs/evidence/KI186-real-launch-*`）。
 >
 > ✅ **同步状态（2026-10-16 · D55 同步轮）**：本状态行正文已按 **D24–D55** 重写（改前停在 2026-10-15 的 D32 前后）；
 > D33–D54 的逐轮记录见 [known-issues §34–§48](docs/known-issues.md)，优化清单对 D24–D55 的逐轮入账见 [优化清单 §2.7](docs/MacFolder-优化清单-v2.md)。

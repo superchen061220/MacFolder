@@ -1265,7 +1265,7 @@ D54 把节拍交给 `DwmFlush()`（= 等下一次合成），定时器**只负�
 | 产品同一初始化下注册 | `--test-drop`：`OK A2 前置：OLE 已由产品启动路径初始化（OleInitialize 应返回 S_FALSE） 0x00000001` + `OK A2 前置：RegisterDragDrop 成功（分层窗口上也能注册）` |
 | 门禁 | `ANIM-scale-gate-ki186b / -ki186c / -ki186d`：**236 / 90 / 68 / 32 / 23 全绿**，两支 break 如期报红（**d = 全清重建后的最终 exe**，`39BC23E4…`） |
 | 门禁 0 | `tools/recheck/ki186-gate-proof.ps1`：基线绿 → 退回 `CoInitializeEx` 后**OLE 前置断言报红（0x00000000）** → 还原重建回绿 = **PROOF PASS**（`KI186-gate-proof-20261018-1622.log`） |
-| 真机 | 修复版**尚未再跑真人拖放** —— 需要你试一次（这次日志应出现 `RegisterDragDrop 成功`） |
+| 真机启动 | **已实测**（2026-10-18 16:27:47，直接启动 exe、不带探针参数）：`DropTarget: RegisterDragDrop 成功（本窗口可接收资源管理器拖入）` —— 同一条启动路径已恢复；**真实拖动手势仍需你试一次**（`DoDragDrop` 会接管鼠标，自动化不能发起） |
 
 > **一个必须记下的细节**：破坏模式下 **`RegisterDragDrop` 断言仍绿**（探针那次 `OleInitialize` 调用
 > 让 OLE 在之后再注册也能成功），真正抓到回归的是**新增的「OleInitialize 应返回 S_FALSE」**这条。
@@ -1277,5 +1277,5 @@ D54 把节拍交给 `DwmFlush()`（= 等下一次合成），定时器**只负�
 - **KI-182 的状态应读作"只修了开关，未修根因"**；本条才是根因。KI-182 原行不改（留痕）。
 - 首份门禁 0 证据 `KI186-gate-proof-20261018-1621.log` 是**失败的**：还原用 `Copy-Item` 保留了旧 mtime ⇒ ninja 没重编译，"还原后回绿"跑在破坏版 exe 上。改用 `WriteAllText` 刷新 mtime 后通过 —— 与 KI-170 / KI-171 同族（"产物不是你以为的那份"），一并留档。
 
-**证据**：`docs/evidence/KI186-gate-proof-20261018-1621.log`（失败首跑，留痕）· `KI186-gate-proof-20261018-1622.log`（PROOF PASS）· `ANIM-scale-gate-ki186{b,c,d}-20261018-*.log`（**d = 最终 exe**）· `D56-build-warnings-20261018-1625.log`（全清重建 0 warning / 0 error）。
+**证据**：`docs/evidence/KI186-gate-proof-20261018-1621.log`（失败首跑，留痕）· `KI186-gate-proof-20261018-1622.log`（PROOF PASS）· `ANIM-scale-gate-ki186{b,c,d}-20261018-*.log`（**d = 最终 exe**）· `D56-build-warnings-20261018-1625.log`（全清重建 0 warning / 0 error）· `KI186-real-launch-20261018-1627.log`（**真机启动注册成功**，含修复前 3 次失败对照）。
 

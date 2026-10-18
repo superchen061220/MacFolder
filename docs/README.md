@@ -1,6 +1,6 @@
 # docs/ 索引 —— 哪份是现行、哪份是历史
 
-> **本文用途**：`docs/` 下平铺了 **15 份 `.md`（含本索引）**、`evidence/` 下 **14 个证据子目录 + 顶层 474 个文件**（计数为 2026-10-18 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
+> **本文用途**：`docs/` 下平铺了 **15 份 `.md`（含本索引）**、`evidence/` 下 **14 个证据子目录 + 顶层 475 个文件**（计数为 2026-10-18 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
 > **计数怎么复核**：`(Get-ChildItem docs -Filter *.md).Count` · `(Get-ChildItem docs\evidence -Directory).Count` · `(Get-ChildItem docs\evidence -File).Count`。
 > **维护规则**：**每次升版/新增文档时同步本文件**（与 [批次计划-v8 §F.1](MacFolder-工作流程与批次计划-v8.md) 的"改版新建文件"规则配套）。
 > **最后同步**：2026-10-18（**KI-186 真实拖放修复轮**）：known-issues 追加 **§52 / KI-186**（另登记 4 份证据：门禁 0 两份 + 门禁逐轮）；本文件 §1 的 known-issues 范围改到 **KI-186**、§4 的 UI v6/v7 状态改为**已删除**（2026-10-17 用户批准）。
@@ -92,7 +92,7 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `D36-*` … `D54-*` | **D36–D54 各轮证据（2026-10-16 · 逐轮结论见 [优化清单 §2.7.1](MacFolder-优化清单-v2.md)）**：每轮必带 `<Dnn>-gate-proof-*`（**门禁 0 双向证明**）+ 该轮的量测/对照件 —— `D36-inset-models` · `D38-collapse-tail-models` · `D41-timing-curves` · `D42-spring-zeta` · `D43-endpoint-{gap,fixed}` · `D53-{shape-compare,neg-proof,build-deps-proof}` · `D53b-collapse-{before,after}-p010` · `D54F-composition-counter` 与 `D54F-trace-*`（**已弃用判据的留痕**：`cRefresh` 差值不是 vblank 计数）。各轮门禁逐轮日志沿用 `ANIM-scale-gate-dnn*` 前缀 |
 | `D55-*` | **D55 完整独立复检（2026-10-16 · 覆盖 `dd109df` 之后全部 39 个产品提交）**：`D55-recheck-*`（主复检：控制组 + 7 个破坏点 + 逐字节还原核对）· `D55-repeatability-*`（**夹具可重复性对照** —— 同二进制两遍即有 17 张帧不同）· `D55-supplement-b4h-*`（D48 水平收敛的忠实复现）· `D55-recheck-report-*.md`（**报告**）· 三支门禁逐轮 `ANIM-scale-gate-d55{ctl,B1..B7,restore,final}-*` |
 | `D56-*` | **D56 · D55 复检整改轮（2026-10-16）**：`D56-build-warnings-*`（**门禁 #1 的 warning 计数**：全清重建 `0 warning / 0 error`，工具 `tools/recheck/verify-build-warnings.ps1`）· `D56-gate-proof-*`（**验收 + 门禁 0 双向证明**：控制组 236/90/68 → KI-179 破坏报红 → KI-177 破坏报红 5 条 → 收尾回绿；含"删除前后画面逐字节不变 11/11"对照） |
-| `KI186-*` | **KI-186 · 真实拖放修复（2026-10-18）**：`KI186-gate-proof-*`（**门禁 0 双向证明**：基线绿 → 退回 `CoInitializeEx` 后 OLE 前置断言报红 → 还原重建回绿；含 1621 失败首跑留痕 —— "还原用 Copy-Item 保留旧 mtime ⇒ 根本没重编译"，与 KI-170/171 同族）· 门禁逐轮 `ANIM-scale-gate-ki186{b,c}-*` |
+| `KI186-*` | **KI-186 · 真实拖放修复（2026-10-18）**：`KI186-gate-proof-*`（**门禁 0 双向证明**：基线绿 → 退回 `CoInitializeEx` 后 OLE 前置断言报红 → 还原重建回绿；含 1621 失败首跑留痕 —— "还原用 Copy-Item 保留旧 mtime ⇒ 根本没重编译"，与 KI-170/171 同族）· `KI186-real-launch-*`（**真机启动**：`RegisterDragDrop 成功` + 修复前 3 次失败的对照）· 门禁逐轮 `ANIM-scale-gate-ki186{b,c,d}-*` |
 | `B5-*` | **B5 · 拖放与排序（2026-10-17）**：`B5-recheck-breaks-*`（**独立复检的破坏点覆盖**：6 个破坏点各自被指定门禁抓到 + 还原后回绿 = PROOF PASS）；门禁逐轮日志沿用 `ANIM-scale-gate-b5*` 前缀 |
 | `shots` | B1 验收截图（部分因环境限制如实 SKIP） |
 

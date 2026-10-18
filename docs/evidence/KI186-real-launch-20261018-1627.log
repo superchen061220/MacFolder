@@ -1,0 +1,20 @@
+=== KI-186 真机启动注册证据 at 2026-10-18 16:27:47 ===
+方式：直接启动 build\bin\MacFolder.exe（**不带任何探针参数**），4 秒后强制结束。
+目的：只验「真实启动路径的 OLE 初始化 → RegisterDragDrop 结果」，
+      不做真实拖动手势（DoDragDrop 会接管用户鼠标，无人值守不能发起）。
+
+--- %APPDATA%\MacFolder\MacFolder-20261018.log 摘录（修复后）---
+2026-10-18 16:27:47.625 [INF] FolderWindow: 已创建 60px @ dpi=120 pos=(190,256) blockFromRegistry=1 label="文件夹" expanded=0
+2026-10-18 16:27:47.658 [INF] DropTarget: RegisterDragDrop 成功（本窗口可接收资源管理器拖入）
+2026-10-18 16:27:47.675 [INF] MacFolder 已启动（B1 骨架），进入消息循环
+
+--- 对照：修复前同一条启动路径（真实运行，3 次全部如此）---
+2026-10-17 16:29:55.937 [ERR] DropTarget: RegisterDragDrop 失败: 0x8007000E (win32 14)
+2026-10-17 16:29:55.937 [ERR] B5: 拖放注册失败（拖入/拖出不可用）: 0x8007000E (win32 14)
+2026-10-17 19:08:50.554 [ERR] DropTarget: RegisterDragDrop 失败: 0x8007000E (win32 14)
+2026-10-18 00:01:41.682 [ERR] DropTarget: RegisterDragDrop 失败: 0x8007000E (win32 14)
+
+结论：
+- 真实启动路径（wWinMain -> src/common/Com.h 的 mf::ComScope -> OleInitialize）注册成功；
+  与 --test-drop 探针无关（探针不再自行初始化 OLE）。
+- **真实拖动手势仍未由自动化发起**（需用户试用）：这一步验的是"能不能接收拖入"，不是"拖动手感"。
