@@ -1,0 +1,16 @@
+=== MacFolder gate run: tag=ki187d at 2026-10-18 16:50:10 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 72D617D741B23910975B83FA269EEEE35F921E047CDF1F50D09C66C9EF15246C
+
+--- test-widget: exit=2 checks=239 fail=1 非自证FAIL行=1 [RED]
+    FAIL 命中：面板空白（格子间隙）  gap=(180,237)
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=32 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=23 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop-break: exit=2 checks=31 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+--- b5-test-undo-break: exit=2 checks=22 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=0
+
+=== RESULT: RED (有门禁报红) ===
