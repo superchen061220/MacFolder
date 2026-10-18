@@ -34,7 +34,7 @@
 > 格子 92×92）。这条不是"兼容旧代码"，而是**失败语义**：拿一个不是桌面格步的数去"对齐"只是自欺。
 > **④ 形变终点自动跟随**（§7）：D31 的"逐条目插值"终点取 `layout.cells[]` ⇒ 图标飞入后正好落在
 > **真实桌面格位**；起点（微预览位）与端点保真**不变**（p=0 / p=1 仍逐字节等于静止态）。
-> **⑤ 本版取代 [v7](MacFolder-UI样式与交互-v7.md)**（v7 保留可回溯）。
+> **⑤ 本版取代 v7**（v7 已于 2026-10-17 按用户批准删除，回溯 `git show ff00b31:docs/MacFolder-UI样式与交互-v7.md`）。
 > **证据**：真渲染帧叠格线 `docs/evidence/B7c-D32-grid-overlay-20261015.png`（9 个条目各占一格）·
 > 渲染像素实测格距 `tools/recheck/verify-d32-grid-pitch.py`（横向 95.0 / 纵向 128.0 px）·
 > 门禁 `docs/evidence/ANIM-scale-gate-b7c-A-step2-20261015-2009.log`（179 / 90 / 62 全绿）·
@@ -61,7 +61,7 @@
 > 依据：改码前三模型真实对照帧 `docs/evidence/B7c-morph-scale-models-20261015.png`
 > + 实施后 on/off 对照 `docs/evidence/B7c-morph-single-content-20261015.png`。
 >
-> **本版取代 [v6](MacFolder-UI样式与交互-v6.md)**（v6 保留可回溯，其 §7 相应行已加"被 v7 取代"注）。
+> **本版取代 v6**（v6 已于 2026-10-17 一并删除，回溯同上）。
 
 
 | 项 | 值 |
@@ -110,7 +110,7 @@
 | 版本 | **v8**（＝ v7 全文 + 文首「v8 相对 v7 的变更」块 + §6 修订块；**取代 v7**） |
 | 日期 | **v8：2026-10-15**（下表其余各行是 **v6/v5/v4 原文**） |
 | 状态 | **v8 只改 §6 尺寸公式/尺寸表与 §7 形变期插值终点**（D32；用户「按 A 做」= 面板格距对齐桌面网格）——产品代码已落地（门禁 179/90/62 全绿 + 门禁 0 双向证明） |
-| 取代 | `MacFolder-UI样式与交互-v7.md`（**v8 直接取代，保留可回溯**）· `-v6.md`（保留待用户决定去留）· v5/v4/v3 已于 2026-10-15 按用户批准删除（回溯 `git show ff00b31:docs/<文件名>`） |
+| 取代 | `MacFolder-UI样式与交互-v7.md`（**v8 直接取代**，2026-10-17 删除）· `-v6.md`（2026-10-17 一并删除）· v5/v4/v3 已于 2026-10-15 按用户批准删除（回溯 `git show ff00b31:docs/<文件名>`） |
 | 样板文件 | [../design/MacFolder-UI样板-v2.html](../design/MacFolder-UI样板-v2.html)（可交互）· [../design/render-v2.ps1](../design/render-v2.ps1)（渲染脚本） |
 | 关联 | [Windows桌面程序文件夹-设计-v6.md](Windows桌面程序文件夹-设计-v6.md) · [MacFolder-工作流程与批次计划-v8.md](MacFolder-工作流程与批次计划-v8.md) · [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) · [decisions-v3.md](decisions-v3.md) · [../third_party/liquid-glass/PROVENANCE.md](../third_party/liquid-glass/PROVENANCE.md) |
 

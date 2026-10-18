@@ -8,6 +8,13 @@
 *.ilk
 *.exp
 *.lib
+# B5 整理（2026-10-17）：MSVC 预处理器输出（cl /P）。
+#   实测：根目录一度出现 7.1 MB 的 FolderWindowB5.i 并**被提交进库**
+#   （当时在排查"命名空间被提前闭合"，为看展开结果跑了 /P），因为本文件缺这一条。
+#   .asm 同理（/FAs 汇编列表，同样是中间产物、体积大）。
+*.i
+*.i64
+*.asm
 *.exe
 *.dll
 # R6-03：回退点 exe / 证据内 exe 是否入库由你定（默认不开这个口子，
@@ -37,6 +44,8 @@ compile_commands.json
 /.cache/
 # agent working data (not project content)
 /.workbuddy/
+# designkit 工具的会话状态（产物在 design/ 下，这里是工具自己的记账，不是项目内容）
+/.designkit-history-delivery/
 # keep milestone evidence tracked
 # R6-03：证据日志必须可提交（*.log 是全库级规则，此处是唯一豁免口）
 !docs/evidence/**
