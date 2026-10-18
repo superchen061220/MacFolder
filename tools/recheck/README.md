@@ -27,6 +27,7 @@
 | `d55-repeatability.ps1` | **D55 补充判定一**：夹具**可重复性**对照（同二进制两遍即有 17 张帧不同 ⇒ 定"确定性集合"再比画面） | 是（两组对照才下结论） |
 | `d55-supplement.ps1` | **D55 补充判定二**：D48「**水平**收敛」忠实复现（主轮 B4 破坏的是**垂直**收敛 = 无断言守护） | 是 |
 | `d56-gate-proof.ps1` | **D56 · D55 复检整改轮**：KI-176 警告清零 / KI-177① 删除两趟复合与容器字段 / KI-179 补 `WM_PAINT` 断言 —— 含"删除前后画面逐字节不变"对照 | 是（控制组 236 断言 + 2 个破坏点） |
+| `ki186-gate-proof.ps1` | **KI-186 · 真实拖放 OLE 初始化**：破坏点 = 把 `common/Com.h` 退回 `CoInitializeEx`；要求**新断言「OleInitialize 应返回 S_FALSE」**报红（`RegisterDragDrop` 断言在破坏模式下仍绿 —— 探针那次 `OleInitialize` 调用本身会补上 OLE） | 是（基线 / 破坏 / 还原三段 + 每段 exe 哈希） |
 | `verify-build-warnings.ps1` | **门禁 #1「`/W4` 无新增警告」的常驻核对**（KI-176 · D56）：杀残留进程 → 全清重建 → 计 warning | n/a（**它就是门禁工具本身**，非证明脚本） |
 
 ```powershell
@@ -35,11 +36,13 @@ pwsh -NoProfile -File tools/recheck/d55-recheck.ps1             # D55 完整独�
 pwsh -NoProfile -File tools/recheck/d55-repeatability.ps1       # 夹具可重复性对照
 pwsh -NoProfile -File tools/recheck/d55-supplement.ps1          # D48 水平收敛忠实复现
 pwsh -NoProfile -File tools/recheck/d56-gate-proof.ps1          # D56 整改轮：验收 + 门禁 0 ×2
+pwsh -NoProfile -File tools/recheck/ki186-gate-proof.ps1        # KI-186：真实拖放 OLE 初始化（OleInitialize ↔ CoInitializeEx）
 pwsh -NoProfile -File tools/recheck/verify-build-warnings.ps1    # 全清重建 / warning 计数
 ```
 
 > ⚠ **两条 D 轮踩出来的硬约束（改这些脚本前先看）**：
-> ① 还原源码后**必须把 mtime 推到"现在"**再重建，否则 Ninja 认为无需重编译 ⇒ 门禁对着**破坏版 exe** 报绿（**KI-170**，D53 实测）；
+> ① 还原源码后**必须把 mtime 推到"现在"**再重建，否则 Ninja 认为无需重编译 ⇒ 门禁对着**破坏版 exe** 报绿（**KI-170**，D53 实测）。
+> 实操：还原用 `[IO.File]::WriteAllText(...)`（mtime 自动刷新），**不要用 `Copy-Item`** —— 它会保留备份文件的旧 mtime；KI-186 轮首跑就踩到（`KI186-gate-proof-20261018-1621.log`）。
 > ② 构建前先**杀残留 `MacFolder` 进程**，否则 exe 被占用 ⇒ `LNK1104` 链接失败 ⇒ 又是"对着旧二进制下结论"（**KI-172/KI-180**）。
 > 另一条纪律来自 D54：**判据本身也要被反向破坏验一次**（`cRefresh` 差值判据看起来无懈可击，实际恒为 1）。
 

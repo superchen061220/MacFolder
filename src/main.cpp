@@ -8,7 +8,6 @@
 
 #include <windows.h>
 
-#include <objbase.h>   // CoInitializeEx / CoUninitialize（COM 单元）
 #include <shellapi.h>
 
 #include <string>
@@ -16,6 +15,7 @@
 #include "app/SingleInstance.h"
 #include "app/TrayHost.h"
 #include "common/CmdLine.h"
+#include "common/Com.h"
 #include "common/Dpi.h"
 #include "common/Log.h"
 #include "common/Util.h"
@@ -279,47 +279,17 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
   return 0;
 }
 
-namespace {
-
-// COM 单元初始化（RAII）。
-// ⚠ B1 复检补做截图时实测发现：本项目**从未**做过 CoInitialize —— 设计-v4 §5.1 只把
-//   CoInitializeEx 写在"Worker 线程池(图标提取)"名下，主线程一直没做。
-//   症状：`CoCreateInstance(WICImagingFactory)` 返回 **0x800401F0 (CO_E_NOTINITIALIZED)**。
-//   更麻烦的是它**时好时坏**（WIC 工厂有时能建成功）—— 这种"偶发失败"最容易在
-//   B2′（IShellLink / IShellItemImageFactory）和 B4（D2D/DComp）里变成难查的随机故障。
-//   故：主线程统一 STA 初始化，退出时反初始化。
-//
-// ⚠⚠ B5（2026-10-17）实测移除 `COINIT_DISABLE_OLE1DDE`：
-//   `--test-drop` 首次跑时 `RegisterDragDrop` 返回 **0x8007000E (E_OUTOFMEMORY)**，而进程刚启动、
-//   内存充足 —— 这个错误码在这里的真实含义是"OLE 拖放设施没有初始化"。
-//   **拖放（IDropTarget/IDataObject/DoDragDrop）依赖 OLE1 DDE 那套设施**，把它关掉就等于
-//   把 B5 的整条拖放路径关掉（注册失败 → 用户拖不进也拖不出）。
-//   现在只保留 APARTMENTTHREADED（拖放要求的单线程套间），不再禁用 OLE1DDE。
-struct ComScope {
-  HRESULT hr = E_FAIL;
-  bool owned = false;
-  ComScope() {
-    hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    // RPC_E_CHANGED_MODE：本线程已是别的套间模型（不该发生），不算失败，也不由我们反初始化
-    owned = SUCCEEDED(hr);
-  }
-  ~ComScope() {
-    if (owned) CoUninitialize();
-  }
-};
-
-}  // namespace
-
 int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int) {
   mf::LogConfig lc;
   lc.alsoStdout = true;
   lc.dir = LogDirForApp();
   mf::Log::Init(lc);
 
-  // COM 必须在任何 WIC/Shell/D2D 调用之前初始化（见上面 ComScope 的说明）
-  ComScope com;
+  // COM/OLE 必须在任何 WIC/Shell/D2D 调用之前初始化（实现与理由见 common/Com.h）。
+  // ⚠ 这里必须是 OleInitialize（不是 CoInitializeEx）：B5 拖放依赖 OLE，见 KI-186。
+  mf::ComScope com;
   if (FAILED(com.hr)) {
-    mf::Log::Error(std::wstring(L"CoInitializeEx 失败（COM 不可用，WIC/Shell 相关功能会失败）: ") +
+    mf::Log::Error(std::wstring(L"OleInitialize 失败（COM/OLE 不可用，WIC/Shell/拖放相关功能会失败）: ") +
                    mf::HrText(com.hr));
   }
 

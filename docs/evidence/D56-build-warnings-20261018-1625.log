@@ -1,0 +1,12 @@
+=== 门禁 #1 warning 计数（KI-176） at 2026-10-18 16:25:52 ===
+模式 = 全清重建
+
+ninja -t clean: exit=0  Cleaning... 37 files.
+
+build: exit=0  [36/38] Building CXX object CMakeFiles\MacFolder.dir\src\probe\ProbeWidget.cpp.obj / [37/38] Linking CXX executable bin\MacFolder.exe / [3/3] dependency self-check OK / [OK] build succeeded
+编译/链接步数 = 41
+
+warning 行 = 0 · error 行 = 0
+
+exe = 39BC23E43162
+=== RESULT: PASS（0 warning / 0 error） ===

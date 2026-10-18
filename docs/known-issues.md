@@ -1225,3 +1225,57 @@ D54 把节拍交给 `DwmFlush()`（= 等下一次合成），定时器**只负�
 - **文件夹拖入**：按 §7.9 本版**忽略**（「加入为子文件夹」是 v2 功能），已记日志而非静默。
 - **重命名的真实交互**：本版重命名 = 改**显示名**（确定性后缀，供无人值守断言）；就地编辑框属 B7b 细节层。
 - **拖入后的视觉占位 / 插入线渲染**：数据与落点已可观测（`dropInsertionIndex()`），**渲染**归 B7b。
+
+---
+
+## 52. KI-186：真实启动路径缺 OLE 初始化 ⇒ 拖入/拖出在真机上不可用（2026-10-18）
+
+> **来源**：用户「检查项目进度」。从 `%APPDATA%\MacFolder\` 的运行日志里发现：**B5 自述完成、门禁全绿，
+> 但每一条真实启动都在报 `RegisterDragDrop 失败: 0x8007000E`**。
+> **结论**：KI-182 只修了"开关"（`COINIT_DISABLE_OLE1DDE`），没修根因 —— `CoInitializeEx` 根本不初始化
+> OLE 拖放设施；而 `--test-drop` 探针自己 `OleInitialize` 了一次，于是门禁替缺陷背书。
+
+### 52.1 证据链（全部实测）
+
+| 证据 | 内容 |
+|---|---|
+| 真机日志（3 次真实启动，全部失败） | `MacFolder-20261017.log` 16:29:55 / 19:08:50 · `MacFolder-20261018.log` 00:01:41：`[ERR] DropTarget: RegisterDragDrop 失败: 0x8007000E (win32 14)` + `[ERR] B5: 拖放注册失败（拖入/拖出不可用）` |
+| 测试路径对照 | 10-17 全天 **95 次「RegisterDragDrop 成功」全部来自 `--test-drop`**（只有它自己 `OleInitialize`） |
+| 源码（修前） | `src/main.cpp` 的 `ComScope` = `CoInitializeEx(COINIT_APARTMENTTHREADED)`；全库唯一 `OleInitialize` 在 `src/probe/ProbeB5.cpp` |
+| 用户试用 | 10-18 00:01–00:03：展开/收起、块拖动吸附正常；**拖入无反应**（与注册失败一致） |
+
+### 52.2 为什么门禁没抓到（KI-092 同族：夹具补了产品没做的事）
+
+- `--test-drop` 自己 `OleInitialize` ⇒ 它的「A2 前置：OLE 单线程套间初始化成功」验的是探针自己；
+- `--test-widget` 虽然创建 `FolderWindow`（构造时注册 drop target），但**没有任何断言看注册结果**，失败只落一行 ERR 日志；
+- ⇒ 与 KI-092 / KI-121 / KI-177 同一模式：断言采样走的不是产品路径。
+
+### 52.3 修复（2026-10-18）
+
+| 文件 | 改动 |
+|---|---|
+| `src/common/Com.h`（新增） | `mf::ComScope` 改用 `OleInitialize` / `OleUninitialize`（`S_FALSE` = 本线程已初始化，不重复反初始化）；注释写明 KI-182 / KI-186 两次教训 |
+| `src/main.cpp` | 删除本地 `ComScope`，改用 `common/Com.h`；失败文案改 `OleInitialize 失败` |
+| `src/probe/ProbeB5.cpp` | **删除探针自己的 OLE 初始化**，改为只读核对：产品已初始化 ⇒ 再调 `OleInitialize` 应返回 `S_FALSE`；返回 `S_OK` 即"产品没起、探针补的"⇒ 断言报红 |
+
+### 52.4 验证（两端都可反证）
+
+| 项 | 结果 |
+|---|---|
+| 产品同一初始化下注册 | `--test-drop`：`OK A2 前置：OLE 已由产品启动路径初始化（OleInitialize 应返回 S_FALSE） 0x00000001` + `OK A2 前置：RegisterDragDrop 成功（分层窗口上也能注册）` |
+| 门禁 | `ANIM-scale-gate-ki186b / -ki186c / -ki186d`：**236 / 90 / 68 / 32 / 23 全绿**，两支 break 如期报红（**d = 全清重建后的最终 exe**，`39BC23E4…`） |
+| 门禁 0 | `tools/recheck/ki186-gate-proof.ps1`：基线绿 → 退回 `CoInitializeEx` 后**OLE 前置断言报红（0x00000000）** → 还原重建回绿 = **PROOF PASS**（`KI186-gate-proof-20261018-1622.log`） |
+| 真机 | 修复版**尚未再跑真人拖放** —— 需要你试一次（这次日志应出现 `RegisterDragDrop 成功`） |
+
+> **一个必须记下的细节**：破坏模式下 **`RegisterDragDrop` 断言仍绿**（探针那次 `OleInitialize` 调用
+> 让 OLE 在之后再注册也能成功），真正抓到回归的是**新增的「OleInitialize 应返回 S_FALSE」**这条。
+> 也就是说：没有这条断言，门禁仍然会替缺陷背书。
+
+### 52.5 附带发现 / 留档
+
+- 首跑门禁（16:20）`test-widget` 的 **D54 抖动断言报红 4.9%**（上界 3%），同一 exe 重跑全绿 —— 与 KI-126 / KI-178 同族的间歇性，如实留档，不作为本修复的回归。
+- **KI-182 的状态应读作"只修了开关，未修根因"**；本条才是根因。KI-182 原行不改（留痕）。
+- 首份门禁 0 证据 `KI186-gate-proof-20261018-1621.log` 是**失败的**：还原用 `Copy-Item` 保留了旧 mtime ⇒ ninja 没重编译，"还原后回绿"跑在破坏版 exe 上。改用 `WriteAllText` 刷新 mtime 后通过 —— 与 KI-170 / KI-171 同族（"产物不是你以为的那份"），一并留档。
+
+**证据**：`docs/evidence/KI186-gate-proof-20261018-1621.log`（失败首跑，留痕）· `KI186-gate-proof-20261018-1622.log`（PROOF PASS）· `ANIM-scale-gate-ki186{b,c,d}-20261018-*.log`（**d = 最终 exe**）· `D56-build-warnings-20261018-1625.log`（全清重建 0 warning / 0 error）。
+

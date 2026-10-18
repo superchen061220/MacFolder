@@ -172,20 +172,20 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
   g_bad = 0;
   g_checks = 0;
   g_table.clear();
-  // ⚠ OLE 拖放要求**单线程套间**：没初始化时 RegisterDragDrop 返回 0x8007000E
-  //   （实测：错误码字面是"内存不足"，真实含义是拖放设施没起来 —— 极易误判）。
-  //   探针不走 wWinMain 的 ComScope，所以必须自己起一套。
-  struct OleScope {
-    HRESULT hr = OleInitialize(nullptr);
-    ~OleScope() {
-      if (SUCCEEDED(hr)) OleUninitialize();
-    }
-  } ole;
+  // ⚠ OLE 拖放要求**单线程套间**，且必须由**产品启动路径**初始化（common/Com.h 的 mf::ComScope）。
+  //   探针在这里**故意不自己初始化**：KI-186 的教训正是「探针自己补了 OleInitialize，
+  //   于是产品路径缺初始化也门禁全绿」。这里只做一次只读核对 ——
+  //   产品已起过 OLE ⇒ 本线程再调 OleInitialize 返回 S_FALSE；若返回 S_OK，
+  //   说明产品没起（是探针把它补上的），断言必须报红。
+  const HRESULT oleHr = OleInitialize(nullptr);
+  const bool oleFromProduct = (oleHr == S_FALSE);
+  if (oleHr == S_OK) OleUninitialize();  // 只在我们自己起起来的异常情况下配平
   const std::wstring dir = outDir.empty() ? L"drop-out" : outDir;
   CreateDirectoryW(dir.c_str(), nullptr);
   Log::Info(L"test-drop 开始，输出目录: " + dir);
   g_table += L"# B5 test-drop 判定表（A2 拖入 / A11 排序 / A15 菜单）\n";
-  Check(L"A2 前置：OLE 单线程套间初始化成功", SUCCEEDED(ole.hr), HrText(ole.hr));
+  Check(L"A2 前置：OLE 已由产品启动路径初始化（OleInitialize 应返回 S_FALSE）",
+        oleFromProduct, HrText(oleHr));
 
   const std::wstring sandbox = MakeSandbox(L"drop");
   const std::wstring ownedRoot = sandbox + L"\\owned";

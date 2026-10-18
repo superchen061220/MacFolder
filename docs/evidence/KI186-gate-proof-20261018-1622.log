@@ -1,0 +1,25 @@
+=== KI-186 门禁 0 双向证明 at 2026-10-18 16:22:41 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+Com.h = C:\Users\19155\Desktop\MacFolder\src\common\Com.h
+
+--- ① 基线（修复版：OleInitialize）---
+  exe sha256[0..16] = 85C31D7B9F53D31C
+  build(baseline): exit=0 [OK]=True exe=0688517A0540A1FB
+  drop(baseline): exit=0 checks=32 fail=0 FAIL行=0
+  基线成立 = True
+
+--- ② 破坏（把 ComScope 退回 CoInitializeEx）---
+  build(break): exit=0 [OK]=True exe=4BDC2D27104F2E6E
+  drop(break): exit=2 checks=32 fail=1 FAIL行=1
+    FAIL A2 前置：OLE 已由产品启动路径初始化（OleInitialize 应返回 S_FALSE）  0x00000000
+  破坏点被抓到 = True
+  OLE 前置断言报红 = True
+  RegisterDragDrop 断言报红 = False
+
+--- 还原 Com.h: 内容逐字节一致（mtime 已刷新，强制重建） ---
+--- ③ 还原后重建（必须回绿）---
+  build(restore): exit=0 [OK]=True exe=305DF71EB8030D38
+  drop(restore): exit=0 checks=32 fail=0 FAIL行=0
+  还原后回绿 = True
+
+=== RESULT: PROOF PASS（破坏被指定断言抓到，还原后回绿） ===
