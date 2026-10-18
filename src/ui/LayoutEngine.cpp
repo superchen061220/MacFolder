@@ -257,6 +257,12 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   const int tileStepSq = ScaleDip(kTileStepDip, in.dpi);   // px（本机 120dpi ⇒ 85）
   int cellMarginPx = ScaleDip(kPadDip, in.dpi);
   int cellMarginYPx = cellMarginPx;
+  // ⚠ KI-188 施工笔记（2026-10-18，KI-187 排查时**误判**过的一段，留痕以免再来一次）：
+  //   当时看到"格子带 = 3×85 + 2×10 = 275 = 面板宽，但探针里格子从 110 起"就以为
+  //   "面板尺寸与格距用了不同的 S"。**这是误读**：cells[0].left = panel.left + M = 100 + 10，
+  //   步长 85 ⇒ cells[2] 右缘 = 265 = 面板右缘 − 10，完全自洽（实测 16:53 的判定表已证实）。
+  //   真正导致"面板空白点"失败的，是**夹具选点**落进了首列格（见 ProbeWidget 同名注释）。
+  //   ⇒ 面板尺寸公式的入参保持不变：S = tileStepSq（排版量），M 由它推导。
   const double pw = (double)PanelWidthPx(cols, tileStepSq, in.graphicPx, in.dpi, &cellMarginPx);
   const double ph = (double)PanelHeightPx(rows, tileStepSq, in.graphicPx, in.dpi, &cellMarginYPx);
   out.cellMarginPx = cellMarginPx;
