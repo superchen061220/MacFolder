@@ -28,6 +28,7 @@
 | `d55-supplement.ps1` | **D55 补充判定二**：D48「**水平**收敛」忠实复现（主轮 B4 破坏的是**垂直**收敛 = 无断言守护） | 是 |
 | `d56-gate-proof.ps1` | **D56 · D55 复检整改轮**：KI-176 警告清零 / KI-177① 删除两趟复合与容器字段 / KI-179 补 `WM_PAINT` 断言 —— 含"删除前后画面逐字节不变"对照 | 是（控制组 236 断言 + 2 个破坏点） |
 | `ki186-gate-proof.ps1` | **KI-186 · 真实拖放 OLE 初始化**：破坏点 = 把 `common/Com.h` 退回 `CoInitializeEx`；要求**新断言「OleInitialize 应返回 S_FALSE」**报红（`RegisterDragDrop` 断言在破坏模式下仍绿 —— 探针那次 `OleInitialize` 调用本身会补上 OLE） | 是（基线 / 破坏 / 还原三段 + 每段 exe 哈希） |
+| `ki187-gate-proof.ps1` | **KI-187 · 展开态「内部不收起、只有外部收起」**：B1 = 把 icon 判定插到面板之前 ⇒ 要求 `KI-187 ②` 报红；B2 = 面板内缩圆角 ⇒ 要求 `KI-187 ③` 报红。⚠ 锚点必须单行（脚本 LF / 源码 CRLF） | 是（基线 / 两破坏 / 还原 + 每段 exe 哈希） |
 | `verify-build-warnings.ps1` | **门禁 #1「`/W4` 无新增警告」的常驻核对**（KI-176 · D56）：杀残留进程 → 全清重建 → 计 warning | n/a（**它就是门禁工具本身**，非证明脚本） |
 
 ```powershell
@@ -37,6 +38,7 @@ pwsh -NoProfile -File tools/recheck/d55-repeatability.ps1       # 夹具可重�
 pwsh -NoProfile -File tools/recheck/d55-supplement.ps1          # D48 水平收敛忠实复现
 pwsh -NoProfile -File tools/recheck/d56-gate-proof.ps1          # D56 整改轮：验收 + 门禁 0 ×2
 pwsh -NoProfile -File tools/recheck/ki186-gate-proof.ps1        # KI-186：真实拖放 OLE 初始化（OleInitialize ↔ CoInitializeEx）
+pwsh -NoProfile -File tools/recheck/ki187-gate-proof.ps1        # KI-187：内部不收起 / 外部收起（icon 顺序 + 圆角判据）
 pwsh -NoProfile -File tools/recheck/verify-build-warnings.ps1    # 全清重建 / warning 计数
 ```
 

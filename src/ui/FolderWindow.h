@@ -75,8 +75,60 @@ class FolderWindow {
 
   // 命中测试（设计-v4 §7.6：自绘命中表，不用子窗口）
   enum class HitPart { None, IconTile, Panel, Cell };
+  // ⚠ 2026-10-18（KI-187）：**布局口径** —— 认出"落在玻璃形状上"，**不**据「窗口矩形」判定。
+  //   为什么不能再用窗口矩形：展开态窗口 = 面板包围盒，而面板是**圆角玻璃**；四个角与
+  //   （收起端 clamp 时）面板以外的留白里，点下去看到的是下层窗口，按矩形口径却算"我们"⇒
+  //   用户点桌面上的东西，面板先收起（用户上报的"上面有东西也照样缩小"）。
+  //   现行规则（用户 2026-10-18 选定 A 档）：
+  //     · 收起判据 = **可见玻璃面板之外**：圆角外侧 / 面板与窗口之间的留白 /（若面板被 clamp
+  //       到窗口之外）窗口内但不在面板内的点。
+  //     · **不做点击穿透**（HTTRANSPARENT）：那几个点在视觉上属于面板，点击只有"收起"一个动作。
   HitPart HitTestPart(POINT ptScreen, int* cellIndex = nullptr) const;
   bool HitTest(POINT ptScreen) const;
+  // KI-187 探针判据：某点是否落在**可见面板**的圆角区域内（矩形 ∩ 圆角）。
+  //   走产品同一个 PanelShape::contains —— 不另写一份（KI-102 纪律）：
+  //   探针传入"面板 ∩ 窗口"（与 RebuildPanelShape 的 box 同一口径），本函数只加圆角那一层。
+  static bool PanelContainsForTest(const RECT& panelInsideWindow, UINT dpi, POINT pt);
+  // KI-187 探针诊断：可见玻璃区域内缩多少像素（= 圆角半径，物理像素）。
+  //   夹具需要它来避开四个圆角选点 —— 若夹具自己另写一份"DIP×dpi/96"，那就是两处各算一遍
+  //   （KI-102 纪律）。面板无效时返回 0。
+  int PanelRadiusPxForTest() const {
+    if (layout_.panel.right <= layout_.panel.left) return 0;
+    return (int)LayoutEngine::ScaleDip(Renderer::kPanelRadiusDip, dpi_);
+  }
+  // KI-187 探针诊断：**实际画玻璃**的那个矩形（屏幕坐标，物理像素）。
+  //   展开/收起动画中 = AnimatedWidgetRect(当前进度)（Renderer 正是按它填圆角的）；
+  //   静止态 = layout_.panel（与 Renderer 的 containerRect 同源）。
+  //   "面板外"一词的定义必须与"看到的玻璃"一致，所以夹具取这个值，不自己推。
+  RECT DrawGlassRectForTest() const {
+    if (anim_.running() && (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+      return AnimatedWidgetRect(anim_.progress());
+    }
+    return layout_.panel;
+  }
+  // KI-187 探针诊断：某点为何命中/未命中（只读，供判定表的诊断列）。
+  //   ⚠⚠ 2026-10-18 实测踩过的坑（改这里前必读）：
+  //     这一版**不要**给成员写默认初始化（`RECT box{};` / `int k = 0;`）—— 实测那样写时
+  //     同对象的 box / k 被清零（现象：面板空白/角落命中全变 None，并多出 4 条红）。
+  //     也**不要**在本类里重复定义第二个同名 struct（C2011）。定义与用法都只此一处。
+  struct HitTrace {
+    RECT win;
+    RECT glass;
+    bool onGlass;
+    bool shapeActive;
+    int radPx;
+    RECT box;
+    int k;
+  };
+  HitTrace HitTraceForTest(POINT ptScreen) const {
+    HitTrace t = {rect(), DrawGlassRectForTest(), false, false, 0, RECT{}, 0};
+    t.onGlass = panelShape_.contains(ptScreen);
+    t.shapeActive = panelShape_.active;
+    t.radPx = panelShape_.rx;
+    t.box = panelShape_.box;
+    t.k = panelShape_.k;
+    return t;
+  }
 
   // 供探针用：当前矩形（屏幕坐标）
   RECT rect() const;
@@ -390,6 +442,61 @@ class FolderWindow {
   void PrepareForInteraction();   // 展开时：激活（失败则捕获兜底）
   void ReleaseInteraction();      // 收起时：解除兜底
   void SyncCapture();             // 按 (drag_.active || 兜底) 收敛捕获 —— 唯一实现
+
+  // ---- KI-187（2026-10-18）：展开态的"可见玻璃形状"判据 ----
+  //   一次性算好「面板 ∩ 窗口」的区域内缩留白（像素 + 圆角像素）；
+  //   之后每个点只做 RECT 判定 + 四个角的圆角判定（零分配、常数时间）。
+  struct PanelShape {
+    bool active = false;   // 展开态且面板有效
+    RECT box{};            // 屏幕坐标：面板 ∩ 窗口
+    int rx = 0;            // 内缩留白（= 圆角半径，不含线宽）
+    int k = 0;             // 圆角判定用的整值半径
+    // ⚠ 本头文件在 windows.h（内含 min/max 宏）之后被包含，而 NOMINMAX 只是
+    //   **不定义**那两个宏 —— 若某个翻译单元显式包含了 <algorithm>，宏会重新回来，
+    //   于是 `(std::min)(a, (std::min)(b, c))` 里的内层 `(` 紧跟在标识符 min 之后会被
+    //   当成**函数式宏调用**而展开成垃圾。写法上：**一个表达式里只出现一次 `(std::min)`**，
+    //   嵌套处改用三元（实测：嵌套写法 C2672）。
+    bool contains(POINT pt) const {
+      if (!active) return false;
+      // ⚠ KI-187（2026-10-18 用户最终口径）：**内部 = 整个面板矩形**，圆角不参与命中。
+      //   下面那段 `k>0` 的圆角判定已失效（产品侧 k 恒为 0），保留代码只为兼容旧调用；
+      //   切勿再把它接回去 —— 用户明确否掉了"圆角外算外部"。
+      if (k <= 0) {
+        return pt.x >= box.left && pt.x < box.right && pt.y >= box.top && pt.y < box.bottom;
+      }
+      if (pt.x < box.left || pt.x >= box.right || pt.y < box.top || pt.y >= box.bottom) return false;
+      // 四个角的圆之外 ⇒ 不在玻璃上（等价于 Renderer 的 RoundedRect 填充）。
+      //   中间十字带（离任一边都 ≥ k）恒在矩形内 ⇒ 一定在玻璃上。
+      const int l = box.left, t = box.top, r = box.right, b = box.bottom;
+      int cx = 0;
+      int cy = 0;
+      bool corner = true;
+      if (pt.x < l + k) {
+        cx = l + k;                 // 左角圆心 = 内边界
+      } else if (pt.x >= r - k) {
+        cx = r - k;
+      } else {
+        cx = pt.x;
+        corner = false;
+      }
+      if (corner) {
+        if (pt.y < t + k) {
+          cy = t + k;
+        } else if (pt.y >= b - k) {
+          cy = b - k;
+        } else {
+          corner = false;
+        }
+      } else {
+        cy = pt.y;
+      }
+      if (!corner) return true;
+      const int dx = pt.x - cx;
+      const int dy = pt.y - cy;
+      return dx * dx + dy * dy <= k * k;
+    }
+  };  PanelShape panelShape_;
+  void RebuildPanelShape();
 
   // 拖动态（仅图标块发起；拖动中不触发展开/收起）
   struct DragState {

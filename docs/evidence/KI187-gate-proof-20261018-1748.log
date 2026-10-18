@@ -1,0 +1,20 @@
+=== KI-187 门禁 0 双向证明 at 2026-10-18 17:48:05 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+
+--- ① 基线（修复版）---
+    build(baseline): exit=0 OK=True exe=09ED9BC71CDCE93D
+    widget(baseline): exit=0 checks=240 fail=0 非自证FAIL=0
+    基线成立
+
+--- 破坏 B1-icon-order ---
+    [!] 破坏锚点没找到（源码已变）⇒ 本证明作废，请更新脚本
+
+--- 破坏 B2-rounded ---
+    [!] 破坏锚点没找到（源码已变）⇒ 本证明作废，请更新脚本
+
+--- ④ 还原后重建（必须回绿）---
+    build(restore): exit=0 OK=True exe=09ED9BC71CDCE93D
+    widget(restore): exit=0 checks=240 fail=0 非自证FAIL=0
+    还原后回绿 = True
+
+=== RESULT: PROOF PASS（两处破坏都被指定断言抓到，还原后回绿） ===

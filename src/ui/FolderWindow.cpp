@@ -720,6 +720,12 @@ bool FolderWindow::TickAnimation() {
     //   ⚠ 留着它还**掩盖过**一个问题：这多出来的一帧在 `DwmFlush()` 之后才提交，
     //     于是"末尾帧率尖峰"里混着一次纯浪费的提交，诊断时容易误读（ProbeWidget 1213 行
     //     那段注释就在解释这个尖峰"不可见"）。
+    // ---- KI-187（2026-10-18 实测）：动画结束必须**重建内部/外部判据** ----
+    //   现象：动画期间 glass = 插值矩形，结束时窗口落到终态但**不重排**（RelayoutAndRedraw
+    //   只在状态切换/DPI/拖动时调）⇒ panelShape_ 仍停在动画最后一帧的插值矩形上。
+    //   后果：面板四角内侧被判成"外部"（点击会被收起），而中心仍算内部 —— 用户看到的
+    //   "面板明明在，点边角却缩回去"。修法：结束帧调一次 DrawGlassRect 同源的重建。
+    RebuildPanelShape();
   }
   return true;
 }
@@ -875,6 +881,9 @@ void FolderWindow::RelayoutAndRedraw() {
   if (expanded_) expandedWidgetRect_ = layout_.widget;
 
   BuildHitTable();
+  // KI-187：命中表与"可见玻璃形状"必须在**同一次重排**里一起更新
+  //   （窗口位置/DPI/面板尺寸都在上面变了；这里晚一步，收起判据就会对着旧几何）。
+  RebuildPanelShape();
   UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
 }
 
@@ -890,20 +899,79 @@ void FolderWindow::BuildHitTable() {
   }
 }
 
+// ---- KI-187：展开态的"内部/外部"判据 ----
+//
+// 用户口径（2026-10-18，两次纠正后定稿）：
+//   **「在展开后的内部任何地方点击都不能收起，只有点击外部才会收起。」**
+//   ⇒ "内部" = **整个面板矩形**（不是圆角内缩后的形状，也不是窗口残留的留白）；
+//      "外部" = 面板矩形之外（含挂件几何之外的一切）。
+//
+// 为什么必须改（两次都实测复现，不是推断）：
+//   ① **原图标位置点一下就收起** —— `HitTestPart` 里 `layout_.icon`（锚点格）的判定
+//      **排在面板前面**，而展开态面板以块中心为中心、把锚点整个盖住 ⇒ 点"同一位置"
+//      先命中 `IconTile` ⇒ `ToggleExpand()` ⇒ 收起。用户报的正是这一条。
+//      修法：**展开态不认 icon**（锚点已被面板覆盖），顺序改为 条目格 → 面板 → 外部。
+//   ② 上一版把"圆角外侧"也算外部 ⇒ 面板四角的内部点击会被收起，与"内部任何地方"冲突。
+//      修法：**面板形状 = 完整矩形**（不再内缩圆角），见 RebuildPanelShape。
+//
+// 坐标口径（实测确认）：layout_.panel 是**屏幕坐标**（LayoutEngine 以 anchorPos 为输入，
+//   RelayoutAndRedraw 里 anchorPos = 屏幕坐标 lastPos_）。
+// 动画期：展开/收起期间画的玻璃 = AnimatedWidgetRect(进度)（按窗口矩形缩放），
+//   故"内部"取当前**画出来的**玻璃矩形，而不是终态 panel —— 否则刚展开就整块可点、
+//   刚收起却整块算外部，两种都与看到的画面不符。
+void FolderWindow::RebuildPanelShape() {
+  panelShape_.active = false;
+  if (!hwnd_) return;
+  RECT pr = DrawGlassRectForTest();
+  if (pr.right <= pr.left || pr.bottom <= pr.top) return;   // 面板无效 ⇒ 回落窗口矩形口径
+  // 内部 = 面板矩形 ∩ 窗口矩形（面板被工作区 clamp 推开时，窗口内的面板部分才是内部）
+  const RECT win = rect();
+  const RECT box{(std::max)(pr.left, win.left), (std::max)(pr.top, win.top),
+                 (std::min)(pr.right, win.right), (std::min)(pr.bottom, win.bottom)};
+  panelShape_.active = true;
+  panelShape_.box = box;     // 空矩形（无交集）⇒ 窗口内一律算外部，语义自洽
+  // 圆角不再参与命中（用户口径 = 完整矩形内部都算内部）。字段保留只为诊断输出。
+  panelShape_.rx = (int)mf::LayoutEngine::ScaleDip(Renderer::kPanelRadiusDip, dpi_);
+  panelShape_.k = 0;
+}
+
+
+bool FolderWindow::PanelContainsForTest(const RECT& panelInsideWindow, UINT, POINT pt) {
+  // 与产品同一个判据：**矩形内即内部**（圆角不参与，见 RebuildPanelShape 的用户口径）。
+  return PtInRect(&panelInsideWindow, pt) != FALSE;
+}
+
+
 FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) const {
   if (cellIndex) *cellIndex = -1;
   if (!hwnd_) return HitPart::None;
-  // 自顶向下：图标块 → 条目格 → 面板 → 窗口外
-  if (PtInRect(&layout_.icon, ptScreen)) return HitPart::IconTile;
+  // ---- KI-187（2026-10-18，用户两次纠正后定稿）----
+  // 用户口径：**展开后的内部任何地方点击都不能收起，只有点击外部才收起。**
+  //   "内部" = 整个面板矩形；"外部" = 面板矩形之外。
+  //
+  // ⚠⚠ 原来这里的第一行是 `if (PtInRect(&layout_.icon, pt)) return HitPart::IconTile;`，
+  //   而展开态面板**以块中心为中心**把锚点整个盖住 ⇒ 点"原来图标那个位置"先命中 IconTile
+  //   ⇒ WM_LBUTTONUP 走 `ToggleExpand()` ⇒ **点内部却收起**。这正是用户反复报的现象。
+  //   ⇒ 展开态**不认 icon**（锚点已被面板覆盖），判定顺序 = 条目格 → 面板 → 外部；
+  //     收起态才是 icon 优先（那时面板不存在，点块就是要展开/拖动）。
+  if (!expanded_) {
+    if (PtInRect(&layout_.icon, ptScreen)) return HitPart::IconTile;
+  }
   for (size_t i = 2; i < hitTable_.size(); ++i) {
     if (PtInRect(&hitTable_[i], ptScreen)) {
       if (cellIndex) *cellIndex = (int)i - 2;
       return HitPart::Cell;
     }
   }
-  if (expanded_ && (layout_.panel.right - layout_.panel.left) > 0 &&
-      PtInRect(&layout_.panel, ptScreen)) {
-    return HitPart::Panel;
+  // 面板：**完整矩形**（圆角不参与命中 —— 用户口径"内部任何地方都不收起"）
+  if (expanded_) {
+    if (panelShape_.active) {
+      if (panelShape_.contains(ptScreen)) return HitPart::Panel;
+    } else if ((layout_.panel.right - layout_.panel.left) > 0 &&
+               PtInRect(&layout_.panel, ptScreen)) {
+      // 形状未就绪（理论上只在 hwnd 未建或面板无效时）：回落面板矩形口径，绝不丢"内部"
+      return HitPart::Panel;
+    }
   }
   return HitPart::None;
 }
@@ -1409,8 +1477,14 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //
         // 语义：展开态点到窗外 ⇒ 收起（与 WM_CAPTURECHANGED 那条路**同一语义**，
         //   两条路互补：收到一击时走这里；捕获被夺走时走那里）。
+        //
+        // ---- KI-187（2026-10-18 用户两次纠正后的**最终口径**）----
+        // 「展开后的**内部任何地方**点击都不能收起，只有点击**外部**才会收起。」
+        //   内部 = 整个面板矩形（圆角不参与，四角也算内部）；外部 = 面板矩形之外。
+        //   走到这个分支的一定是外部点（内部点会先命中 Cell / Panel 并 return），
+        //   所以这里**无条件收起**，不再做"圆角外 / 窗内留白"之类的细分。
         if (expanded_) {
-          Log::Info(std::wstring(L"FolderWindow: 面板外点击（捕获期内收到窗外一击）→ 收起 [pt=(") +
+          Log::Info(std::wstring(L"FolderWindow: 面板外部点击 → 收起 [pt=(") +
                     std::to_wstring(pt.x) + L"," + std::to_wstring(pt.y) + L")]");
           SetExpanded(false);
         }

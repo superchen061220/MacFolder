@@ -1,0 +1,29 @@
+=== KI-187 门禁 0 双向证明 at 2026-10-18 17:58:31 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+
+--- ① 基线（修复版）---
+    build(baseline): exit=0 OK=True exe=7DF3E62201807EC0
+    widget(baseline): exit=0 checks=240 fail=0 非自证FAIL=0
+    基线成立
+
+--- 破坏 B1-icon-order ---
+    build(B1-icon-order): exit=0 OK=True exe=46CDD9D9F35C3DB1
+    widget(B1-icon-order): exit=2 checks=240 fail=2 非自证FAIL=2
+      FAIL KI-187 ①：面板中心一击 **不**收起（内部）  中心=(247,238) 展开=0（应 1）
+      FAIL KI-187 ②：展开态点**原图标位置**（已被面板覆盖）→ **不**收起  原点=(204,204) 在面板内=1 点击前展开=1 点击后展开=0（应 1）
+    指定断言报红 = True（匹配 'KI-187 ②' 的 FAIL 行 1 条）
+    已还原源码（内容逐字节一致；mtime 已刷新）
+--- 破坏 B2-rounded ---
+    build(B2-rounded): exit=0 OK=True exe=F5D15A35A7CDD236
+    widget(B2-rounded): exit=2 checks=240 fail=2 非自证FAIL=2
+      FAIL 命中：面板空白（面板内、不在任何条目格上）  点=(102,159) 面板=(100,157)-(375,432) 275x275 命中格号=-1（-1 = 不在任何格内） 展开=1
+      FAIL KI-187 ③：面板四角内侧（圆角外的像素）也算内部 → 不收起  四角命中 Panel 的个数=1（应 4） 面板=(110,101)-(385,376) 275x275 窗=(110,101)-(385,376) 275x275 点击前=1 点击后=0（应 1）
+    指定断言报红 = True（匹配 'KI-187 ③' 的 FAIL 行 1 条）
+    已还原源码（内容逐字节一致；mtime 已刷新）
+
+--- ④ 还原后重建（必须回绿）---
+    build(restore): exit=0 OK=True exe=260E0D05578BD0FF
+    widget(restore): exit=0 checks=240 fail=0 非自证FAIL=0
+    还原后回绿 = True
+
+=== RESULT: PROOF PASS（两处破坏都被指定断言抓到，还原后回绿） ===

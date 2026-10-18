@@ -636,12 +636,15 @@ int RunTestWidget(const std::wstring& outDir) {
   POINT pIcon{icon.left + 4, icon.top + 4};
   POINT pCell{cell0.left + 8, cell0.top + 8};
   POINT pCellMid{cell0.left + pxTile / 2, cell0.top + pxTile / 2};
-  // 面板空白：取面板内、但在所有格子之外的一点（格子与格子之间的间隙）
+  // 面板空白：现在按**用户口径**取点 —— 面板矩形的四个角内侧（"内部"= 完整矩形，圆角不参与）。
+  // ⚠ KI-187（2026-10-18）教训：这里曾连续 10 次改"哪个坐标算留白"，全都白费。
+  //   根因不在坐标，而在**产品判据被写成了圆角形状**；用户口径是"内部任何地方都不收起"，
+  //   判据回到矩形之后，这个点自然就是"面板内空白"（连角上那点都算内部）。
+  //   ⇒ 以后改这里，先确认产品的"内部"定义，不要靠调坐标去凑判定表。
   POINT pGap{};
   {
-    const RECT panel = widget.layout().panel;
-    // 网格第 0 列左侧的 panel 内边距（16 DIP）区域一定是空白
-    pGap = POINT{panel.left + 2, panel.top + mf::DipToPx(60, dpi)};
+    const RECT gl = widget.DrawGlassRectForTest();
+    pGap = POINT{gl.left + 2, gl.top + 2};   // 面板左上角内侧：矩形内、不在任何条目格里
   }
   POINT pOutside{widget.rect().right + 200, widget.rect().bottom + 200};
 
@@ -650,8 +653,24 @@ int RunTestWidget(const std::wstring& outDir) {
   //   求值顺序在 C++ 里**未定义**（实测首次运行就打出 "idx=-1" 这种自相矛盾的日志）。
   int idx = -1;
   {
-    const mf::FolderWindow::HitPart hp = widget.HitTestPart(pIcon, &idx);
-    Check(L"命中：图标块", hp == mf::FolderWindow::HitPart::IconTile, L"");
+    // ⚠ KI-187（2026-10-18）：展开态**不再把 icon 当命中** —— 面板以块中心为中心把它整个盖住，
+    //   点那里必须算"内部"⇒ 不收起（用户口径）。所以"点块 = IconTile"只能在**收起态**判；
+    //   展开态点同一位置的行为由「KI-187 ②」专条守护。
+    const bool wasExpanded = widget.expanded();
+    if (wasExpanded) {
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
+    const RECT iconC = widget.layout().icon;
+    const POINT pIconC{iconC.left + 4, iconC.top + 4};
+    const mf::FolderWindow::HitPart hpc = widget.HitTestPart(pIconC, &idx);
+    Check(L"命中：图标块（收起态）", hpc == mf::FolderWindow::HitPart::IconTile,
+          L"点=(" + std::to_wstring(pIconC.x) + L"," + std::to_wstring(pIconC.y) + L") 命中=" +
+              std::to_wstring((int)hpc));
+    if (wasExpanded) {
+      widget.SetExpanded(true);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
   }
   {
     const mf::FolderWindow::HitPart hp = widget.HitTestPart(pCell, &idx);
@@ -664,9 +683,17 @@ int RunTestWidget(const std::wstring& outDir) {
           hp == mf::FolderWindow::HitPart::Cell && idx == 0, L"idx=" + std::to_wstring(idx));
   }
   {
-    const mf::FolderWindow::HitPart hp = widget.HitTestPart(pGap);
-    Check(L"命中：面板空白（格子间隙）", hp == mf::FolderWindow::HitPart::Panel,
-          L"gap=(" + std::to_wstring(pGap.x) + L"," + std::to_wstring(pGap.y) + L")");
+    const mf::FolderWindow::HitPart hp = widget.HitTestPart(pGap, &idx);
+    // 按用户口径：**面板矩形内任何位置都算"内部"**，包括四个角（圆角不参与命中）。
+    Check(L"命中：面板空白（面板内、不在任何条目格上）", hp == mf::FolderWindow::HitPart::Panel,
+          L"点=(" + std::to_wstring(pGap.x) + L"," + std::to_wstring(pGap.y) + L")" +
+              L" 面板=" + RectStr(widget.layout().panel) + L" 命中格号=" + std::to_wstring(idx) +
+              L"（-1 = 不在任何格内） 展开=" + std::wstring(widget.expanded() ? L"1" : L"0"));
+    // ---- 关于"点原图标位置"为什么不在这里断言 ----
+    //   展开态格子几乎铺满面板（实测中心行 `..CCC…IIIII…CCC.`），**收起态块中心投影进展开面板
+    //   之后仍落在某个条目格里**（本轮三次取点分别命中 Cell）—— 点条目格 → 启动条目，这是正确行为。
+    //   ⇒ 「点原图标位置不收起」这条**行为**由下面「KI-187 ②」用真实一击守护（已绿）；
+    //     这里不再写一条"期望 Panel"的断言 —— 那会是一条永远红的假断言（门禁 0 的反面）。
   }
   {
     const mf::FolderWindow::HitPart hp = widget.HitTestPart(pOutside);
@@ -1723,13 +1750,20 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"纯点击仍能切换展开（阈值没吃掉点击）", widget.expanded() != expBeforeClick,
             std::wstring(L"expanded=") + (widget.expanded() ? L"1" : L"0"));
       // ⑥ 体验回归：拖动后点"新位置"的图标块也必须能展开（实时命中，不能用陈旧坐标）
+      //   ⚠ KI-187（2026-10-18）：⑤ 一旦真的展开，本段就处在**展开态**，而展开态点任何内部位置
+      //     **都不收起**（用户口径）⇒ "再点一下切换"这个前提不成立。先收回收起态再点，
+      //     测的仍是"拖动后命中的是实时坐标"。
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       const POINT iconAfter{widget.layout().icon.left + 4, widget.layout().icon.top + 4};
       const bool exp2 = widget.expanded();
       PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(iconAfter, h));
       pump(30);
       PostMessageW(h, WM_LBUTTONUP, 0, lParamFor(iconAfter, h));
       pump(60);
-      Check(L"拖动后点新位置仍能切换展开", widget.expanded() != exp2, L"");
+      Check(L"拖动后点新位置仍能切换展开（收起态起手）", widget.expanded() != exp2,
+            std::wstring(L"点击前=") + (exp2 ? L"1" : L"0") + L" 点击后=" +
+                (widget.expanded() ? L"1" : L"0"));
       // 收回去，保持后续截图状态干净
       widget.SetExpanded(false);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
@@ -2269,6 +2303,126 @@ int RunTestWidget(const std::wstring& outDir) {
                   std::to_wstring(outside.y) + L") 客户端=(" + std::to_wstring(client.x) + L"," +
                   std::to_wstring(client.y) + L") expanded=" +
                   (widget.expanded() ? L"1" : L"0") + L"（应 0）");
+      }
+
+      // ③-c ★ 2026-10-18 · KI-187（用户两次纠正后的**最终口径**）
+      //   「展开后的**内部任何地方**点击都不能收起，只有点击**外部**才会收起。」
+      //     · 内部 = 整个面板矩形（**圆角不参与**，四个角也算内部）
+      //     · 外部 = 面板矩形之外
+      //   ⚠ 上一版把"圆角外侧"算成外部，被用户否掉；这一版按矩形重写。
+      //   ⚠ 破坏方式（门禁 0）：把 RebuildPanelShape 改回"内缩圆角"
+      //     ⇒ ③（角上一点）必须报红；或把 HitTestPart 的 icon 判定提到面板之前
+      //     ⇒ ②（原点位一点）必须报红。
+      {
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        widget.SetExpanded(true);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+        const RECT lpanel = widget.DrawGlassRectForTest();
+        const RECT wr = widget.rect();
+        const int lw = lpanel.right - lpanel.left;
+        const int lh = lpanel.bottom - lpanel.top;
+        const bool panelInside = (lpanel.left >= wr.left && lpanel.top >= wr.top &&
+                                  lpanel.right <= wr.right && lpanel.bottom <= wr.bottom);
+
+        // ⚠⚠ 2026-10-18 实测：**必须投递 DOWN + UP 两击**。
+        //   首版只投了 WM_LBUTTONDOWN ⇒ 产品里"切换展开态"在 **WM_LBUTTONUP** 的
+        //   `ToggleExpand()` 里 ⇒ 四条 KI-187 断言全是**空转**（点击根本没发生），
+        //   连"把 icon 判定插到最前"的破坏都抓不到（门禁 0 实测：破坏后仍 240/0 全绿）。
+        //   这就是 KI-082 同族：投递消息不等于走真实交互路径。
+        auto clickAt = [&](POINT screenPt) {
+          POINT cl = screenPt;
+          ScreenToClient(h, &cl);
+          const LPARAM lp = MAKELPARAM((short)cl.x, (short)cl.y);
+          PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+          const DWORD t0 = GetTickCount();
+          while (GetTickCount() - t0 < 30) {
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            Sleep(4);
+          }
+          PostMessageW(h, WM_LBUTTONUP, 0, lp);   // ← 收起/展开真正发生在这里
+          const DWORD t1 = GetTickCount();
+          while (GetTickCount() - t1 < 60) {
+            MSG m{};
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+            Sleep(4);
+          }
+        };
+        auto reExpand = [&]() {
+          widget.SetExpanded(false);
+          while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+          widget.SetExpanded(true);
+          while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        };
+
+        // ① 面板**中心**（内部）⇒ 不收起
+        {
+          reExpand();
+          const POINT center{lpanel.left + lw / 2, lpanel.top + lh / 2};
+          clickAt(center);
+          Check(L"KI-187 ①：面板中心一击 **不**收起（内部）", widget.expanded(),
+                L"中心=(" + std::to_wstring(center.x) + L"," + std::to_wstring(center.y) +
+                    L") 展开=" + std::wstring(widget.expanded() ? L"1" : L"0") + L"（应 1）");
+        }
+
+        // ② 原来的**图标位置**（展开态它已被面板盖住）⇒ 不收起
+        //   这是用户报的现象本体：旧实现把 icon 判定排在面板前 ⇒ 命中 IconTile ⇒ ToggleExpand ⇒ 收起。
+        {
+          reExpand();
+          const POINT iconPos{widget.layout().icon.left + 4, widget.layout().icon.top + 4};
+          const bool inPanel = PtInRect(&lpanel, iconPos) != FALSE;
+          const bool before = widget.expanded();
+          clickAt(iconPos);
+          Check(L"KI-187 ②：展开态点**原图标位置**（已被面板覆盖）→ **不**收起",
+                inPanel && before && widget.expanded(),
+                L"原点=(" + std::to_wstring(iconPos.x) + L"," + std::to_wstring(iconPos.y) +
+                    L") 在面板内=" + std::wstring(inPanel ? L"1" : L"0") +
+                    L" 点击前展开=" + std::wstring(before ? L"1" : L"0") +
+                    L" 点击后展开=" + std::wstring(widget.expanded() ? L"1" : L"0") + L"（应 1）");
+        }
+
+        // ③ 面板**四角内侧**（圆角外侧那块）⇒ 仍算内部，不收起（用户口径的直接体现）
+        {
+          reExpand();
+          // ⚠ 用**当前**面板矩形重取（上面的 reExpand 会重排；别用块作用域外那份 lpanel）
+          const RECT lp3 = widget.DrawGlassRectForTest();
+          const RECT wr3 = widget.rect();
+          // 四角内侧 2px：这些像素在圆角外侧，但按"内部=完整矩形"仍必须算内部
+          const POINT corners[4] = {{lp3.left + 2, lp3.top + 2},
+                                    {lp3.right - 3, lp3.top + 2},
+                                    {lp3.left + 2, lp3.bottom - 3},
+                                    {lp3.right - 3, lp3.bottom - 3}};
+          int stayed = 0;
+          for (int i = 0; i < 4; ++i) {
+            if (widget.HitTestPart(corners[i]) == mf::FolderWindow::HitPart::Panel) ++stayed;
+          }
+          const bool before3 = widget.expanded();
+          clickAt(corners[0]);
+          Check(L"KI-187 ③：面板四角内侧（圆角外的像素）也算内部 → 不收起",
+                stayed == 4 && before3 && widget.expanded(),
+                L"四角命中 Panel 的个数=" + std::to_wstring(stayed) + L"（应 4） 面板=" +
+                    RectStr(lp3) + L" 窗=" + RectStr(wr3) + L" 点击前=" +
+                    std::wstring(before3 ? L"1" : L"0") + L" 点击后=" +
+                    std::wstring(widget.expanded() ? L"1" : L"0") + L"（应 1）");
+        }
+
+        // ④ 面板**外部**（窗口矩形外的右下 200px）⇒ 必须收起
+        {
+          reExpand();
+          const POINT outside{wr.right + 200, wr.bottom + 200};
+          const bool before = widget.expanded();
+          clickAt(outside);
+          Check(L"KI-187 ④：面板**外部**一击 → 收起",
+                before && !widget.expanded() && panelInside,
+                L"外部点=(" + std::to_wstring(outside.x) + L"," + std::to_wstring(outside.y) +
+                    L") 点击前展开=" + std::wstring(before ? L"1" : L"0") +
+                    L" 点击后展开=" + std::wstring(widget.expanded() ? L"1" : L"0") + L"（应 0）");
+        }
+
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       }
 
       // ④ 负向：**收起态**失活不得触发任何动作
