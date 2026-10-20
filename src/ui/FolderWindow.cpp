@@ -141,6 +141,30 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     return false;
   }
 
+  // ---- B7d 试验注入：弹簧阻尼比 ζ ----
+  // 为什么放在产品路径（而不是只给探针）：要评估"ζ 调整对**真实动画**的抖动率/观感影响"，
+  //   必须在真实帧循环上跑；探针手动驱动帧的口径不同（实测 16.8ms vs 产品 9.7ms）。
+  // 为什么用环境变量而不是命令行：不必改 main.cpp 的开关表，且默认**完全不介入**（未设 = 原行为）。
+  // 用法：MF_SPRING_ZETA=0.92  → 保持 stiffness/mass 不变，反算 damping = ζ·2·√(k·m)
+  // ⚠ 这是**试验通道**，不是用户可配置项；定稿后由 D42 决定的默认值接管（见 Animator.h）。
+  {
+    wchar_t buf[32]{};
+    const DWORD n = GetEnvironmentVariableW(L"MF_SPRING_ZETA", buf, 32);
+    if (n > 0 && n < 32) {
+      const double zeta = _wtof(buf);
+      if (zeta > 0.2 && zeta <= 2.0) {
+        Animator::SpringConfig sc = anim_.springForTest();
+        sc.damping = zeta * 2.0 * std::sqrt(sc.stiffness * sc.mass);
+        anim_.SetSpringForTest(sc);
+        Log::Info(L"FolderWindow: [B7d] 注入弹簧 zeta=" + std::to_wstring(zeta) +
+                  L" (k=" + std::to_wstring(sc.stiffness) + L" c=" + std::to_wstring(sc.damping) +
+                  L")");
+      } else {
+        Log::Warn(L"FolderWindow: [B7d] MF_SPRING_ZETA 越界（0.2 < zeta <= 2.0），忽略");
+      }
+    }
+  }
+
   dpi_ = mf::SystemDpi();
 
   // ---- B4j：吸附格口（anchor 基准）----
@@ -482,12 +506,17 @@ void FolderWindow::RunAnimationFrameLoop() {
   KillTimer(hwnd_, kAnimTimerId);
 
   while (hwnd_ && anim_.running()) {
+    const double tIter0 = anim_.Now();
     if (!TickAnimation()) {
       // 本帧无实质变化（末段亚像素级位移）：不重绘，但仍要让出**一个 vsync** ——
       //   否则这一小段时间会退化成忙等（烧 CPU 且没有任何画面变化）。
       if (!dwmFlushDisabled_) DwmFlush();
     }
+    const double tIterMid = anim_.Now();
     PumpMessagesDuringAnimation();
+    // [B7d 诊断 · 临时] 循环各段耗时：帧内(Tick) / 泵消息(Pump) / 合计迭代
+    sumPumpMs_ += (anim_.Now() - tIterMid);
+    sumIterMs_ += (anim_.Now() - tIter0);
   }
 
   animFrameLoopActive_ = false;
@@ -712,11 +741,11 @@ bool FolderWindow::TickAnimation() {
     //   · `样本=M`：逐帧样本条数（探针判据的数据源；产品侧只作可观测性留痕）。
     swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d 时长=%dms frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
                      L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld "
-                     L"节拍源=WM_TIMER×%d 样本=%d 渲染=%.2fms 提交=%.2fms",
+                     L"节拍源=WM_TIMER×%d 样本=%d 渲染=%.2fms 提交=%.2fms 泵消息=%.2fms 迭代=%.2fms",
                (int)anim_.kind(), anim_.durationMs(), framesInWindow_, avgFrameMs(), maxFrameMs_,
                avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
                overBudgetFrames_, timerWakeDrives_, frameSampleCount_,
-               sumRenderMs_ / n, sumSubmitMs_ / n);
+               sumRenderMs_ / n, sumSubmitMs_ / n, sumPumpMs_ / n, sumIterMs_ / n);
     Log::Info(buf);
     // ---- D53：删掉这里的第二次 `UpdateLayeredContent(1.0)` ----
     //   ⚠ 旧代码在本段末尾又画了一帧"终态"，但**上面第 552 行画的已经是同一帧**：

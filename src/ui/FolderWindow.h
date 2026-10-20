@@ -154,6 +154,7 @@ class FolderWindow {
     sumFrameMs_ = 0.0; sumIntervalMs_ = 0.0; intervalCount_ = 0;
     sumWorkMs_ = 0.0; sumFlushMs_ = 0.0;
     sumRenderMs_ = 0.0; sumSubmitMs_ = 0.0;
+    sumPumpMs_ = 0.0; sumIterMs_ = 0.0;
     // D54：逐帧样本也清。**两处都要清**（这里与 ResetFrameIntervalStats）：
     //   产品在 SetExpanded/SetPage 里两个都会调，而探针只调其中一个 ——
     //   只清一处会让样本跨动画串段，把上一段的尾巴算进本段（KI-166 同族夹具盲区）。
@@ -407,6 +408,13 @@ class FolderWindow {
   //   继续盲改热点①/③ 等于赌。这两个字段只累计、只打日志，**不参与任何判据**（只读诊断）。
   double sumRenderMs_ = 0.0;     // 其中 Renderer::Render（D2D 绘制 + 取回像素）
   double sumSubmitMs_ = 0.0;     // 其中 CreateDIBSection + memcpy + UpdateLayeredWindow
+
+  // ---- B7d 诊断（2026-10-20）：帧**与帧之间**的空隙去哪了 ----
+  //   实测：帧耗时 8.5ms ≈ 一个刷新周期，但帧间隔 9.7~10.2ms ⇒ 每帧之间有 ~1.3ms 空隙。
+  //   这两个字段把迭代切成"帧内(TickAnimation)"与"泵消息(Pump)"，定位空隙来源。
+  //   只读诊断，不参与任何判据。
+  double sumPumpMs_ = 0.0;       // PumpMessagesDuringAnimation 耗时
+  double sumIterMs_ = 0.0;       // 整个 while 迭代耗时；迭代数 = framesInWindow_
 
   // ---- B7c 热点③（2026-10-20）：ULW 提交用的 GDI 资源按**尺寸**复用 ----
   //   原先每帧 GetDC/CreateCompatibleDC/CreateDIBSection 各一次 + 三处删除。
