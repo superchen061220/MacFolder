@@ -1,0 +1,17 @@
+=== MacFolder gate run: tag=b7cA-h1-rerun at 2026-10-20 12:14:19 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 87FEA51459EF99217930D31F793F5BE8F3EA9DFAB8493045D58FE2BC70BD35A5
+
+--- test-widget: exit=2 checks=240 fail=2 非自证FAIL行=2 [RED]
+    FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=5.700000%（抖动 5/可见运动 87）上界=3%
+    FAIL D54 平滑度：收起 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  收起实测=10.700000%（抖动 6/可见运动 56）上界=3%
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=32 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=23 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop-break: exit=2 checks=31 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+--- b5-test-undo-break: exit=2 checks=22 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=0
+
+=== RESULT: RED (有门禁报红) ===

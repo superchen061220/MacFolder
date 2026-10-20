@@ -1,0 +1,15 @@
+=== MacFolder gate run: tag=b7c-proof-restore at 2026-10-20 12:31:15 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 38E00EE24B35A8D33DC30D884501FA6E3BFC47E14669870CEC7C8AE5441DA76C
+
+--- test-widget: exit=0 checks=240 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=32 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=23 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop-break: exit=2 checks=31 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+--- b5-test-undo-break: exit=2 checks=22 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=0
+
+=== RESULT: ALL GREEN ===

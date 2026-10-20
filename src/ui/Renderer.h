@@ -21,6 +21,11 @@
 
 #include <windows.h>
 
+// ---- B7c 热点②：`IDWriteTextLayout` 前置声明 ----
+//   ⚠ 只为在私有区声明一个返回裸指针的成员；**不要**据此在本头文件里调用任何 DWrite 方法。
+//     刻意不引入 dwrite.h / wrl/client.h —— 本头文件长期只依赖 windows.h。
+struct IDWriteTextLayout;
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -243,6 +248,19 @@ class Renderer {
   // D34：在**真正算内容变换的位置**记录两个尺度（见头文件 MorphScaleAudit 说明）。
   void AuditMorphScale(float frameScale, float contentScale, float frameAspect);
   // ---- KI-177（D56）：`BlendSurfaces`（两趟复合用的权重合成）已随重叠复合分支一并删除 ----
+
+  // ---- B7c 热点②（2026-10-20）：`IDWriteTextLayout` 复用 ----
+  // 形变期与静止态**共用**这一条实现（原先形变路径与静止路径各写一遍 CreateTextLayout +
+  // SetLineSpacing + 截断，D48 的"文字跳 5px"正是两处参数分叉造成的）。
+  // 返回 nullptr = 创建失败（调用方据此回退到 DrawText 分支）。
+  // return 裸指针（**不转移所有权**；对象由内部缓存持有，调用方只借用于 DrawTextLayout）。
+  // 为什么不用 ComPtr 返回：本头文件刻意**不引入** dwrite.h / wrl/client.h（只依赖 windows.h），
+  //   把 COM 头带进公共头会让每个使用者多一份编译依赖；改用前置声明 + 裸指针即可。
+  // kind：0 = 条目名（nameFormat）· 1 = 块下标签（labelFormat）
+  // spacingPx：行距覆盖（≤0 = 不覆盖，用于 labelFormat）
+  // 返回 nullptr = 创建失败（调用方据此回退到 DrawText 分支）。
+  IDWriteTextLayout* CachedNameLayout(const std::wstring& text, int kind, float w, float h,
+                                      float spacingPx);
 
   struct Impl;
   Impl* impl_ = nullptr;

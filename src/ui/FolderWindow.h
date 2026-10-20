@@ -153,6 +153,7 @@ class FolderWindow {
     framesInWindow_ = 0; overBudgetFrames_ = 0; maxFrameMs_ = 0.0;
     sumFrameMs_ = 0.0; sumIntervalMs_ = 0.0; intervalCount_ = 0;
     sumWorkMs_ = 0.0; sumFlushMs_ = 0.0;
+    sumRenderMs_ = 0.0; sumSubmitMs_ = 0.0;
     // D54：逐帧样本也清。**两处都要清**（这里与 ResetFrameIntervalStats）：
     //   产品在 SetExpanded/SetPage 里两个都会调，而探针只调其中一个 ——
     //   只清一处会让样本跨动画串段，把上一段的尾巴算进本段（KI-166 同族夹具盲区）。
@@ -401,6 +402,25 @@ class FolderWindow {
   double sumIntervalMs_ = 0.0;   // 累计帧间隔
   double sumWorkMs_ = 0.0;       // 帧内**工作**耗时（不含 DwmFlush 等待）
   double sumFlushMs_ = 0.0;      // 帧内 **DwmFlush 等待**耗时（判"该削工作还是削等待"）
+  // ---- B7c 热点拆分（2026-10-20）：把"工作"再拆成 渲染 与 ULW 提交 两段 ----
+  //   为什么要拆：优化②（文本布局缓存）之后工作仍在 2.4~2.7ms，**不知道剩下的是谁**。
+  //   继续盲改热点①/③ 等于赌。这两个字段只累计、只打日志，**不参与任何判据**（只读诊断）。
+  double sumRenderMs_ = 0.0;     // 其中 Renderer::Render（D2D 绘制 + 取回像素）
+  double sumSubmitMs_ = 0.0;     // 其中 CreateDIBSection + memcpy + UpdateLayeredWindow
+
+  // ---- B7c 热点③（2026-10-20）：ULW 提交用的 GDI 资源按**尺寸**复用 ----
+  //   原先每帧 GetDC/CreateCompatibleDC/CreateDIBSection 各一次 + 三处删除。
+  //   这些对象只在尺寸变化时重建；`UpdateLayeredWindow` 返回前会读走 memDC 内容，
+  //   跨帧复用安全。**销毁窗口/析构时必须释放**（见 ReleaseSubmitResources）。
+  //   ⚠ 所有权：三者都由本对象持有，非空即"已创建"。
+  HDC screenDc_ = nullptr;
+  HDC dibDc_ = nullptr;
+  HBITMAP dibBmp_ = nullptr;
+  HGDIOBJ dibOld_ = nullptr;   // SelectObject 的前一个对象（销毁前必须选回）
+  void* dibBits_ = nullptr;    // DIB 像素基址（CreateDIBSection 给出，归 bmp 所有）
+  int dibW_ = 0;
+  int dibH_ = 0;
+  void ReleaseSubmitResources();
   long long intervalCount_ = 0;
   // 帧间隔统计（判"帧对齐到底有没有生效"；见 TickAnimation）
   double maxFrameIntervalMs_ = 0.0;

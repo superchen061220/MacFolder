@@ -234,6 +234,11 @@ void FolderWindow::SetLabel(const std::wstring& label) {
 
 void FolderWindow::Destroy() {
   if (hwnd_) {
+    // ---- B7c 热点③：GDI 资源必须在窗口**销毁之前**释放 ----
+    //   原因：`GetDC(hwnd_)` 拿到的 DC 绑定该窗口，窗口销毁后再 ReleaseDC 属未定义
+    //   （实测教训同族：KI-055 的"资源生命周期与句柄顺序"）。故顺序固定为
+    //   先放 GDI 资源 → 再 DestroyWindow → 再 Shutdown 渲染器。
+    ReleaseSubmitResources();
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
@@ -707,10 +712,11 @@ bool FolderWindow::TickAnimation() {
     //   · `样本=M`：逐帧样本条数（探针判据的数据源；产品侧只作可观测性留痕）。
     swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d 时长=%dms frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
                      L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld "
-                     L"节拍源=WM_TIMER×%d 样本=%d",
+                     L"节拍源=WM_TIMER×%d 样本=%d 渲染=%.2fms 提交=%.2fms",
                (int)anim_.kind(), anim_.durationMs(), framesInWindow_, avgFrameMs(), maxFrameMs_,
                avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
-               overBudgetFrames_, timerWakeDrives_, frameSampleCount_);
+               overBudgetFrames_, timerWakeDrives_, frameSampleCount_,
+               sumRenderMs_ / n, sumSubmitMs_ / n);
     Log::Info(buf);
     // ---- D53：删掉这里的第二次 `UpdateLayeredContent(1.0)` ----
     //   ⚠ 旧代码在本段末尾又画了一帧"终态"，但**上面第 552 行画的已经是同一帧**：
@@ -1070,36 +1076,56 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   }
 
   RenderSurface s;
+  const double tRender0 = anim_.Now();
   if (!renderer_.Render(in, &s)) {
     // 渲染失败**不许**静默返回：保留旧内容 + 明确报错（否则"黑窗"会被当成"本来就这样"）
     Log::Error(L"FolderWindow: Renderer 失败，本次不更新内容");
     return;
   }
+  sumRenderMs_ += (anim_.Now() - tRender0);   // B7c：渲染段（只读诊断，见头文件说明）
+  const double tSubmit0 = anim_.Now();
 
   const int w = s.w;
   const int h = s.h;
-  HDC screen = GetDC(hwnd_);
-  HDC mem = CreateCompatibleDC(screen);
+  // ---- B7c 热点③（2026-10-20）：按**尺寸**复用 DC + DIB section ----
+  //   原先每帧 GetDC + CreateCompatibleDC + CreateDIBSection + 整幅 memcpy + 三个删除。
+  //   实测这段合计只有 **0.33ms**（提交=字段），所以本条的收益上限就是那 0.33ms；
+  //   做它是为了让"尺寸不变"的帧（静止重绘、翻页、生长动画里尺寸未变的帧）不再重建 GDI 对象。
+  //   ⚠ 尺寸一变就重建（动画期逐帧变 ⇒ 这部分仍每帧重建，如实登记，不宣称收益）。
+  //   ⚠ UpdateLayeredWindow 会在**返回前**读走 memDC 的内容，故 DIB 跨帧复用是安全的。
+  if (dibW_ != w || dibH_ != h || !dibBmp_ || !dibDc_) {
+    if (dibDc_ && dibOld_) { SelectObject(dibDc_, dibOld_); dibOld_ = nullptr; }
+    if (dibBmp_) { DeleteObject(dibBmp_); dibBmp_ = nullptr; }
+    if (dibDc_) { DeleteDC(dibDc_); dibDc_ = nullptr; }
+    if (screenDc_) { ReleaseDC(hwnd_, screenDc_); screenDc_ = nullptr; }
 
-  BITMAPINFO bi{};
-  bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-  bi.bmiHeader.biWidth = w;
-  bi.bmiHeader.biHeight = -h;   // top-down
-  bi.bmiHeader.biPlanes = 1;
-  bi.bmiHeader.biBitCount = 32;
-  bi.bmiHeader.biCompression = BI_RGB;
-
-  void* bits = nullptr;
-  HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-  if (!bmp) {
-    if (mem) DeleteDC(mem);
-    if (screen) ReleaseDC(hwnd_, screen);
-    Log::Error(L"FolderWindow: CreateDIBSection 失败 err=" + std::to_wstring(GetLastError()));
-    return;
+    screenDc_ = GetDC(hwnd_);
+    dibDc_ = CreateCompatibleDC(screenDc_);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;   // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    dibBmp_ = CreateDIBSection(screenDc_, &bi, DIB_RGB_COLORS, &dibBits_, nullptr, 0);
+    if (!dibBmp_ || !dibDc_) {
+      Log::Error(L"FolderWindow: CreateDIBSection 失败 err=" + std::to_wstring(GetLastError()));
+      if (dibBmp_) { DeleteObject(dibBmp_); dibBmp_ = nullptr; }
+      if (dibDc_) { DeleteDC(dibDc_); dibDc_ = nullptr; }
+      if (screenDc_) { ReleaseDC(hwnd_, screenDc_); screenDc_ = nullptr; }
+      dibW_ = dibH_ = 0;
+      return;
+    }
+    dibOld_ = SelectObject(dibDc_, dibBmp_);
+    dibW_ = w;
+    dibH_ = h;
   }
-  HGDIOBJ old = SelectObject(mem, bmp);
+  HDC screen = screenDc_;
+  HDC mem = dibDc_;
+  void* bits = dibBits_;
   // 渲染器输出的已是 ULW 需要的预乘 alpha —— **整块拷入**（B1 的 GDI 画法不再使用）
-  if (!s.bgra.empty()) memcpy(bits, s.bgra.data(), s.bgra.size());
+  if (!s.bgra.empty() && bits) memcpy(bits, s.bgra.data(), s.bgra.size());
 
   POINT ptSrc{0, 0};
   SIZE sz{(LONG)w, (LONG)h};
@@ -1118,10 +1144,18 @@ void FolderWindow::UpdateLayeredContent(double progress) {
     ++frames_;
   }
 
-  SelectObject(mem, old);
-  DeleteObject(bmp);
-  DeleteDC(mem);
-  ReleaseDC(hwnd_, screen);
+  sumSubmitMs_ += (anim_.Now() - tSubmit0);   // B7c：提交段（只读诊断）
+}
+
+void FolderWindow::ReleaseSubmitResources() {
+  // 顺序不能反：先把旧对象选回 DC，再删位图与 DC（否则位图仍被选中 ⇒ 删除失败/泄漏）。
+  if (dibDc_ && dibOld_) { SelectObject(dibDc_, dibOld_); dibOld_ = nullptr; }
+  if (dibBmp_) { DeleteObject(dibBmp_); dibBmp_ = nullptr; }
+  if (dibDc_) { DeleteDC(dibDc_); dibDc_ = nullptr; }
+  if (screenDc_ && hwnd_) { ReleaseDC(hwnd_, screenDc_); }
+  screenDc_ = nullptr;
+  dibBits_ = nullptr;
+  dibW_ = dibH_ = 0;
 }
 
 void FolderWindow::ApplyDpiForWindow() {

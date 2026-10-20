@@ -78,6 +78,45 @@ struct Renderer::Impl {
   std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> iconCache;
   int cachedFormatScale = -1;   // 字号随 DPI 变 → 缩放档变化时重建 TextFormat
 
+  // ---- B7c 热点①（2026-10-20）：WIC 目标位图 + D2D render target 按**尺寸**复用 ----
+  //   原先每帧 `wic->CreateBitmap` + `CreateWicBitmapRenderTarget`（各一次 COM 对象创建）。
+  //   尺寸不变时可以整帧复用；尺寸变（动画中逐帧变）时重建。
+  //   ⚠ `iconCache` 里的位图由 `rt->CreateBitmapFromWicBitmap` 创建、依附于 rt
+  //     ⇒ 重建 rt 时必须整体 clear（否则跨 rt 复用，行为未定义）。
+  ComPtr<IWICBitmap> target;
+  ComPtr<ID2D1RenderTarget> rt;
+  int cachedW = 0;
+  int cachedH = 0;
+
+  // ---- B7c 热点②（2026-10-20）：条目名 `IDWriteTextLayout` 复用 ----
+  // 为什么可以缓存（实测前提，勿凭猜改）：形变期名称框的**宽高与行距在整段动画里是常量** ——
+  //   `nameW = cellW − 8·scale`、`nameLines = NameLineCapacity(...)`、`shrink = avail/need`
+  //   全部只依赖 layout/DPI，而**动画期间变的是绘制位置**（`nameBoxAt` 的 x/y 随 mt 插值），
+  //   不是文本布局参数。故同一 (文本, 格式, 宽, 高, 行距) 的 layout 每帧都是逐字节等价的对象。
+  // 失效条件（缺一个就会画错）：`cachedFormatScale` 变了（字号档变化 ⇒ 上面四个格式被 Reset）
+  //   必须整体 clear —— 否则 layout 仍持有**已失效的 TextFormat**，画面会停在旧字号上。
+  // 键里带"行距"而不只带宽高：行距由 shrink 派生，shrink 又依赖图标尺寸/DPI。
+  struct TextLayoutKey {
+    std::wstring text;
+    int kind = 0;        // 0 = 条目名（nameFormat）· 1 = 收起态标签（labelFormat）
+    int w = 0, h = 0;    // 取整后的像素宽高（布局只认浮点，但同一档内的亚像素差异不影响排版）
+    int spacing = 0;     // 行距取整（kNameLineDip * scale * shrink）
+    bool operator==(const TextLayoutKey& o) const {
+      return kind == o.kind && w == o.w && h == o.h && spacing == o.spacing && text == o.text;
+    }
+  };
+  struct TextLayoutKeyHash {
+    size_t operator()(const TextLayoutKey& k) const {
+      size_t h = std::hash<std::wstring>()(k.text);
+      h = h * 1315423911u + (size_t)k.kind;
+      h = h * 1315423911u + (size_t)k.w;
+      h = h * 1315423911u + (size_t)k.h;
+      h = h * 1315423911u + (size_t)k.spacing;
+      return h;
+    }
+  };
+  std::unordered_map<TextLayoutKey, ComPtr<IDWriteTextLayout>, TextLayoutKeyHash> textLayoutCache;
+
   // ---- 容器绘制审计（供探针判"容器是否单一且连续"，见 Renderer.h 的访问器）----
   //   记录的是**真正画下去的那个圆角矩形**（viewport 坐标 + 半径），不是另算一份 ——
   //   照 KI-102 教训：钩子若读缓存/另算，就会出现"产品坏了而钩子仍报 OK"的假绿。
@@ -280,9 +319,65 @@ Renderer::MorphContainerAudit Renderer::morphContainerAuditForTest() const {
   return a;
 }
 
+// ---- B7c 热点②（2026-10-20）：条目名/块下标签的 `IDWriteTextLayout` 复用 ----
+// 为什么（实测口径）：形变期每帧对 9 个条目各建一次 layout + 一次 trimming sign，
+//   而这两者的**构造参数在整段动画里是常量**（宽高/行距只依赖 layout 与 DPI）。
+//   ⇒ 40+ 帧 × 9 条目 × 2 个 COM 对象 = 每段动画上千次分配，全部可省。
+// 语义等价性：layout 是**不可变的排版结果**，绘制位置由 `DrawTextLayout(pt, ...)` 传入 ⇒
+//   复用同一个 layout 画在不同位置，与每帧新建一个**逐像素相同**（见门禁与端点比对）。
+// 失效：只允许在"格式档变化"处整体 clear（见 RenderPass 里 cachedFormatScale 分支）——
+//   那正是四个 IDWriteTextFormat 被 Reset 的地方；layout 持有它们，漏清就会停在旧字号。
+//
+// kind：0 = 条目名（nameFormat，带行距覆盖）· 1 = 块下标签（labelFormat，无行距覆盖）
+// spacingPx：行距（≤0 表示不覆盖）；w/h：布局可用宽高（像素）
+IDWriteTextLayout* Renderer::CachedNameLayout(const std::wstring& text, int kind,
+                                             float w, float h, float spacingPx) {
+  if (!impl_ || !impl_->dwrite || text.empty()) return nullptr;
+  Impl::TextLayoutKey key;
+  key.text = text;
+  key.kind = kind;
+  // ⚠ 取整而不是按 float 做键：浮点抖动（nameW 在形变期由 layout 决定、理论恒定）
+  //   会产生大量几乎相同的键 ⇒ 缓存永不命中，等于没做。1px 内的差异不改变排版。
+  key.w = (int)std::lround(w);
+  key.h = (int)std::lround(h);
+  key.spacing = (int)std::lround(spacingPx);
+
+  auto found = impl_->textLayoutCache.find(key);
+  if (found != impl_->textLayoutCache.end()) return found->second.Get();
+
+  IDWriteTextFormat* fmt = (kind == 1) ? impl_->labelFormat.Get() : impl_->nameFormat.Get();
+  if (!fmt) return nullptr;
+  ComPtr<IDWriteTextLayout> lay;
+  if (FAILED(impl_->dwrite->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt, w, h,
+                                             lay.GetAddressOf()))) {
+    return nullptr;   // 失败**不缓存**：下帧可能已具备条件（与 getIcon 的失败处理一致）
+  }
+  if (spacingPx > 0.0f) {
+    // ⚠ D48：这一句原先**只在静止路径有**，是文字纵向跳 5px 的直接原因。
+    //   形变路径与静止路径必须用**同一组**行距参数 —— 现由本函数单一实现，天然不会分叉。
+    lay->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, spacingPx, spacingPx * 0.8f);
+  }
+  ComPtr<IDWriteInlineObject> ell;
+  if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(fmt, ell.GetAddressOf()))) {
+    DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+    lay->SetTrimming(&tr, ell.Get());
+  }
+  // 上限防御：文本缓存的键含文本内容，极端情况下（大量不同条目名 × 多档 DPI）会积累。
+  //   512 远超实际（9 条目 × 若干档），超过就整批丢弃 —— 宁可少命中，不许无界增长。
+  if (impl_->textLayoutCache.size() > 512) impl_->textLayoutCache.clear();
+  IDWriteTextLayout* raw = lay.Get();
+  // 先交出一份引用给缓存（ComPtr 拷贝 +1），缓存持有；返回裸指针仅供本帧绘制借用。
+  impl_->textLayoutCache.emplace(key, lay);
+  return raw;
+}
+
 void Renderer::Shutdown() {
   if (impl_) {
     impl_->iconCache.clear();
+    impl_->textLayoutCache.clear();
+    impl_->rt.Reset();
+    impl_->target.Reset();
+    impl_->cachedW = impl_->cachedH = 0;
     impl_->nameFormat.Reset();
     impl_->emptyFormat.Reset();
     impl_->badgeFormat.Reset();
@@ -506,6 +601,10 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     impl_->badgeFormat.Reset();
     impl_->labelFormat.Reset();
     impl_->cachedFormatScale = scaleKey;
+    // ⚠ B7c 热点②：缓存的 layout **持有 TextFormat**（SetTrimming 还额外持有 trimming sign），
+    //   格式被 Reset 后旧 layout 仍指向旧字号对象 ⇒ 必须同批清掉，否则 DPI 切换后字号停在旧档。
+    //   把它们绑在同一处失效，是"单一失效点"原则：只允许这里 clear。
+    impl_->textLayoutCache.clear();
   }
   if (!impl_->EnsureFormat(&impl_->nameFormat, L"Segoe UI Variable Text", kNameFontDip * scale,
                            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR) ||
@@ -520,23 +619,46 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   }
 
   // ---- 渲染目标：WIC 位图（预乘 alpha）----
-  ComPtr<IWICBitmap> target;
-  HRESULT hr = impl_->wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppPBGRA,
-                                       WICBitmapCacheOnLoad, target.GetAddressOf());
-  if (FAILED(hr)) {
-    Log::Error(L"Renderer: WIC CreateBitmap 失败 " + HrText(hr));
-    return false;
+  // ---- B7c 热点①（2026-10-20）：按**尺寸**复用 bitmap + render target ----
+  //   为什么可以复用（实测前提）：同一个 `IWICBitmap` 上的 `CreateWicBitmapRenderTarget` 每帧
+  //   都能 `BeginDraw/Clear/EndDraw` 重画，像素会如实反映本帧；而动画期窗口尺寸逐帧在变。
+  //   ⇒ 尺寸不变时复用、尺寸变了重建。展开/收起会让尺寸连续变化，所以本条主要收益在
+  //     **静止态重绘、翻页、以及尺寸停留的帧**；对"逐帧变大小"的生长阶段收益有限（如实登记）。
+  //   ⚠ 失效联动（实测教训，2026-10-20 本轮踩过，别再加回来）：
+  //     最初这里写了 `impl_->iconCache.clear()`（理由是"图标位图由旧 rt 创建"）。
+  //     **实测是灾难性的**：动画期窗口尺寸逐帧在变 ⇒ 每帧都走本分支 ⇒ 每帧重解码 9 张 PNG
+  //     ⇒ 渲染 1.9ms → **3.5ms**、最大帧耗时 10ms → 17ms ⇒ D54 抖动率门禁**当场报红**
+  //     （展开 5.8% / 收起 3.2%，上界 3%）。单变量对照（stash 掉本改动）证实根因就是它。
+  //     **结论：不要清。** 原实现本来就每帧新建 rt 却让 iconCache 跨 rt 存活，
+  //     90 条渲染像素断言长期全绿 —— 说明 `CreateBitmapFromWicBitmap` 的产物在实际使用中
+  //     不依赖创建它的 rt 存活。保持既有行为，不引入"看似正确"的连锁失效。
+  if (impl_->cachedW != w || impl_->cachedH != h || !impl_->target || !impl_->rt) {
+    impl_->target.Reset();
+    impl_->rt.Reset();
+    HRESULT hrT = impl_->wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppPBGRA,
+                                           WICBitmapCacheOnLoad, impl_->target.GetAddressOf());
+    if (FAILED(hrT)) {
+      Log::Error(L"Renderer: WIC CreateBitmap 失败 " + HrText(hrT));
+      impl_->cachedW = impl_->cachedH = 0;
+      return false;
+    }
+    const D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    hrT = impl_->d2d->CreateWicBitmapRenderTarget(impl_->target.Get(), rtProps,
+                                                  impl_->rt.GetAddressOf());
+    if (FAILED(hrT)) {
+      Log::Error(L"Renderer: CreateWicBitmapRenderTarget 失败 " + HrText(hrT));
+      impl_->target.Reset();
+      impl_->cachedW = impl_->cachedH = 0;
+      return false;
+    }
+    impl_->cachedW = w;
+    impl_->cachedH = h;
   }
-  const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
-      D2D1_RENDER_TARGET_TYPE_DEFAULT,
-      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
-      96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
-  ComPtr<ID2D1RenderTarget> rt;
-  hr = impl_->d2d->CreateWicBitmapRenderTarget(target.Get(), props, rt.GetAddressOf());
-  if (FAILED(hr)) {
-    Log::Error(L"Renderer: CreateWicBitmapRenderTarget 失败 " + HrText(hr));
-    return false;
-  }
+  IWICBitmap* target = impl_->target.Get();
+  ID2D1RenderTarget* rt = impl_->rt.Get();
 
   ComPtr<ID2D1SolidColorBrush> brush;
   if (FAILED(rt->CreateSolidColorBrush(Rgba(255, 255, 255, 1.0f), brush.GetAddressOf()))) {
@@ -1044,7 +1166,6 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           //   绝不能在这里再写一遍（两处各写一遍必然分叉：D48/D50 两次踩的都是这个）。
           float nameX = 0.0f, nameTop = 0.0f, nameW = 0.0f, nameH = 0.0f;
           nameBoxAt(i, &nameX, &nameTop, &nameW, &nameH);
-          ComPtr<IDWriteTextLayout> lay;
           // 同常规路径：形变期的条目名也按格高定行数（方形口径下降为 1 行，不越出格底）
           const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
           const float nameAvailM = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
@@ -1052,22 +1173,14 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           float nameShrinkM = (nameAvailM > 0.0f && nameNeedM > 0.0f) ? (nameAvailM / nameNeedM) : 1.0f;
           if (nameShrinkM > 1.0f) nameShrinkM = 1.0f;
           if (nameShrinkM < 0.55f) nameShrinkM = 0.55f;
-          if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
-                                                        impl_->nameFormat.Get(), nameW, nameH,
-                                                        lay.GetAddressOf()))) {
-            // ⚠ D48：这一句原先**只在静止路径有**，是文字纵向跳 5px 的直接原因。
-            //   参数逐字抄自静止路径（见下方同名调用），改一处必须改两处。
-            lay->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
-                                kNameLineDip * scale * nameShrinkM,
-                                kNameLineDip * scale * nameShrinkM * 0.8f);
-            ComPtr<IDWriteInlineObject> ell;
-            if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
-                                                                    ell.GetAddressOf()))) {
-              DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-              lay->SetTrimming(&tr, ell.Get());
-            }
+          // ---- B7c 热点②：走缓存（键 = 文本 + 格式档 + 宽高 + 行距；见 Impl 里的说明）----
+          // ⚠ 缓存返回的是**借用**的裸指针（所有权在缓存），这里**不要**包成 ComPtr：
+          //   `ComPtr::Attach` 会接管所有权并在析构时 Release ⇒ 把缓存自己的引用减掉。
+          IDWriteTextLayout* lay =
+              CachedNameLayout(it.name, 0, nameW, nameH, kNameLineDip * scale * nameShrinkM);
+          if (lay) {
             brush->SetColor(Rgba(255, 255, 255, nameAlpha * (it.missing ? 0.60f : 1.0f)));
-            rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), lay.Get(), brush.Get());
+            rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), lay, brush.Get());
 
           }
         }
@@ -1085,22 +1198,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           const float ly = (float)(lr.top - origin.top);
           const float lw = (float)(lr.right - lr.left);
           const float lh = (float)(lr.bottom - lr.top);
-          ComPtr<IDWriteTextLayout> ll;
-          if (SUCCEEDED(impl_->dwrite->CreateTextLayout(
-                  in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(), lw, lh,
-                  ll.GetAddressOf()))) {
-            ComPtr<IDWriteInlineObject> ell;
-            if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->labelFormat.Get(),
-                                                                    ell.GetAddressOf()))) {
-              DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-              ll->SetTrimming(&tr, ell.Get());
-            }
+          // ---- B7c 热点②：收起态标签同样走缓存（kind=1，无行距覆盖 ⇒ spacing=0）----
+          // 借用缓存里的 layout（不接管所有权，理由同上）
+          IDWriteTextLayout* ll = CachedNameLayout(in.label, 1, lw, lh, 0.0f);
+          if (ll) {
             // 1px 深色投影 + 白字（与静态收起态同一套画法，保证终点可逐字节比对）
             const float o = 1.0f * scale;
             brush->SetColor(Rgba(0, 0, 0, 0.85f * la));
-            rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), ll.Get(), brush.Get());
+            rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), ll, brush.Get());
             brush->SetColor(Rgba(255, 255, 255, la));
-            rt->DrawTextLayout(D2D1::Point2F(lx, ly), ll.Get(), brush.Get());
+            rt->DrawTextLayout(D2D1::Point2F(lx, ly), ll, brush.Get());
           }
         }
       }
@@ -1180,21 +1287,13 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         float nameShrink = (nameAvail > 0.0f && nameNeed > 0.0f) ? (nameAvail / nameNeed) : 1.0f;
         if (nameShrink > 1.0f) nameShrink = 1.0f;
         if (nameShrink < 0.55f) nameShrink = 0.55f;
-        ComPtr<IDWriteTextLayout> layout;
-        if (SUCCEEDED(impl_->dwrite->CreateTextLayout(it.name.c_str(), (UINT32)it.name.size(),
-                                                      impl_->nameFormat.Get(), nameW,
-                                                      kNameLineDip * (float)nameLines * scale * nameShrink,
-                                                      layout.GetAddressOf()))) {
-          layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, kNameLineDip * scale * nameShrink,
-                                 kNameLineDip * scale * nameShrink * 0.8f);
-          ComPtr<IDWriteInlineObject> ellipsis;
-          if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->nameFormat.Get(),
-                                                                 ellipsis.GetAddressOf()))) {
-            DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-            layout->SetTrimming(&trimming, ellipsis.Get());
-          }
+        IDWriteTextLayout* layout =
+            CachedNameLayout(it.name, 0, nameW,
+                             kNameLineDip * (float)nameLines * scale * nameShrink,
+                             kNameLineDip * scale * nameShrink);
+        if (layout) {
           brush->SetColor(Rgba(255, 255, 255, it.missing ? 0.60f : 1.0f));
-          rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout.Get(), brush.Get());
+          rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout, brush.Get());
 
         }
       }
@@ -1338,23 +1437,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       //   旧实现直接 DrawText：超长名字会被硬裁（半个字）或溢出矩形。
       //   这里改用 CreateTextLayout + SetTrimming/EllipsisTrimmingSign，
       //   与上方"条目名两行末尾截断（D5）"完全同族，不另发明机制。
-      ComPtr<IDWriteTextLayout> labelLayout;
-      const bool haveLayout = SUCCEEDED(impl_->dwrite->CreateTextLayout(
-          in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(), lw, lh,
-          labelLayout.GetAddressOf()));
-      if (haveLayout) {
-        ComPtr<IDWriteInlineObject> ellipsis;
-        if (SUCCEEDED(impl_->dwrite->CreateEllipsisTrimmingSign(impl_->labelFormat.Get(),
-                                                               ellipsis.GetAddressOf()))) {
-          DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-          labelLayout->SetTrimming(&trimming, ellipsis.Get());
-        }
-      }
+      // ---- B7c 热点②：块下标签同样走缓存（kind=1；无行距覆盖 ⇒ spacing=0）----
+      // 借用缓存里的 layout（不接管所有权：缓存自己持有，本函数只在本帧读它）
+      IDWriteTextLayout* labelLayout = CachedNameLayout(in.label, 1, lw, lh, 0.0f);
+      const bool haveLayout = (labelLayout != nullptr);
       // 1px 深色投影（offset 1px×scale）——与桌面标签同思路
       brush->SetColor(Rgba(0, 0, 0, 0.85f));
       const float o = 1.0f * scale;
       if (haveLayout) {
-        rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), labelLayout.Get(), brush.Get());
+        rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), labelLayout, brush.Get());
       } else {
         rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
                      RectF(lx - o, ly - o, lx + lw + o, ly + lh + o), brush.Get());
@@ -1362,7 +1453,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       // 主字（白，不透明）
       brush->SetColor(Rgba(255, 255, 255, 1.0f));
       if (haveLayout) {
-        rt->DrawTextLayout(D2D1::Point2F(lx, ly), labelLayout.Get(), brush.Get());
+        rt->DrawTextLayout(D2D1::Point2F(lx, ly), labelLayout, brush.Get());
       } else {
         rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), impl_->labelFormat.Get(),
                      RectF(lx, ly, lx + lw, ly + lh), brush.Get());
@@ -1379,7 +1470,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   // ---- 取回像素 ----
   WICRect lockRect{0, 0, w, h};
   ComPtr<IWICBitmapLock> lock;
-  hr = target->Lock(&lockRect, WICBitmapLockRead, lock.GetAddressOf());
+  HRESULT hr = target->Lock(&lockRect, WICBitmapLockRead, lock.GetAddressOf());
   if (FAILED(hr)) {
     Log::Error(L"Renderer: WIC Lock 失败 " + HrText(hr));
     return false;
