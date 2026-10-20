@@ -141,29 +141,12 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     return false;
   }
 
-  // ---- B7d 试验注入：弹簧阻尼比 ζ ----
-  // 为什么放在产品路径（而不是只给探针）：要评估"ζ 调整对**真实动画**的抖动率/观感影响"，
-  //   必须在真实帧循环上跑；探针手动驱动帧的口径不同（实测 16.8ms vs 产品 9.7ms）。
-  // 为什么用环境变量而不是命令行：不必改 main.cpp 的开关表，且默认**完全不介入**（未设 = 原行为）。
-  // 用法：MF_SPRING_ZETA=0.92  → 保持 stiffness/mass 不变，反算 damping = ζ·2·√(k·m)
-  // ⚠ 这是**试验通道**，不是用户可配置项；定稿后由 D42 决定的默认值接管（见 Animator.h）。
-  {
-    wchar_t buf[32]{};
-    const DWORD n = GetEnvironmentVariableW(L"MF_SPRING_ZETA", buf, 32);
-    if (n > 0 && n < 32) {
-      const double zeta = _wtof(buf);
-      if (zeta > 0.2 && zeta <= 2.0) {
-        Animator::SpringConfig sc = anim_.springForTest();
-        sc.damping = zeta * 2.0 * std::sqrt(sc.stiffness * sc.mass);
-        anim_.SetSpringForTest(sc);
-        Log::Info(L"FolderWindow: [B7d] 注入弹簧 zeta=" + std::to_wstring(zeta) +
-                  L" (k=" + std::to_wstring(sc.stiffness) + L" c=" + std::to_wstring(sc.damping) +
-                  L")");
-      } else {
-        Log::Warn(L"FolderWindow: [B7d] MF_SPRING_ZETA 越界（0.2 < zeta <= 2.0），忽略");
-      }
-    }
-  }
+  // ---- 2026-10-20 晚：**已删除 B7d 的 `MF_SPRING_ZETA` 试验注入** ----
+  //   曾在此处用环境变量改写弹簧阻尼比 ζ（只为 B7d 的 A/B 实测而加）。
+  //   用户明确要求"弹性改回去"⇒ 该通道整体移除，弹簧参数**只由
+  //   `Animator::SpringConfig` 的默认值决定**（D42 定稿：k=170 / c=20.86 / m=1 ⇒ ζ=0.800，
+  //   过冲峰值 1.0152）。这里不再读任何环境变量，也没有任何覆盖路径。
+  //   ⚠ 留痕以免后人再加：`SetSpringForTest()` 是**测试专用**入口，产品路径不得调用。
 
   dpi_ = mf::SystemDpi();
 

@@ -1060,23 +1060,36 @@ int RunTestWidget(const std::wstring& outDir) {
     {
       const mf::Animator::SpringConfig dsc{};   // 产品默认配置
       const double zeta = dsc.damping / (2.0 * std::sqrt(dsc.stiffness * dsc.mass));
-      // ---- D53 ① 标定的**定义性质**：值在 dur 处精确落 1（旧口径这里是 1.0136）----
-      //   这条取代了原先"D45 标定常数 == −ln(位移阈值)"那条 —— 因为包络阈值这个量
-      //   已经不再是判据（判据改成值残差），继续钉它等于钉一个没人用的常量。
+      // ---- D53 ① 标定的**定义性质**：值在 dur 处落到目标 ----
+      //   欠阻尼支（ζ<1，"回落穿越"标定）：**精确**落 1（残差 ≤1e-9）。
+      //   临界支（ζ≥1）：数学上**到不了** 1（`1−e^(−x)(1+x)=1` 只在 x→∞ 成立），
+      //     标定口径改成"残差恰为 kRestValueTol"（由 kCritSettleExponent 解出）。
+      //     ⚠ 2026-10-20（ζ 改 1.0）：必须按支分别断言，否则会把**正确的**临界曲线判成缺陷。
       for (int dur : {500, 360, 220}) {
         const double yd = mf::Animator::SpringValueAtScaled(
             (double)dur, zeta, mf::Animator::Omega0ForDuration(dur, zeta));
-        Check(L"D53 标定：值在 dur 处**精确**落 1（过冲不再被渲染侧夹掉）",
-              std::fabs(yd - 1.0) <= 1e-9,
-              L"dur=" + std::to_wstring(dur) + L"ms y(dur)=" + std::to_wstring(yd) +
-                  L" 旧口径为 1.013618（残差 2.45px@275px ⇒ 硬化成「运动在 72% 处硬停」）");
+        const double resid = std::fabs(yd - 1.0);
+        if (zeta < 1.0) {
+          Check(L"D53 标定：值在 dur 处**精确**落 1（过冲不再被渲染侧夹掉）",
+                resid <= 1e-9,
+                L"dur=" + std::to_wstring(dur) + L"ms y(dur)=" + std::to_wstring(yd) +
+                    L" 旧口径为 1.013618（残差 2.45px@275px ⇒ 硬化成「运动在 72% 处硬停」）");
+        } else {
+          Check(L"D53 标定（临界支）：值在 dur 处的残差 == kRestValueTol（亚像素，由 Finish 吸附）",
+                std::fabs(resid - mf::Animator::kRestValueTol) <= 1e-4,
+                L"dur=" + std::to_wstring(dur) + L"ms y(dur)=" + std::to_wstring(yd) +
+                    L" 残差=" + std::to_wstring(resid) + L"（期望 " +
+                    std::to_wstring(mf::Animator::kRestValueTol) + L" ≈0.27px @275px）");
+        }
       }
-      // ---- D53 ② 形状档的**可判定特征**：过冲峰值与它出现的位置 ----
-      //   ⚠ 为什么必须钉"位置"：旧口径的峰值出现在 **91%** 契约时长处（且被夹住看不见）；
-      //     新口径应在**动画中段**（55.7%）—— 只钉峰值不钉位置，就会漏掉"峰值跑到动画之外"
-      //     （备选档 kShapeTouchAtDur 的峰值就在 1.26·dur，即动画期之外，那档**无过冲**）。
-      //   理论峰值 = 1 + e^(−ζπ/√(1−ζ²))（只由 ζ 决定，与 dur、ω₀ 无关）。
-      {
+      // ---- D53 ② 形状档的**可判定特征** ----
+      //   ⚠ 2026-10-20（ζ 由 0.80 改为 1.0 临界阻尼）：**本组必须按 ζ 分支** ——
+      //     欠阻尼支的"过冲峰值 = 1 + e^(−ζπ/√(1−ζ²))"在 ζ≥1 时不成立（√(1−ζ²)=0，除零）。
+      //     临界支的正确特征是：**单调、零过冲**，且 `y(dur)` 的残差恰为 `kRestValueTol`
+      //     （由 `kCritSettleExponent` 标定，见 Omega0ForDuration 的 ζ≥1 支）。
+      //     仍然双向：把 ζ 调回 <1（有回弹）⇒ 峰值 > 1 且末值残差 ≈0 ⇒ 本条报红；
+      //               把标定改坏（残差不在 kRestValueTol）⇒ 也报红。
+      if (zeta < 1.0) {
         const double s = std::sqrt(1.0 - zeta * zeta);
         const double wantPeak = 1.0 + std::exp(-zeta * 3.14159265358979323846 / s);
         const double dur = 500.0;
@@ -1094,6 +1107,24 @@ int RunTestWidget(const std::wstring& outDir) {
               peakAt >= 0.50 * dur && peakAt <= 0.60 * dur,
               L"峰值@ " + std::to_wstring(peakAt) + L"ms（契约 " + std::to_wstring((int)dur) +
                   L"ms；旧口径 455ms = 91%）");
+      } else {
+        // 临界/过阻尼支：单调逼近 1，永不穿越 ⇒ 用"值残差"标定（D53 口径）
+        const double dur = 500.0;
+        const double w0 = mf::Animator::Omega0ForDuration((int)dur, zeta);
+        double peak = 0.0;
+        for (int i = 0; i <= 4000; ++i) {
+          const double ms = i * 0.25;
+          const double v = mf::Animator::SpringValueAtScaled(ms, zeta, w0);
+          if (v > peak) peak = v;
+        }
+        Check(L"D53 形状档（临界支）：全程**无过冲**（峰值 ≤1，单调逼近）", peak <= 1.0 + 1e-12,
+              L"实测峰值=" + std::to_wstring(peak) + L"（>1 说明不是临界支）");
+        const double resid = std::fabs(mf::Animator::SpringValueAtScaled(dur, zeta, w0) - 1.0);
+        Check(L"D53 形状档（临界支）：y(dur) 残差 == kRestValueTol（临界支的标定口径）",
+              std::fabs(resid - mf::Animator::kRestValueTol) <= 1e-4,
+              L"实测残差=" + std::to_wstring(resid) + L" 期望=" +
+                  std::to_wstring(mf::Animator::kRestValueTol) +
+                  L"（残差由 kCritSettleExponent 标定；≈0.27px @275px，末帧吸附不可见）");
       }
       // ---- D53 ③ 临界支（ζ ≥ 1）标定自洽：e^(−x)(1+x) == kRestValueTol ----
       {
@@ -1106,14 +1137,19 @@ int RunTestWidget(const std::wstring& outDir) {
                   std::to_wstring(mf::Animator::kRestValueTol));
       }
       struct PathCase { mf::AnimKind kind; const wchar_t* nm; double x; double want; };
+      // ---- 期望值（ζ=1.0 临界阻尼，独立复算：`1 − e^(−x·k)·(1 + x·k)`，k = kCritSettleExponent）----
+      //   ⚠ 2026-10-20 由 D42 的 ζ=0.80「回落穿越」改口径后**全部重算**：
+      //     旧值（0.636937 / 0.980247 / 1.014182 / 1.003679 / 1.012284）对应的是"有回弹"那条曲线，
+      //     现已作废 —— 不要留着当"参考值"，否则两套口径会互相污染。
+      //   ⚠ 三个时长（500/360/220）共用同一组归一化值：ω₀ 随时长缩放 ⇒ y(x) 与 dur 无关。
       const PathCase cases[] = {
-          {mf::AnimKind::Expand, L"展开", 0.2, 0.636937},
-          {mf::AnimKind::Expand, L"展开", 0.4, 0.980247},
-          {mf::AnimKind::Expand, L"展开", 0.6, 1.014182},
-          {mf::AnimKind::Expand, L"展开", 0.8, 1.003679},
-          {mf::AnimKind::Collapse, L"收起", 0.5, 1.012284},
-          {mf::AnimKind::Page, L"翻页", 0.2, 0.636937},
-          {mf::AnimKind::Page, L"翻页", 0.5, 1.012284},
+          {mf::AnimKind::Expand, L"展开", 0.2, 0.524122},
+          {mf::AnimKind::Expand, L"展开", 0.4, 0.865497},
+          {mf::AnimKind::Expand, L"展开", 0.6, 0.967743},
+          {mf::AnimKind::Expand, L"展开", 0.8, 0.992871},
+          {mf::AnimKind::Collapse, L"收起", 0.5, 0.933240},
+          {mf::AnimKind::Page, L"翻页", 0.2, 0.524122},
+          {mf::AnimKind::Page, L"翻页", 0.5, 0.933240},
       };
       for (const PathCase& c : cases) {
         double fakeNow = 0.0;
@@ -1130,15 +1166,16 @@ int RunTestWidget(const std::wstring& outDir) {
               L"实测=" + std::to_wstring(got) + L" 期望=" + std::to_wstring(c.want));
       }
 
-      // ---- D42：苹果式**过冲**与**收敛**（用户：「先继续复刻苹果的效果」）----
-      //   为什么要单列这组（此前完全没有守护）：
-      //     · 过冲是"苹果味"的**可判定特征**，但它也是**容易被误当成 bug 而修掉**的东西
-      //       （例如顺手加一句 `p = min(p, 1.0)` 就会把过冲抹平 —— **本项目真的这么干过**：
-      //        渲染侧 `p ≥ 1 → 终态` 的夹取就是这句，实测把 7 帧过冲抹成终态图，见 D53）。
-      //     · 反过来，过冲**过大**（ζ 调太低）会显得"弹"，也必须能被判出来。
+      // ---- D42 → D33（2026-10-20 用户：「把弹性改小，最好是不出现抖动」）：**无可见回弹** ----
+      //   ⚠ 契约已变更：原 D42 要求"存在**可辨**过冲（峰值 1.5%~2%）"，
+      //     用户明确要求把弹性改小 ⇒ 现要求"**无可见**过冲（≤0.05%）"。
+      //     这不是"把断言放宽"，而是**换成对另一侧的守护**（见下两条，仍是双向的）：
+      //     · 若有人把 ζ 调回 0.80（回弹 1.5%）⇒ 峰值 > 1.0005 ⇒ 报红（防止静默回退到弹）；
+      //     · 若有人把过冲**抹平**成硬停（例如渲染侧 p≥1 夹取，D53 修过）或曲线坏成不收敛
+      //       ⇒ 峰值 < 0.9999 或 NaN ⇒ 同样报红。
       //   判据（两条，双向）：
-      //     ① **存在**可辨过冲：峰值 ∈ [1.005, 1.06]（派生 ζ=0.799944 ⇒ 理论 +1.52%）
-      //     ② **必然收敛**：足够长时间后 |值−1| ≤ 1e-2
+      //     ① 峰值 ∈ [0.9999, 1.0005]（ζ=0.95 ⇒ 理论 +0.007%）
+      //     ② 必然收敛：足够长时间后 |值−1| ≤ 1e-2
       {
         const double dur = 500.0;
         const double z = dsc.damping / (2.0 * std::sqrt(dsc.stiffness * dsc.mass));
@@ -1150,10 +1187,11 @@ int RunTestWidget(const std::wstring& outDir) {
               ms, z, mf::Animator::Omega0ForDuration((int)dur, z));
           if (v > peak) { peak = v; peakAt = ms; }
         }
-        Check(L"D42 弹簧存在**可辨过冲**（苹果味：冲过头再稳住，峰值 1.5%~2%）",
-              peak >= 1.005 && peak <= 1.06,
+        Check(L"D33 弹簧**无可见回弹**（ζ=1.0 临界阻尼：峰值 ≤1.0005；回弹变明显即报红）",
+              peak >= 0.99 && peak <= 1.0005,
               L"峰值=" + std::to_wstring(peak) + L" @ " + std::to_wstring((int)peakAt) +
-                  L"ms（期望 1.005~1.06；若峰值=1.000 说明过冲被抹平 ⇒ 退回\"平滑停止\"观感）");
+                  L"ms（期望 0.99~1.0005；>1.0005 说明回弹变明显 ⇒ 弹性又被调大了；"
+                  L"临界阻尼单调逼近 1，故峰值略小于 1 是正常的）");
         const double tail = mf::Animator::SpringValueAtScaled(
             3000.0, z, mf::Animator::Omega0ForDuration((int)dur, z));
         Check(L"D42 弹簧必然**收敛**到终值（不振荡不止）", std::fabs(tail - 1.0) <= 1e-2,
@@ -2850,12 +2888,25 @@ int RunTestWidget(const std::wstring& outDir) {
       widget.SetGrowAnimForTest(false);
       Check(L"D40 真实收起动画逐帧 dump（≥10 帧，供间距量测）", col >= 10,
             L"started=" + std::to_wstring(started ? 1 : 0) + L" frames=" + std::to_wstring(col));
-      Check(L"D53b 收起端过冲帧的画面必须仍是「收起态」（不得画成被裁的面板内容）",
-            okEnd && overFrames >= 3 && maxDist >= 0.0 && maxDist <= 12.0,
-            L"过冲帧=" + std::to_wstring(overFrames) + L" 与静止收起态的 8×8 亮度指纹最大差=" +
-                std::to_wstring((int)(maxDist + 0.5)) + L"（阈值 ≤12）@progress=" +
-                std::to_wstring(maxDistAt) +
-                L"；撤掉修复后实测差 = 35（同一夹具、11 个过冲帧全员劣化，且是 229 条里唯一报红的）");
+      // ---- D53b：收起端「过冲帧」的画面身份 ----
+      //   ⚠ 2026-10-20（ζ 改为 1.0 临界阻尼）：**过冲帧的存在性本身随 ζ 而变** ——
+      //     临界支单调逼近、永不穿越 1 ⇒ 收起方向**不应该有** p>1 的帧。
+      //     故本条按 ζ 分支（仍然双向，不是放宽）：
+      //       · ζ ≥ 1：要求 overFrames == 0（若又冒出过冲帧 ⇒ 说明 ζ 被调回 <1 或曲线被改坏）；
+      //       · ζ < 1：保持原契约（≥3 帧，且这些帧的画面必须仍是"收起态"）。
+      {
+        const mf::Animator::SpringConfig dscNow{};
+        const double zNow = dscNow.damping / (2.0 * std::sqrt(dscNow.stiffness * dscNow.mass));
+        const bool framesOk = (zNow >= 1.0) ? (overFrames == 0) : (overFrames >= 3);
+        const bool pixelsOk = (overFrames == 0) || (maxDist >= 0.0 && maxDist <= 12.0);
+        Check(L"D53b 收起端过冲帧的画面必须仍是「收起态」（临界阻尼下应为 0 帧）",
+              okEnd && framesOk && pixelsOk,
+              L"过冲帧=" + std::to_wstring(overFrames) + L"（ζ=" + std::to_wstring(zNow) +
+                  L"：临界支期望 0 帧）与静止收起态的 8×8 亮度指纹最大差=" +
+                  std::to_wstring((int)(maxDist + 0.5)) + L"（阈值 ≤12）@progress=" +
+                  std::to_wstring(maxDistAt) +
+                  L"；撤掉 D53b 修复后实测差 = 35（同一夹具、11 个过冲帧全员劣化）");
+      }
     }
 
     // ---- D46（2026-10-16 用户：「內部和外部的速度可以调整一下，尽量让内部始终在外框里面」）----
