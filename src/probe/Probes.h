@@ -93,4 +93,12 @@ int RunSaveLoop(const std::wstring& dir);
 //   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-settings-break`）= 门禁 0。
 int RunTestSettings(const std::wstring& outDir, bool injectBreak = false);
 
+// ---- B7a-1（抓帧常驻化 · M4-1a）----
+// --test-capture=<目录>：B7a-1 五条验收的机器可判部分 ——
+//   ① S1 成本拆分（96×96 / 580×492 的 copy/map 分段计时）；
+//   ② 静止零帧、变化出帧（帧内容 = 标记窗颜色）；③ 自反馈 A/B（WDA_EXCLUDEFROMCAPTURE）；
+//   ④ Suspend/Resume 与 ACCESS_LOST 重建；⑤ 跨屏拆分纯函数（合成布局矩阵）。
+//   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-capture-break`）= 门禁 0。
+int RunTestCapture(const std::wstring& outDir, bool injectBreak = false);
+
 }  // namespace mf

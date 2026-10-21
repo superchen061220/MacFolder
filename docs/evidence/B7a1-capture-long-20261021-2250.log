@@ -1,0 +1,73 @@
+# B7a-1 长时采样（CPU / 工作集 / 帧统计）  2026-10-21 22:50:25
+exe sha256 = 5D5248377659AA7E2E41895482BF7DAC560FA239F90500BB476E33F26D9EC14C
+
+退出码 = 0 · 墙钟 16.7s · 采样 33 点
+CPU 均值 = 3.27% · 工作集峰值 = 41.61 MB
+允许差异区域：CPU/工作集随机器负载与动态壁纸变化，不设跨机器期望值
+--- 采样序列（每 0.5s）---
+  t=    0s  ws= 11.01 MB  cpu=16 ms
+  t=  0.5s  ws= 34.68 MB  cpu=141 ms
+  t=    1s  ws= 34.68 MB  cpu=172 ms
+  t=  1.5s  ws= 19.14 MB  cpu=234 ms
+  t=    2s  ws=  38.4 MB  cpu=312 ms
+  t=  2.5s  ws= 27.33 MB  cpu=375 ms
+  t=  3.1s  ws= 40.78 MB  cpu=422 ms
+  t=  3.6s  ws= 40.78 MB  cpu=438 ms
+  t=  4.1s  ws= 40.78 MB  cpu=469 ms
+  t=  4.6s  ws= 41.58 MB  cpu=469 ms
+  t=  5.1s  ws= 41.59 MB  cpu=484 ms
+  t=  5.6s  ws= 41.52 MB  cpu=484 ms
+  t=  6.1s  ws= 41.52 MB  cpu=484 ms
+  t=  6.6s  ws= 41.54 MB  cpu=484 ms
+  t=  7.1s  ws= 41.54 MB  cpu=500 ms
+  t=  7.6s  ws= 41.61 MB  cpu=500 ms
+  t=  8.1s  ws= 41.61 MB  cpu=516 ms
+  t=  8.6s  ws= 41.54 MB  cpu=516 ms
+  t=  9.1s  ws= 41.34 MB  cpu=516 ms
+  t=  9.6s  ws= 41.28 MB  cpu=516 ms
+  t= 10.1s  ws= 41.28 MB  cpu=531 ms
+  t= 10.6s  ws= 41.28 MB  cpu=531 ms
+  t= 11.1s  ws= 41.28 MB  cpu=531 ms
+  t= 11.6s  ws= 41.28 MB  cpu=531 ms
+  t= 12.2s  ws= 41.28 MB  cpu=531 ms
+  t= 12.7s  ws= 41.28 MB  cpu=531 ms
+  t= 13.2s  ws= 41.29 MB  cpu=547 ms
+  t= 13.7s  ws= 41.29 MB  cpu=562 ms
+  t= 14.2s  ws= 24.88 MB  cpu=562 ms
+  t= 14.7s  ws= 24.88 MB  cpu=562 ms
+  t= 15.2s  ws= 24.88 MB  cpu=562 ms
+  t= 15.7s  ws= 24.88 MB  cpu=562 ms
+  t= 16.2s  ws= 24.88 MB  cpu=562 ms
+
+--- 判定表摘要 ---
+  OK   环境段：出帧被限到 ≤30fps（隐私上限）  frames=2
+  OK   退订后 duplication 立即释放（隐私：无订阅者不抓）  outputs=0
+  OK   夹具：标记窗 A + 驱动窗 B 创建
+  OK   S1 96×96 成本可测
+  OK   S1 580×492 成本可测
+  OK   S1 580×492 拷贝+回读 p95 ≤ 8ms（60fps 预算的一半）  0.20 ms
+  OK   跨屏：跨两块屏拆成 2 段且偏移正确  n=2
+  OK   跨屏：完全在副屏 → 1 段且 output=1
+  OK   跨屏：完全在桌面外 → 0 段
+  OK   跨屏：负坐标副屏 + 跨屏 → 2 段且第一段 dst 从 0 开始  n=2
+  OK   跨屏：重叠布局不丢段（按 output 顺序各出一段）  n=2
+  OK   跨屏：空区域 → 0 段
+  OK   服务 Start
+  OK   订阅成功（并集区域）
+  OK   静止段：1.5s 出帧 ≤ 45（30fps 上限 + 余量）  delta=43
+  SKIP 静止零帧：本机动态壁纸使桌面不成段静止 ⇒ 该项不可判定（改判限频上限 + 退订释放）
+  OK   桌面变化 → 1.2s 内出帧  delta=5
+  OK   帧内容 = 驱动窗绿色  rgb=(0,255,0)
+  OK   自反馈 A 组（未排除）能拍到品红  n=9216
+  OK   SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 成功
+  OK   自反馈 B 组（已排除）品红 = 0  n=0
+  OK   Suspend 后变化不再出帧  delta=0
+  OK   Resume 后恢复出帧  delta=5
+  OK   强制丢弃 duplication → 重建计数 +1  before=1 after=2
+  OK   重建后仍能出帧  delta=5
+  OK   长时：3s 出帧 ≤ 90（30fps 上限 + 余量）  frames=86
+  OK   长时：变化 3s 来帧 ≥3  frames=89
+       统计：delivered=285 acquired=291 timeouts=0 skipped=0 rebuilds=2
+       平均：acquire=0.18ms copy=0.00ms map=0.85ms max=8.68ms
+  OK   服务空闲（无订阅）2s CPU ≤ 0.5%（A4 预算）  0.00%
+  # 汇总: checks=27 fail=0
