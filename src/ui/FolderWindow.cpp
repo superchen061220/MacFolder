@@ -1137,6 +1137,26 @@ FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) 
   return HitPart::None;
 }
 
+FolderWindow::MenuKind FolderWindow::MenuKindForPoint(POINT ptScreen, int* cellIndex) const {
+  int cell = -1;
+  const HitPart part = HitTestPart(ptScreen, &cell);
+  if (cellIndex) *cellIndex = cell;
+  switch (part) {
+    case HitPart::Cell:
+      return MenuKind::Item;
+    case HitPart::Panel:
+      // 展开态的空白/圆角内部：面板级操作
+      return MenuKind::Panel;
+    case HitPart::IconTile:
+      // 收起态图标块：UI-v8 §5 明确「与面板菜单同源」（否则"设置/新建/退出"在收起态没有入口，
+      //   A24 的三入口也就少了一个）
+      return MenuKind::Panel;
+    case HitPart::None:
+    default:
+      return MenuKind::None;
+  }
+}
+
 bool FolderWindow::HitTest(POINT ptScreen) const {
   if (!hwnd_) return false;
   RECT r = rect();
@@ -1476,16 +1496,17 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ClientToScreen(hwnd_, &pt);
       int cell = -1;
-      const HitPart part = HitTestPart(pt, &cell);
-      if (part == HitPart::Panel) {
-        // B6：面板空白处（展开态）→ 面板菜单 7 项（设计-v6 §3）
+      const MenuKind kind = MenuKindForPoint(pt, &cell);
+      if (kind == MenuKind::Panel) {
+        // 展开态空白 / 收起态图标块 → 面板菜单（设计-v6 §3 / UI-v8 §5）
         const int id = ShowPanelMenu();
         if (id != kPanelMenuNone) InvokePanelMenuItem(id);
         return 0;
       }
-      if (part != HitPart::Cell && part != HitPart::IconTile) return 0;
-      const int id = ShowItemMenu(part == HitPart::Cell ? cell : -1);
-      if (id != kMenuNone) InvokeMenuItem(part == HitPart::Cell ? cell : -1, id);
+      if (kind == MenuKind::Item) {
+        const int id = ShowItemMenu(cell);
+        if (id != kMenuNone) InvokeMenuItem(cell, id);
+      }
       return 0;
     }
     case WM_WINDOWPOSCHANGED: {

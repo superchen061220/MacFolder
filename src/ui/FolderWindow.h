@@ -653,6 +653,11 @@ class FolderWindow {
     kPanelMenuExit,           // 退出
   };
   static const std::vector<std::wstring>& PanelMenuLabels();   // 顶层 7 项，顺序即菜单顺序
+  // B6b：右键菜单的分派规则（**可判定**，不再埋在 WndProc 的 if 链里）
+  //   展开态：格 → 条目菜单；空白/外框内 → 面板菜单
+  //   收起态：图标块 → **面板菜单**（UI-v8 §5：「与面板菜单同源」，保证"设置/新建/退出"可用）
+  enum class MenuKind { None, Item, Panel };
+  MenuKind MenuKindForPoint(POINT ptScreen, int* cell = nullptr) const;
   void SetPanelMenuHook(std::function<void(int)> f) { panelMenu_ = std::move(f); }
   int ShowPanelMenu();   // 弹出并返回所选 id（排序子项直接返回 kPanelMenuSortBy*）
   // 执行面板菜单动作。返回 false = 该 id 不被本窗口接受（由调用方决定是否报错）

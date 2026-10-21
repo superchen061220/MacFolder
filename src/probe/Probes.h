@@ -83,4 +83,14 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak = false);
 // --save-loop=<目录>：A5 的子进程模式（无限原子写，等父进程强杀）。
 int RunSaveLoop(const std::wstring& dir);
 
+// ---- B6b（设置面板 · M3d）----
+// --test-settings=<目录>：A24 的机器可判部分 ——
+//   ① 三组/九行的**结构与文案**（逐行对照 UI-v8 §5.1 A 表，含四处"写而不读"提示）；
+//   ② 逐字段读写往返 + 落盘（改即落盘）+ 重启保持；
+//   ③ `glassStrength` 0–100 ↔ 0–1 的**唯一换算点**（越界收窄）；
+//   ④ 定位：4 角 × 工作区矩阵，窗口完整可见（先右侧、再左翻、最后 clamp）；
+//   ⑤ 三入口：托盘 / 面板菜单 / 收起态图标（右键菜单分派 = 面板菜单）。
+//   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-settings-break`）= 门禁 0。
+int RunTestSettings(const std::wstring& outDir, bool injectBreak = false);
+
 }  // namespace mf

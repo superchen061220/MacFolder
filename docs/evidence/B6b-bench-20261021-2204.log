@@ -1,0 +1,37 @@
+# 证据: B6b-bench
+命令: pwsh -NoProfile -File tools/bench.ps1 -Seconds 5 -Tag B6b
+环境: PowerShell 7.6.7 / Microsoft Windows 11 专业工作站版 Insider Preview
+时间: 2026-10-21 22:04
+--- 原始输出开始 ---
+## 帧时（A3 初测）
+test-widget exit=0
+widget 自证: checks=260 fail=0
+  OK   帧时统计已采集
+  OK   超预算帧比例 < 20%（开发机负载放宽）  over=0/27
+
+## CPU / 工作集（A4 初测，3 文件夹 × 30 项，采样 5s × 2 工况）
+夹具: C:\Users\19155\AppData\Local\Temp\mf-bench-fix-f5c52954\folders.json（3 文件夹 × 30 项）
+
+### 工况: 收起态
+  t=1ms ws=33.62MB cpuMs=234.4
+  t=1019ms ws=33.62MB cpuMs=234.4
+  t=2019ms ws=33.62MB cpuMs=234.4
+  t=3019ms ws=33.62MB cpuMs=234.4
+  t=4019ms ws=33.62MB cpuMs=234.4
+  汇总[收起态]: 采样 5.0s · CPU 均值 0% · 工作集峰值 33.62 MB
+  A4[收起态]: CPU 在预算内（<0.5%）
+  A4[收起态]: 工作集在预算内（<40MB）
+
+### 工况: 展开态
+  t=0ms ws=43.39MB cpuMs=328.1
+  t=1001ms ws=43.39MB cpuMs=328.1
+  t=2008ms ws=43.39MB cpuMs=328.1
+  t=3008ms ws=43.39MB cpuMs=328.1
+  t=4009ms ws=43.39MB cpuMs=328.1
+  汇总[展开态]: 采样 5.0s · CPU 均值 0% · 工作集峰值 43.39 MB
+  A4[展开态]: CPU 在预算内（<0.5%）
+  注意[展开态]: 工作集超过 A4 预算 40MB
+--- 原始输出结束 ---
+结论: pass（采样完成；A3/A4 的**结论**以干净环境复测为准，本脚本只负责把数采回来）
+允许差异区域: CPU / 工作集随机器负载变化，不设跨机器一致的期望值
+已知限制: 帧时数据来自 test-widget 自证（动画期间）；常驻进程的空转 CPU 受本机负载影响

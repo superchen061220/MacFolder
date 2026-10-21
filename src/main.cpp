@@ -38,6 +38,7 @@
 #include "shell/LaunchService.h"
 #include "ui/FolderWindow.h"
 #include "ui/LayoutEngine.h"
+#include "ui/SettingsWindow.h"
 
 #pragma comment(lib, "shell32.lib")
 
@@ -69,9 +70,16 @@ struct AppState {
   HWND trayWnd = nullptr;
   bool hotkeyRegistered = false;
   bool trialMode = false;
+  // B6b：设置面板（懒创建：三个入口共用一个窗口）
+  std::unique_ptr<mf::SettingsWindow> settings;
+  size_t settingsAnchor = 0;   // 以哪个挂件的锚点定位（最近一次打开它的那个）
 };
 
 AppState* g_app = nullptr;
+
+// 前向声明（CreateWidget 的菜单钩子会用到；定义在下方）
+void ShowSettings(AppState* app, size_t anchorIndex);
+void ApplySettingsChange(AppState* app, const std::wstring& what);
 
 std::wstring LogDirForApp() {
   // 日志与配置同根（%APPDATA%\MacFolder\），便于排障时对齐
@@ -401,11 +409,7 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
         OpenDataDir(app->trayWnd);
         break;
       case mf::FolderWindow::kPanelMenuSettings:
-        MessageBoxW(app->trayWnd,
-                    L"设置面板随 B6b 交付（下一批）。\n\n"
-                    L"当前可直接编辑：\n%APPDATA%\\MacFolder\\folders.json 的 settings 段。\n"
-                    L"改完重启生效（热键与自启在启动时读取）。",
-                    L"MacFolder 设置", MB_OK | MB_ICONINFORMATION);
+        ShowSettings(app, index);
         break;
       case mf::FolderWindow::kPanelMenuExit:
         PostQuitMessage(0);
@@ -498,11 +502,71 @@ void RegisterGlobalHotkey(AppState* app) {
     return;
   }
   // 冲突：**不静默失败**（设计-v6 §7.10）
+  // B6b：面板已交付 ⇒ 提示必须指向可点的入口，不能再让用户手改 folders.json
+  //   （旧文案"设置面板随 B6b 交付"在 B6b 之后就是错话，见 known-issues §61）。
   const std::wstring msg = L"全局热键 " + mf::FormatHotkey(spec) +
-                           L" 被其它程序占用。请改 %APPDATA%\\MacFolder\\folders.json 里的 "
-                           L"settings.hotkey（设置面板随 B6b 交付）。";
+                           L" 被其它程序占用。请打开「设置 → 行为 → 全局热键」换一个组合键"
+                           L"（点「录制」按一次即可，改完立即重新注册）。";
   mf::Log::Error(L"热键: 注册失败（被占用）: " + mf::FormatHotkey(spec));
   if (app->tray.created()) app->tray.ShowBalloon(L"热键冲突", msg);
+}
+
+void ReRegisterHotkey(AppState* app) {
+  if (!app || !app->trayWnd) return;
+  if (app->hotkeyRegistered) {
+    UnregisterHotKey(app->trayWnd, 1);
+    app->hotkeyRegistered = false;
+  }
+  RegisterGlobalHotkey(app);
+}
+
+// 设置面板的每一次改动：先落盘，再应用有副作用的字段（热键 / 自启）。
+//   为什么副作用放在这里而不是面板里：面板不认识注册表与消息窗口（依赖方向单向）。
+void ApplySettingsChange(AppState* app, const std::wstring& what) {
+  if (!app) return;
+  Persist(app, (L"设置:" + what).c_str());
+  if (what == L"hotkey") {
+    ReRegisterHotkey(app);
+    if (!app->hotkeyRegistered) {
+      app->tray.ShowBalloon(L"热键冲突",
+                            L"新热键被其它程序占用。请换一个组合键（面板里可重新录制）。");
+    }
+  } else if (what == L"autostart") {
+    std::wstring err;
+    if (!mf::Autostart::SetEnabled(app->store.cfg.settings.autostart, &err)) {
+      mf::Log::Error(L"设置: 自启应用失败 " + err);
+    }
+  }
+  mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
+}
+
+// 三个入口（托盘「设置」/ 面板右键「设置」/ 收起态图标右键「设置」）都走这里
+void ShowSettings(AppState* app, size_t anchorIndex) {
+  if (!app) return;
+  if (!app->settings) {
+    app->settings = std::make_unique<mf::SettingsWindow>();
+    mf::SettingsWindow::Deps d;
+    d.store = &app->store;
+    d.onChanged = [app](const std::wstring& what) { ApplySettingsChange(app, what); };
+    d.onOpenDataDir = [app]() { OpenDataDir(app->trayWnd); };
+    if (!app->settings->Create(GetModuleHandleW(nullptr), std::move(d))) {
+      mf::Log::Error(L"设置面板创建失败");
+      app->settings.reset();
+      return;
+    }
+  }
+  app->settingsAnchor = (anchorIndex < app->widgets.size()) ? anchorIndex : 0;
+  RECT anchor{};
+  UINT dpi = mf::SystemDpi();
+  if (app->settingsAnchor < app->widgets.size() && app->widgets[app->settingsAnchor]) {
+    anchor = app->widgets[app->settingsAnchor]->rect();
+    dpi = mf::DpiForWindow(app->widgets[app->settingsAnchor]->hwnd());
+  } else {
+    const RECT work = mf::WorkAreaForPoint(POINT{0, 0});
+    anchor = RECT{work.left + 260, work.top + 300, work.left + 356, work.top + 396};
+  }
+  const RECT work = mf::WorkAreaForPoint(POINT{anchor.left, anchor.top});
+  app->settings->ShowAt(anchor, work, dpi);
 }
 
 void HandleAppCmd(AppState* app, AppCmd cmd) {
@@ -521,9 +585,7 @@ void HandleAppCmd(AppState* app, AppCmd cmd) {
       AddFolderFromUi(app);
       break;
     case AppCmd::Settings:
-      MessageBoxW(app->trayWnd,
-                  L"设置面板随 B6b 交付（下一批）。\n当前可编辑 folders.json 的 settings 段。",
-                  L"MacFolder 设置", MB_OK | MB_ICONINFORMATION);
+      ShowSettings(app, 0);
       break;
     case AppCmd::About:
       ShowAbout(app->trayWnd);
@@ -553,7 +615,7 @@ void HandleTrayCommand(UINT cmd) {
       AddFolderFromUi(app);
       break;
     case mf::TrayHost::kMenuSettings:
-      HandleAppCmd(app, AppCmd::Settings);
+      ShowSettings(app, 0);
       break;
     case mf::TrayHost::kMenuAbout:
       ShowAbout(app->trayWnd);
@@ -736,6 +798,7 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
   // ⚠ 必须在返回前停掉并 join 管道线程（B1 复检：否则 std::terminate → 0xC0000409）
   mf::SingleInstance::StopServer();
   if (app.hotkeyRegistered) UnregisterHotKey(app.trayWnd, 1);
+  if (app.settings) app.settings->Destroy();
   app.tray.Remove();
   for (auto& w : app.widgets) {
     if (w) w->Destroy();
@@ -808,6 +871,11 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunTestApp(cl.Get(L"test-app", L"app-out"), cl.Has(L"test-app-break"));
   } else if (cl.Has(L"test-app-break")) {
     rc = mf::RunTestApp(cl.Get(L"test-app-break", L"app-break-out"), true);
+  } else if (cl.Has(L"test-settings")) {
+    rc = mf::RunTestSettings(cl.Get(L"test-settings", L"settings-out"),
+                             cl.Has(L"test-settings-break"));
+  } else if (cl.Has(L"test-settings-break")) {
+    rc = mf::RunTestSettings(cl.Get(L"test-settings-break", L"settings-break-out"), true);
   } else if (cl.Has(L"test-crash")) {
     rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
   } else if (cl.Has(L"test-crash-break")) {
@@ -833,9 +901,10 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --no-anim               显式关闭展开/收起动画");
     mf::Log::Info(L"  --config=<路径>         夹具/诊断：指定配置文件（默认 %APPDATA%\\MacFolder\\folders.json）");
     mf::Log::Info(L"  --expand-all            诊断：启动后把全部面板展开（A4 展开态采样）");
+    mf::Log::Info(L"  --test-settings=<目录>  B6b：设置面板逐字段往返 + 定位 clamp + 三入口；可加 --test-settings-break");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
-    mf::Log::Info(L"MacFolder B6 (schema 2 full) build 0.2.0");
+    mf::Log::Info(L"MacFolder B6 + B6b (schema 2 full, settings panel) build 0.3.0");
   } else {
     rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"),
                 cl.Get(L"autostart", L""), cl.Get(L"config", L""), cl.Has(L"expand-all"));

@@ -1,0 +1,400 @@
+// MacFolder · probe/ProbeSettings.cpp
+// B6b（2026-10-21）验收探针：`--test-settings=<目录>`
+//
+// 覆盖 A24 的**机器可判**部分（人工部分 = 截图矩阵与"哪一行别扭"的试用反馈）：
+//   ① 三组 / 九行的结构与文案：逐行对照 UI-v8 §5.1 A 表；四处"写而不读"必须带提示；
+//   ② 逐字段读写往返 + **改即落盘**（每次改动后立刻重新 Load 校验）+ 重启保持；
+//   ③ `glassStrength` 的 0–100 ↔ 0–1 **唯一换算点**（含越界收窄）；
+//   ④ 定位矩阵：锚点在四角/边缘时，窗口始终完整落在 rcWork 内（先右侧、再左翻、最后 clamp）；
+//   ⑤ 三入口：托盘 6 项里有"设置"、面板 7 项里有"设置"、收起态图标右键的菜单分派 = **面板菜单**
+//      （这条同时钉住 UI-v8 §5「收起态与面板菜单同源」）。
+//
+// 纪律：不注入键鼠（点击走 `ClickAt`，与产品 WM_LBUTTONDOWN 同一条路径）；
+//       不写真实配置（沙箱目录）；不动注册表（自启只改内存字段，落盘由回调负责）。
+// 退出码：0 = 全过；2 = 有 FAIL。`--test-settings-break` = 门禁 0（故意把期望改错）。
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "app/TrayHost.h"
+#include "common/Log.h"
+#include "common/Util.h"
+#include "config/ConfigStore.h"
+#include "probe/Probes.h"
+#include "ui/FolderWindow.h"
+#include "ui/SettingsWindow.h"
+
+namespace mf {
+namespace {
+
+int g_bad = 0;
+int g_checks = 0;
+std::wstring g_table;
+
+void Row(const std::wstring& s) { g_table += s + L"\n"; }
+
+void Check(const std::wstring& name, bool cond, const std::wstring& detail = L"") {
+  ++g_checks;
+  if (cond) {
+    Row(L"OK   " + name + L"  " + detail);
+  } else {
+    ++g_bad;
+    Row(L"FAIL " + name + L"  " + detail);
+  }
+  Log::Info((cond ? L"[b6b] OK   " : L"[b6b] FAIL ") + name + L" " + detail);
+}
+
+bool WriteReport(const std::wstring& dir, const std::wstring& file, const std::wstring& text) {
+  CreateDirectoryW(dir.c_str(), nullptr);
+  const std::wstring path = dir + L"\\" + file;
+  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    Log::Error(std::wstring(L"[b6b] 报告写不出来: ") + LastErrorText() + L"  path=" + path);
+    return false;
+  }
+  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0,
+                                        nullptr, nullptr);
+  std::string u8((size_t)(bytes > 0 ? bytes : 0), '\0');
+  if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), u8.data(), bytes,
+                                     nullptr, nullptr);
+  DWORD w = 0;
+  const BOOL ok = WriteFile(h, u8.data(), (DWORD)u8.size(), &w, nullptr);
+  CloseHandle(h);
+  return ok && w == u8.size();
+}
+
+std::wstring MakeSandbox(const wchar_t* tag) {
+  wchar_t tmp[MAX_PATH]{};
+  GetTempPathW(MAX_PATH, tmp);
+  wchar_t buf[MAX_PATH]{};
+  _snwprintf_s(buf, _TRUNCATE, L"%smf-b6b-%s-%lu-%lld", tmp, tag, GetCurrentProcessId(),
+               (long long)GetTickCount64());
+  CreateDirectoryW(buf, nullptr);
+  return buf;
+}
+
+bool RectInside(const RECT& r, const RECT& outer) {
+  return r.left >= outer.left && r.top >= outer.top && r.right <= outer.right &&
+         r.bottom <= outer.bottom;
+}
+
+// 展开态里找一个"落在条目格上"的点（供右键分派断言用；没有公开的格矩形读数）
+bool FindCellPoint(FolderWindow* w, POINT* out) {
+  const RECT r = w->rect();
+  for (int y = r.top; y < r.bottom; y += 6) {
+    for (int x = r.left; x < r.right; x += 6) {
+      if (w->HitTestPart(POINT{x, y}) == FolderWindow::HitPart::Cell) {
+        if (out) *out = POINT{x, y};
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
+  g_bad = 0;
+  g_checks = 0;
+  g_table.clear();
+  const std::wstring dir = outDir.empty() ? L"settings-out" : outDir;
+  CreateDirectoryW(dir.c_str(), nullptr);
+  Log::Info(L"test-settings 开始，输出目录: " + dir + (injectBreak ? L"（破坏模式）" : L""));
+  g_table += L"# B6b test-settings 判定表（A24：三组结构 / 逐字段往返 / 定位 clamp / 三入口）\n";
+  if (injectBreak) g_table += L"> 破坏模式：故意把面板宽度写错（396 → 400），用于证明判定表会红\n";
+
+  const std::wstring sandbox = MakeSandbox(L"settings");
+  const std::wstring cfgPath = sandbox + L"\\folders.json";
+  ConfigStore store;
+  store.path = cfgPath;
+  std::wstring err;
+  store.Load(&err);
+
+  int changed = 0;
+  int openedDir = 0;
+  SettingsWindow win;
+  SettingsWindow::Deps deps;
+  deps.store = &store;
+  deps.onChanged = [&store, &changed, &err](const std::wstring&) {
+    ++changed;
+    store.SaveAtomic(&err);   // 与 main 的"改即落盘"同一条语义
+  };
+  deps.onOpenDataDir = [&openedDir]() { ++openedDir; };
+  const bool created = win.Create(GetModuleHandleW(nullptr), std::move(deps));
+  Check(L"B6b 设置窗口创建", created);
+  if (!created) {
+    WriteReport(dir, L"B6b-test-settings.md", g_table);
+    return 2;
+  }
+
+  // ---- ① 结构：3 组 / 9 行 / 四处"写而不读" ----
+  {
+    const auto& groups = SettingsWindow::GroupTitles();
+    Check(L"A24 分组 = 3 组（外观/行为/数据）",
+          groups.size() == 3 && groups[0] == L"外观" && groups[1] == L"行为" &&
+              groups[2] == L"数据");
+    const auto& labels = SettingsWindow::RowLabels();
+    const wchar_t* want[] = {L"主题", L"折射强度", L"默认网格容量", L"启动后收起", L"全局热键",
+                             L"开机自启", L"同类工具共存提示", L"数据目录", L"便携模式"};
+    Check(L"A24 行数 = 9（导出/导入按 F12 不渲染）", labels.size() == 9,
+          L"n=" + std::to_wstring(labels.size()));
+    for (size_t i = 0; i < labels.size() && i < 9; ++i) {
+      Check(L"A24 行文案[" + std::to_wstring(i) + L"]", labels[i] == want[i], labels[i]);
+    }
+    const bool writeOnlyOk = SettingsWindow::RowIsWriteOnly(0) && SettingsWindow::RowIsWriteOnly(1) &&
+                             SettingsWindow::RowIsWriteOnly(6) && SettingsWindow::RowIsWriteOnly(8) &&
+                             !SettingsWindow::RowIsWriteOnly(2) &&
+                             !SettingsWindow::RowIsWriteOnly(3) &&
+                             !SettingsWindow::RowIsWriteOnly(4) &&
+                             !SettingsWindow::RowIsWriteOnly(5) &&
+                             !SettingsWindow::RowIsWriteOnly(7);
+    Check(L"KI-084 四处「写而不读」被标注（theme/glass/coexist/portable）", writeOnlyOk);
+    bool hintOk = true;
+    for (int i : {0, 1, 6, 8}) hintOk = hintOk && SettingsWindow::RowHints(i).find(L"写而不读") != std::wstring::npos;
+    Check(L"KI-084 提示文案含「写而不读」", hintOk);
+  }
+
+  // ---- 布局与显示 ----
+  RECT anchor{760, 300, 856, 396};
+  RECT work{0, 0, 1920, 1080};
+  win.ShowAt(anchor, work, 96);
+  const RECT wr = win.ComputeWindowRect(anchor, win.windowWidthPxForTest(),
+                                        win.windowHeightPxForTest(), work);
+  Check(L"UI-5 宽 = 396 DIP（96dpi ⇒ 396px）",
+        win.windowWidthPxForTest() == (injectBreak ? 400 : 396),
+        std::to_wstring(win.windowWidthPxForTest()));
+  Check(L"A24 窗口高 = 三组九行的实际累计（>400px）", win.windowHeightPxForTest() > 400,
+        std::to_wstring(win.windowHeightPxForTest()));
+  {
+    bool ordered = true, inside = true;
+    int prevBottom = 0;
+    for (int i = 0; i < win.rowCountForTest(); ++i) {
+      const RECT r = win.rowRectForTest(i);
+      ordered = ordered && r.top >= prevBottom && r.bottom > r.top;
+      inside = inside && r.left >= 0 && r.right <= win.windowWidthPxForTest() &&
+               r.bottom <= win.windowHeightPxForTest();
+      prevBottom = r.bottom;
+    }
+    Check(L"A24 九行自上而下不重叠且都在窗口内", ordered && inside);
+  }
+
+  // ---- 面板自证图（B6b 产出：三组面板截图；浅/深变体待 B7b 主题生效）----
+  {
+    const std::wstring p96 = dir + L"\\B6b-settings-96dpi.png";
+    Check(L"B6b 面板 PNG 导出（96dpi）", win.SavePngForTest(p96), p96);
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    const bool gotAttr = GetFileAttributesExW(p96.c_str(), GetFileExInfoStandard, &fa) != FALSE;
+    const unsigned long long pngSize = gotAttr ? ((unsigned long long)fa.nFileSizeHigh << 32) |
+                                                      fa.nFileSizeLow
+                                                : 0ull;
+    // ⚠ 先算再断言：`Check(name, cond, detail)` 的实参求值顺序未指定，
+    //   把 detail 写成"读 fa"会在 cond 之前被求值 ⇒ 证据里印出 size=0（本轮实测踩到）
+    Check(L"B6b PNG 非空（>10KB）", gotAttr && pngSize > 10240,
+          L"size=" + std::to_wstring(pngSize));
+    const int corner = win.cornerAlphaForTest();
+    Check(L"B6b 圆角外侧透明（(0,0) alpha ≈ 0）", corner >= 0 && corner < 8,
+          L"alpha=" + std::to_wstring(corner));
+    // 150% DPI：尺寸应等比放大（396 → 594）
+    win.ShowAt(anchor, work, 144);
+    Check(L"B6b 150% DPI 宽度等比（594px）",
+          win.windowWidthPxForTest() == (injectBreak ? 600 : 594),
+          std::to_wstring(win.windowWidthPxForTest()));
+    Check(L"B6b 面板 PNG 导出（144dpi）", win.SavePngForTest(dir + L"\\B6b-settings-144dpi.png"));
+    win.ShowAt(anchor, work, 96);   // 回到 96dpi，后续断言按 96 口径
+  }
+
+  // ---- ② 逐字段读写往返（改即落盘）----
+  {
+    changed = 0;
+    Check(L"A24 主题 → light", win.SetValue(SettingsWindow::kRowTheme, 1) &&
+                                   store.cfg.settings.theme == L"light",
+          store.cfg.settings.theme);
+    Check(L"A24 主题 → auto", win.SetValue(SettingsWindow::kRowTheme, 2) &&
+                                  store.cfg.settings.theme == L"auto");
+    Check(L"A24 主题 → dark", win.SetValue(SettingsWindow::kRowTheme, 0) &&
+                                  store.cfg.settings.theme == L"dark");
+    Check(L"A24 网格 → 4x4", win.SetValue(SettingsWindow::kRowGrid, 1) &&
+                                 store.cfg.settings.grid == L"4x4",
+          store.cfg.settings.grid);
+    Check(L"A24 网格 → 5x4", win.SetValue(SettingsWindow::kRowGrid, 2) &&
+                                 store.cfg.settings.grid == L"5x4");
+    Check(L"A24 启动后收起 → on", win.SetValue(SettingsWindow::kRowCollapse, 1) &&
+                                      store.cfg.settings.collapseAfterLaunch);
+    Check(L"A24 自启 → on（仅内存；注册表由 main 的副作用负责）",
+          win.SetValue(SettingsWindow::kRowAutostart, 1) && store.cfg.settings.autostart);
+    Check(L"A24 共存提示 → off", win.SetValue(SettingsWindow::kRowCoexist, 0) &&
+                                     !store.cfg.settings.coexistWarn);
+    Check(L"A24 便携模式 → on", win.SetValue(SettingsWindow::kRowPortable, 1) &&
+                                    store.cfg.settings.portable);
+    Check(L"A24 热键 → Ctrl+Shift+F5", win.SetHotkeyText(L"ctrl+shift+f5") &&
+                                           store.cfg.settings.hotkey == L"Ctrl+Shift+F5",
+          store.cfg.settings.hotkey);
+    Check(L"A24 非法热键被拒绝且不改值", !win.SetHotkeyText(L"Space") &&
+                                            store.cfg.settings.hotkey == L"Ctrl+Shift+F5");
+
+    // 幂等：同值再设一次不应触发落盘回调
+    const int before = changed;
+    Check(L"A24 同值不重复落盘", !win.SetValue(SettingsWindow::kRowTheme, 0) && changed == before);
+
+    // 数据目录行：只读 + 打开目录按钮（走同一条 ClickAt 路径）
+    const RECT rr = win.rowRectForTest(SettingsWindow::kRowDataDir);
+    Check(L"A24 数据目录「打开目录」可点击",
+          win.ClickAt(POINT{rr.right - 10, (rr.top + rr.bottom) / 2}) && openedDir == 1);
+  }
+
+  // ---- ③ glassStrength 的唯一换算点 ----
+  {
+    win.SetValue(SettingsWindow::kRowGlass, 0);
+    Check(L"A24 滑块 0 → 0.0", std::fabs(store.cfg.settings.glassStrength - 0.0) < 1e-9);
+    win.SetValue(SettingsWindow::kRowGlass, 37);
+    Check(L"A24 滑块 37 → 0.37", std::fabs(store.cfg.settings.glassStrength - 0.37) < 1e-9,
+          std::to_wstring(store.cfg.settings.glassStrength));
+    win.SetValue(SettingsWindow::kRowGlass, 100);
+    Check(L"A24 滑块 100 → 1.0", std::fabs(store.cfg.settings.glassStrength - 1.0) < 1e-9);
+    win.SetValue(SettingsWindow::kRowGlass, 260);
+    Check(L"A24 越界收窄到 100 → 1.0", std::fabs(store.cfg.settings.glassStrength - 1.0) < 1e-9);
+    win.SetValue(SettingsWindow::kRowGlass, -20);
+    Check(L"A24 越界收窄到 0 → 0.0", std::fabs(store.cfg.settings.glassStrength - 0.0) < 1e-9);
+    win.SetValue(SettingsWindow::kRowGlass, 50);
+    Check(L"A24 读回 50", win.ValueOf(SettingsWindow::kRowGlass) == 50,
+          std::to_wstring(win.ValueOf(SettingsWindow::kRowGlass)));
+  }
+
+  // ---- ② 后半：重启保持（重新 Load 同一份文件）----
+  {
+    ConfigStore re;
+    re.path = cfgPath;
+    const bool ok = re.Load(&err);
+    Check(L"A24 重新载入成功", ok, err);
+    const Settings& a = store.cfg.settings;
+    const Settings& b = re.cfg.settings;
+    const bool same = a.theme == b.theme && a.glassStrength == b.glassStrength &&
+                      a.grid == b.grid && a.collapseAfterLaunch == b.collapseAfterLaunch &&
+                      a.hotkey == b.hotkey && a.autostart == b.autostart &&
+                      a.coexistWarn == b.coexistWarn && a.portable == b.portable;
+    Check(L"A24 九字段重启保持", same,
+          L"theme=" + b.theme + L" grid=" + b.grid + L" hotkey=" + b.hotkey +
+              L" glass=" + std::to_wstring(b.glassStrength));
+  }
+
+  // ---- ④ 定位矩阵 ----
+  {
+    const int w = win.windowWidthPxForTest(), h = win.windowHeightPxForTest();
+    const RECT work2{0, 0, 1920, 1080};
+    const RECT center{800, 400, 896, 496};
+    const RECT r1 = SettingsWindow::ComputeWindowRect(center, w, h, work2);
+    Check(L"A18 空间充足 → 在挂件右侧（+56）", r1.left == center.right + 56 &&
+                                                  r1.top == center.top - 96,
+          L"(" + std::to_wstring(r1.left) + L"," + std::to_wstring(r1.top) + L")");
+
+    const RECT rightEdge{1800, 400, 1896, 496};
+    const RECT r2 = SettingsWindow::ComputeWindowRect(rightEdge, w, h, work2);
+    Check(L"A18 右侧不够 → 翻转到左侧", r2.right == rightEdge.left - 56 &&
+                                           RectInside(r2, work2),
+          L"(" + std::to_wstring(r2.left) + L"," + std::to_wstring(r2.top) + L")");
+
+    const RECT tiny{0, 0, 480, 560};
+    const RECT mid{200, 200, 296, 296};
+    const RECT r3 = SettingsWindow::ComputeWindowRect(mid, w, h, tiny);
+    Check(L"A18 两侧都不够 → 四边 clamp 后完整可见", RectInside(r3, tiny),
+          L"(" + std::to_wstring(r3.left) + L"," + std::to_wstring(r3.top) + L")");
+
+    bool allInside = true;
+    for (const RECT& a : {RECT{0, 0, 96, 96}, RECT{1820, 0, 1916, 96},
+                          RECT{0, 1000, 96, 1096}, RECT{1820, 1000, 1916, 1096},
+                          RECT{1000, 500, 1096, 596}}) {
+      allInside = allInside && RectInside(SettingsWindow::ComputeWindowRect(a, w, h, work2), work2);
+    }
+    Check(L"A18 四角 + 中央锚点全部不越界", allInside);
+  }
+
+  // ---- ⑤ 三入口（含收起态图标 → 面板菜单）----
+  {
+    const auto& tray = TrayHost::MenuLabels();
+    Check(L"A24 入口①：托盘 6 项含「设置」",
+          std::find(tray.begin(), tray.end(), L"设置") != tray.end());
+    const auto& panel = FolderWindow::PanelMenuLabels();
+    Check(L"A24 入口②：面板 7 项含「设置」",
+          std::find(panel.begin(), panel.end(), L"设置") != panel.end());
+
+    FolderWindow w;
+    const bool c = w.Create(GetModuleHandleW(nullptr), 420, 320);
+    Check(L"A24 入口③前置：挂件窗口创建", c);
+    if (c) {
+      // 入口② 的下半跳：菜单项「设置」必须**真的被派发**到调用方钩子（不是只有标签）。
+      //   补这条的原因（2026-10-21 收尾轮）：原断言只查"7 项里有设置"，
+      //   InvokePanelMenuItem 的 case 若漏掉 kPanelMenuSettings，夹具仍会全绿。
+      int dispatched = -2;
+      w.SetPanelMenuHook([&dispatched](int id) { dispatched = id; });
+      Check(L"A24 入口②：面板「设置」真的派发到钩子",
+            w.InvokePanelMenuItem(FolderWindow::kPanelMenuSettings) &&
+                dispatched == FolderWindow::kPanelMenuSettings,
+            L"id=" + std::to_wstring(dispatched));
+      // 反向：未被本窗口接受的 id 不得冒充设置（防止"任何 id 都回落到设置"）
+      dispatched = -2;
+      Check(L"A24 入口②：未接受的 id 不会冒充「设置」",
+            !w.InvokePanelMenuItem(999) && dispatched == -2,
+            L"id=" + std::to_wstring(dispatched));
+      w.SetPanelMenuHook(nullptr);
+
+      w.SetGrid(GridSpec{3, 3});
+      w.SetExpanded(false);
+      w.RelayoutAndRedraw();
+      const RECT ir = w.rect();
+      const POINT iconPt{(ir.left + ir.right) / 2, (ir.top + ir.bottom) / 2};
+      int cell = -1;
+      Check(L"A24 入口③：收起态图标右键 → 面板菜单（与面板同源）",
+            w.MenuKindForPoint(iconPt, &cell) == FolderWindow::MenuKind::Panel);
+      Check(L"A24 窗口外右键 → 无菜单",
+            w.MenuKindForPoint(POINT{ir.right + 200, ir.bottom + 200}) ==
+                FolderWindow::MenuKind::None);
+
+      // 展开态：格 → 条目菜单；空白 → 面板菜单（要先有条目，否则面板里全是空白）
+      {
+        std::vector<FolderWindow::Item> items;
+        for (int i = 0; i < 4; ++i) {
+          FolderWindow::Item it;
+          it.name = L"item" + std::to_wstring(i);
+          it.entryPath = L"C:////Windows////System32////notepad.exe";
+          items.push_back(std::move(it));
+        }
+        w.SetItems(std::move(items));
+        w.RelayoutAndRedraw();
+      }
+      w.SetExpanded(true);
+      for (int guard = 0; guard < 800 && w.animating(); ++guard) w.TickAnimation();
+      POINT cellPt{};
+      const bool hasCell = FindCellPoint(&w, &cellPt);
+      Check(L"A24 展开态存在可命中的条目格（前置）", hasCell);
+      if (hasCell) {
+        Check(L"A24 展开态：格上右键 → 条目菜单",
+              w.MenuKindForPoint(cellPt) == FolderWindow::MenuKind::Item);
+      }
+      w.Destroy();
+    }
+  }
+
+  // ---- 键盘：Esc 关闭 ----
+  {
+    win.ShowAt(anchor, work, 96);
+    const bool visibleBefore = win.visible();
+    const bool handled = win.KeyDownForTest(VK_ESCAPE);
+    Check(L"A24 Esc 关闭面板", visibleBefore && handled && !win.visible());
+  }
+
+  g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +
+             std::to_wstring(g_bad) + L"\n";
+  WriteReport(dir, L"B6b-test-settings.md", g_table);
+  win.Destroy();
+  Log::Info(L"test-settings 结束: checks=" + std::to_wstring(g_checks) + L" fail=" +
+            std::to_wstring(g_bad));
+  return g_bad == 0 ? 0 : 2;
+}
+
+}  // namespace mf

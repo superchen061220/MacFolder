@@ -1,0 +1,996 @@
+#include "ui/SettingsWindow.h"
+
+#include <d2d1.h>
+#include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM
+#include <dwrite.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <cmath>
+
+#include "common/Hotkey.h"
+#include "common/Log.h"
+#include "common/Util.h"
+
+using Microsoft::WRL::ComPtr;
+
+namespace mf {
+namespace {
+
+// ---- 尺寸（DIP，唯一真源 = UI-v8 §5 / §5.1）----
+constexpr float kW = 396.0f;      // 面板宽
+constexpr float kPadL = 18.0f;
+constexpr float kPadR = 18.0f;
+constexpr float kPadT = 18.0f;
+constexpr float kPadB = 14.0f;
+constexpr float kTitleH = 26.0f;
+constexpr float kGroupH = 22.0f;
+constexpr float kRowH = 38.0f;
+constexpr float kGroupGap = 10.0f;
+constexpr float kRadius = 26.0f;   // 圆角
+
+constexpr float kTitleDip = 13.5f;
+constexpr float kGroupDip = 13.5f;
+constexpr float kLabelDip = 12.5f;
+constexpr float kHintDip = 10.5f;
+constexpr float kValueDip = 12.0f;
+
+// 控件几何（DIP）
+constexpr float kSegW = 168.0f;    // 3 段 × 56
+constexpr float kSegOptionW = 56.0f;
+constexpr float kSegH = 24.0f;
+constexpr float kToggleW = 40.0f;
+constexpr float kToggleH = 23.0f;
+constexpr float kSliderW = 150.0f;
+constexpr float kSliderH = 6.0f;
+constexpr float kBtnW = 62.0f;
+constexpr float kBtnH = 23.0f;
+
+// 颜色（深色底板；主题在 B7b 才成为消费方 —— 本窗口不读 settings.theme）
+const D2D1_COLOR_F kSheet = D2D1::ColorF(0.11f, 0.115f, 0.135f, 0.97f);
+const D2D1_COLOR_F kBorder = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f);
+const D2D1_COLOR_F kTitle = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f);
+const D2D1_COLOR_F kGroup = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f);
+const D2D1_COLOR_F kLabel = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f);
+const D2D1_COLOR_F kHint = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.44f);
+const D2D1_COLOR_F kSegTrack = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f);
+const D2D1_COLOR_F kSegSel = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f);
+const D2D1_COLOR_F kSegSelText = D2D1::ColorF(0.07f, 0.07f, 0.08f, 1.0f);
+const D2D1_COLOR_F kTrack = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f);
+const D2D1_COLOR_F kAccent = D2D1::ColorF(0.04f, 0.52f, 1.0f, 1.0f);
+const D2D1_COLOR_F kKnob = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f);
+const D2D1_COLOR_F kBtn = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f);
+const D2D1_COLOR_F kDivider = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f);
+
+float ScaleOf(UINT dpi) { return (float)dpi / 96.0f; }
+
+}  // namespace
+
+struct SettingsWindow::Impl {
+  ComPtr<ID2D1Factory> d2d;
+  ComPtr<IDWriteFactory> dw;
+  ComPtr<ID2D1DCRenderTarget> rt;
+  ComPtr<ID2D1SolidColorBrush> brush;
+  ComPtr<IDWriteTextFormat> fTitle, fGroup, fLabel, fHint, fValue, fValueRight, fSeg, fSegSel;
+  ComPtr<IDWriteInlineObject> ellipsis;
+
+  // 逐帧位图（layered window）
+  HDC memDC = nullptr;
+  HBITMAP bmp = nullptr;
+  void* bits = nullptr;
+  int bmpW = 0;
+  int bmpH = 0;
+
+  bool EnsureFormat(ComPtr<IDWriteTextFormat>* slot, float dip, UINT dpi,
+                    DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
+    if (slot->Get()) return true;
+    ComPtr<IDWriteTextFormat> f;
+    HRESULT hr = dw->CreateTextFormat(L"Segoe UI Variable Text", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                      dip * ScaleOf(dpi), L"zh-CN", f.GetAddressOf());
+    if (FAILED(hr)) return false;
+    f->SetTextAlignment(align);
+    f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    *slot = f;
+    return true;
+  }
+
+  void ReleaseText() {
+    fTitle.Reset();
+    fGroup.Reset();
+    fLabel.Reset();
+    fHint.Reset();
+    fValue.Reset();
+    fValueRight.Reset();
+    fSeg.Reset();
+    fSegSel.Reset();
+  }
+};
+
+// ---------------------------------------------------------------------------
+// 结构：3 组 / 9 行（第 10 行"导出/导入"按 F12 缓议不渲染）
+// ---------------------------------------------------------------------------
+const std::vector<std::wstring>& SettingsWindow::GroupTitles() {
+  static const std::vector<std::wstring> k = {L"外观", L"行为", L"数据"};
+  return k;
+}
+
+const std::vector<std::wstring>& SettingsWindow::RowLabels() {
+  // 顺序 = 设计-v6 §7.11 / UI-v8 §5.1 A 表（**冻结**，A24 按它逐行对照）
+  static const std::vector<std::wstring> k = {
+      L"主题",         // 0 外观
+      L"折射强度",     // 1
+      L"默认网格容量", // 2
+      L"启动后收起",   // 3 行为
+      L"全局热键",     // 4
+      L"开机自启",     // 5
+      L"同类工具共存提示",  // 6
+      L"数据目录",     // 7 数据
+      L"便携模式",     // 8
+  };
+  return k;
+}
+
+const std::vector<int>& SettingsWindow::RowGroups() {
+  static const std::vector<int> k = {0, 0, 0, 1, 1, 1, 1, 2, 2};
+  return k;
+}
+
+const std::vector<SettingsWindow::Kind>& SettingsWindow::RowKinds() {
+  static const std::vector<Kind> k = {
+      Kind::Segment, Kind::Slider, Kind::Segment, Kind::Toggle, Kind::Hotkey,
+      Kind::Toggle,  Kind::Toggle, Kind::ReadOnly, Kind::Toggle,
+  };
+  return k;
+}
+
+bool SettingsWindow::RowIsWriteOnly(int row) {
+  // "写而不读"四处（设计-v6 §7.11 纪律 3）——**必须**在界面上显式标注，禁止读成"已生效"。
+  return row == kRowTheme || row == kRowGlass || row == kRowCoexist || row == kRowPortable;
+}
+
+std::wstring SettingsWindow::RowHints(int row) {
+  switch (row) {
+    case kRowTheme: return L"写而不读 · 待 B7b";
+    case kRowGlass: return L"写而不读 · 待 B7a-2";
+    case kRowCoexist: return L"写而不读 · F20 缓议";
+    case kRowPortable: return L"写而不读 · F13 缓议";
+    case kRowGrid: return L"仅作新建文件夹的默认值";
+    case kRowAutostart: return L"默认关，开启需单独同意";
+    case kRowHotkey: return L"点击「录制」后按一次组合键";
+    default: return L"";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 定位（纯函数）
+// ---------------------------------------------------------------------------
+RECT SettingsWindow::ComputeWindowRect(const RECT& anchor, int wPx, int hPx, const RECT& work) {
+  // §5.1 B：锚点右上角 → 右移 56、上移 96
+  RECT r{};
+  r.left = anchor.right + 56;
+  r.top = anchor.top - 96;
+  r.right = r.left + wPx;
+  r.bottom = r.top + hPx;
+
+  auto inside = [&work](const RECT& x) {
+    return x.left >= work.left && x.top >= work.top && x.right <= work.right &&
+           x.bottom <= work.bottom;
+  };
+  if (!inside(r)) {
+    // 翻转到挂件左侧：左移 396+56
+    RECT l = r;
+    l.right = anchor.left - 56;
+    l.left = l.right - wPx;
+    if (inside(l)) {
+      r = l;
+    } else {
+      // 四边 clamp（宁可偏离锚点也不越界）
+      if (r.right > work.right) {
+        const int dx = r.right - work.right;
+        r.left -= dx;
+        r.right -= dx;
+      }
+      if (r.left < work.left) {
+        const int dx = work.left - r.left;
+        r.left += dx;
+        r.right += dx;
+      }
+      if (r.bottom > work.bottom) {
+        const int dy = r.bottom - work.bottom;
+        r.top -= dy;
+        r.bottom -= dy;
+      }
+      if (r.top < work.top) {
+        const int dy = work.top - r.top;
+        r.top += dy;
+        r.bottom += dy;
+      }
+    }
+  }
+  return r;
+}
+
+// ---------------------------------------------------------------------------
+// 生命周期
+// ---------------------------------------------------------------------------
+SettingsWindow::~SettingsWindow() { Destroy(); }
+
+bool SettingsWindow::Create(HINSTANCE hInst, Deps deps) {
+  if (hwnd_) return true;
+  hInst_ = hInst;
+  deps_ = std::move(deps);
+  if (!impl_) impl_ = new Impl();
+
+  D2D1_FACTORY_OPTIONS opts{};
+  HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &opts,
+                                 reinterpret_cast<void**>(impl_->d2d.GetAddressOf()));
+  if (FAILED(hr)) {
+    Log::Error(L"SettingsWindow: D2D1CreateFactory 失败 " + HrText(hr));
+    return false;
+  }
+  hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                           reinterpret_cast<IUnknown**>(impl_->dw.GetAddressOf()));
+  if (FAILED(hr)) {
+    Log::Error(L"SettingsWindow: DWriteCreateFactory 失败 " + HrText(hr));
+    return false;
+  }
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = WndProc;
+  wc.hInstance = hInst;
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = L"MacFolder.Settings";
+  if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+    Log::Error(L"SettingsWindow: RegisterClassExW 失败 " + LastErrorText());
+    return false;
+  }
+  hwnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, L"MacFolder.Settings", L"MacFolder 设置",
+                          WS_POPUP, 0, 0, 100, 100, nullptr, nullptr, hInst, this);
+  if (!hwnd_) {
+    Log::Error(L"SettingsWindow: CreateWindowExW 失败 " + LastErrorText());
+    return false;
+  }
+  Log::Info(L"SettingsWindow: 已创建（B6b 设置面板；材质/主题归 B7a-2 / B7b）");
+  return true;
+}
+
+void SettingsWindow::Destroy() {
+  if (hwnd_) {
+    DestroyWindow(hwnd_);
+    hwnd_ = nullptr;
+  }
+  if (impl_) {
+    if (impl_->bmp) DeleteObject(impl_->bmp);
+    if (impl_->memDC) DeleteDC(impl_->memDC);
+    delete impl_;
+    impl_ = nullptr;
+  }
+  visible_ = false;
+}
+
+void SettingsWindow::Layout() {
+  const float s = ScaleOf(dpi_);
+  float y = kPadT;
+  titleRect_ = RECT{(LONG)(kPadL * s), (LONG)(y * s), (LONG)((kW - kPadR) * s),
+                    (LONG)((y + kTitleH) * s)};
+  y += kTitleH;
+
+  rowRects_.assign(kRowCount, RECT{});
+  groupRects_.assign(GroupTitles().size(), RECT{});
+  int row = 0;
+  for (size_t g = 0; g < GroupTitles().size(); ++g) {
+    groupRects_[g] = RECT{(LONG)(kPadL * s), (LONG)(y * s), (LONG)((kW - kPadR) * s),
+                          (LONG)((y + kGroupH) * s)};
+    y += kGroupH;
+    while (row < kRowCount && RowGroups()[(size_t)row] == (int)g) {
+      rowRects_[(size_t)row] = RECT{(LONG)(kPadL * s), (LONG)(y * s), (LONG)((kW - kPadR) * s),
+                                    (LONG)((y + kRowH) * s)};
+      y += kRowH;
+      ++row;
+    }
+    if (g + 1 < GroupTitles().size()) y += kGroupGap;
+  }
+  widthPx_ = (int)(kW * s);
+  heightPx_ = (int)((y + kPadB) * s);
+}
+
+void SettingsWindow::ShowAt(const RECT& anchor, const RECT& work, UINT dpi) {
+  if (!hwnd_) return;
+  dpi_ = dpi ? dpi : 96;
+  impl_->ReleaseText();   // DPI 变了，字号要按新 dpi 重建
+  Layout();
+  const RECT r = ComputeWindowRect(anchor, widthPx_, heightPx_, work);
+  SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, widthPx_, heightPx_,
+               SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  visible_ = true;
+  recording_ = false;
+  Paint();
+  SetForegroundWindow(hwnd_);
+  SetFocus(hwnd_);
+  Log::Info(L"SettingsWindow: 显示 rect=(" + std::to_wstring(r.left) + L"," +
+            std::to_wstring(r.top) + L") " + std::to_wstring(widthPx_) + L"x" +
+            std::to_wstring(heightPx_) + L" @dpi" + std::to_wstring(dpi_));
+}
+
+void SettingsWindow::Hide() {
+  if (!hwnd_) return;
+  if (recording_) {
+    recording_ = false;
+  }
+  ShowWindow(hwnd_, SW_HIDE);
+  visible_ = false;
+  Log::Info(L"SettingsWindow: 隐藏");
+}
+
+// ---------------------------------------------------------------------------
+// 值读写（滑块换算只在这里 —— 设计-v6 §7.1.1 纪律 1）
+// ---------------------------------------------------------------------------
+int SettingsWindow::ValueOf(int row) const {
+  if (!deps_.store || row < 0 || row >= kRowCount) return 0;
+  const Settings& s = deps_.store->cfg.settings;
+  switch (row) {
+    case kRowTheme: {
+      if (s.theme == L"dark") return 0;
+      if (s.theme == L"light") return 1;
+      return 2;
+    }
+    case kRowGlass:
+      return (int)lround(std::clamp(s.glassStrength, 0.0, 1.0) * 100.0);
+    case kRowGrid: {
+      if (s.grid == L"3x3") return 0;
+      if (s.grid == L"4x4") return 1;
+      return 2;   // 5x4
+    }
+    case kRowCollapse: return s.collapseAfterLaunch ? 1 : 0;
+    case kRowAutostart: return s.autostart ? 1 : 0;
+    case kRowCoexist: return s.coexistWarn ? 1 : 0;
+    case kRowPortable: return s.portable ? 1 : 0;
+    default: return 0;   // 热键 / 数据目录：不是"整数值"
+  }
+}
+
+bool SettingsWindow::SetValue(int row, int value) {
+  if (!deps_.store || row < 0 || row >= kRowCount) return false;
+  Settings& s = deps_.store->cfg.settings;
+  bool changed = false;
+  std::wstring field;
+
+  switch (row) {
+    case kRowTheme: {
+      static const wchar_t* kThemes[] = {L"dark", L"light", L"auto"};
+      const int i = std::clamp(value, 0, 2);
+      if (s.theme != kThemes[i]) {
+        s.theme = kThemes[i];
+        changed = true;
+        field = L"theme";
+      }
+      break;
+    }
+    case kRowGlass: {
+      const int v = std::clamp(value, 0, 100);
+      const double nv = (double)v / 100.0;   // ← 0–100 → 0–1，换算**只在这里**
+      if (std::fabs(s.glassStrength - nv) > 1e-9) {
+        s.glassStrength = nv;
+        changed = true;
+        field = L"glassStrength";
+      }
+      break;
+    }
+    case kRowGrid: {
+      static const wchar_t* kGrids[] = {L"3x3", L"4x4", L"5x4"};
+      const int i = std::clamp(value, 0, 2);
+      if (s.grid != kGrids[i]) {
+        s.grid = kGrids[i];
+        changed = true;
+        field = L"grid";
+      }
+      break;
+    }
+    case kRowCollapse:
+      if (s.collapseAfterLaunch != (value != 0)) {
+        s.collapseAfterLaunch = (value != 0);
+        changed = true;
+        field = L"collapseAfterLaunch";
+      }
+      break;
+    case kRowAutostart:
+      if (s.autostart != (value != 0)) {
+        s.autostart = (value != 0);
+        changed = true;
+        field = L"autostart";
+      }
+      break;
+    case kRowCoexist:
+      if (s.coexistWarn != (value != 0)) {
+        s.coexistWarn = (value != 0);
+        changed = true;
+        field = L"coexistWarn";
+      }
+      break;
+    case kRowPortable:
+      if (s.portable != (value != 0)) {
+        s.portable = (value != 0);
+        changed = true;
+        field = L"portable";
+      }
+      break;
+    default:
+      return false;   // 热键 / 数据目录由专门入口处理
+  }
+
+  if (changed) {
+    ++changedCount_;
+    Log::Info(L"SettingsWindow: " + field + L" 改变 → 通知落盘");
+    if (deps_.onChanged) deps_.onChanged(field);
+    Paint();
+  }
+  return changed;
+}
+
+bool SettingsWindow::SetHotkeyText(const std::wstring& text) {
+  if (!deps_.store) return false;
+  const HotkeySpec spec = ParseHotkey(text);
+  if (!spec.ok) {
+    Log::Warn(L"SettingsWindow: 热键 \"" + text + L"\" 不合法（需至少一个修饰键 + 主键）");
+    return false;
+  }
+  const std::wstring canon = FormatHotkey(spec);
+  if (deps_.store->cfg.settings.hotkey == canon) return false;
+  deps_.store->cfg.settings.hotkey = canon;
+  ++changedCount_;
+  Log::Info(L"SettingsWindow: hotkey 改变 → " + canon + L"（通知落盘 + 重新注册）");
+  if (deps_.onChanged) deps_.onChanged(L"hotkey");
+  Paint();
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// 命中与交互
+// ---------------------------------------------------------------------------
+bool SettingsWindow::HitRow(POINT pt, int* row) const {
+  for (int i = 0; i < kRowCount; ++i) {
+    if (PtInRect(&rowRects_[(size_t)i], pt)) {
+      if (row) *row = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+RECT SettingsWindow::rowRectForTest(int row) const {
+  if (row < 0 || row >= (int)rowRects_.size()) return RECT{};
+  return rowRects_[(size_t)row];
+}
+
+void SettingsWindow::ActivateRow(int row, int subX) {
+  if (!deps_.store) return;
+  const RECT rr = rowRects_[(size_t)row];
+  const int right = rr.right;
+  const float s = ScaleOf(dpi_);
+
+  switch (RowKinds()[(size_t)row]) {
+    case Kind::Segment: {
+      const int segLeft = right - (int)(kSegW * s);
+      const int idx = std::clamp((int)((subX - segLeft) / (kSegOptionW * s)), 0, 2);
+      SetSegmentIndex(row, idx);
+      break;
+    }
+    case Kind::Toggle:
+      SetValue(row, ValueOf(row) ? 0 : 1);
+      break;
+    case Kind::Slider: {
+      const int trackLeft = right - (int)(kSliderW * s);
+      const int v = (int)lround((double)(subX - trackLeft) / (kSliderW * s) * 100.0);
+      SetValue(row, v);
+      break;
+    }
+    case Kind::Hotkey: {
+      // 行尾按钮 = 录制；按行本身不做事
+      const int btnLeft = right - (int)(kBtnW * s);
+      if (subX >= btnLeft) {
+        recording_ = !recording_;
+        Log::Info(recording_ ? L"SettingsWindow: 开始录制热键（按一次组合键，Esc 取消）"
+                             : L"SettingsWindow: 取消录制热键");
+        Paint();
+      }
+      break;
+    }
+    case Kind::ReadOnly: {
+      const int btnLeft = right - (int)(kBtnW * s);
+      if (subX >= btnLeft && deps_.onOpenDataDir) deps_.onOpenDataDir();
+      break;
+    }
+    case Kind::Button:
+      break;
+  }
+}
+
+bool SettingsWindow::SetSegmentIndex(int row, int idx) { return SetValue(row, idx); }
+
+bool SettingsWindow::ClickAt(POINT ptClient) {
+  int row = -1;
+  if (!HitRow(ptClient, &row)) return false;
+  focusRow_ = row;
+  ActivateRow(row, ptClient.x);
+  return true;
+}
+
+void SettingsWindow::BeginSliderDrag(int row, int xClient) {
+  draggingRow_ = row;
+  SetCapture(hwnd_);
+  ActivateRow(row, xClient);
+}
+
+void SettingsWindow::EndSliderDrag() {
+  if (draggingRow_ >= 0) {
+    draggingRow_ = -1;
+    if (GetCapture() == hwnd_) ReleaseCapture();
+  }
+}
+
+bool SettingsWindow::KeyDownForTest(UINT vk) {
+  if (!visible_) return false;
+  if (recording_) {
+    if (vk == VK_ESCAPE) {
+      recording_ = false;
+      Paint();
+      return true;
+    }
+    // 修饰键本身不算主键
+    if (vk == VK_CONTROL || vk == VK_MENU || vk == VK_SHIFT || vk == VK_LWIN || vk == VK_RWIN)
+      return true;
+    UINT mods = 0;
+    if (GetKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+    if (GetKeyState(VK_MENU) & 0x8000) mods |= MOD_ALT;
+    if (GetKeyState(VK_SHIFT) & 0x8000) mods |= MOD_SHIFT;
+    if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) mods |= MOD_WIN;
+    HotkeySpec spec;
+    spec.vk = vk;
+    spec.mods = mods | MOD_NOREPEAT;
+    spec.ok = (mods != 0);
+    if (!spec.ok) {
+      Log::Warn(L"SettingsWindow: 录制到裸键（无修饰键），已忽略");
+      return true;
+    }
+    const std::wstring text = FormatHotkey(spec);
+    recording_ = false;
+    SetHotkeyText(text);
+    return true;
+  }
+
+  switch (vk) {
+    case VK_ESCAPE:
+      Hide();
+      return true;
+    case VK_TAB:
+      focusRow_ = (focusRow_ + (GetKeyState(VK_SHIFT) & 0x8000 ? kRowCount - 1 : 1)) % kRowCount;
+      Paint();
+      return true;
+    case VK_SPACE:
+    case VK_RETURN: {
+      const Kind k = RowKinds()[(size_t)focusRow_];
+      if (k == Kind::Toggle) {
+        SetValue(focusRow_, ValueOf(focusRow_) ? 0 : 1);
+      } else if (k == Kind::Segment) {
+        SetValue(focusRow_, (ValueOf(focusRow_) + 1) % 3);
+      } else if (k == Kind::Hotkey) {
+        recording_ = true;
+        Paint();
+      }
+      return true;
+    }
+    default:
+      break;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// 绘制
+// ---------------------------------------------------------------------------
+void SettingsWindow::Paint() {
+  if (!impl_ || !impl_->d2d || !impl_->dw) return;
+  if (widthPx_ <= 0 || heightPx_ <= 0) return;
+
+  // ---- 位图（尺寸变才重建）----
+  if (impl_->bmpW != widthPx_ || impl_->bmpH != heightPx_) {
+    if (impl_->bmp) DeleteObject(impl_->bmp);
+    if (impl_->memDC) DeleteDC(impl_->memDC);
+    impl_->memDC = CreateCompatibleDC(nullptr);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = widthPx_;
+    bi.bmiHeader.biHeight = -heightPx_;   // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    impl_->bmp = CreateDIBSection(impl_->memDC, &bi, DIB_RGB_COLORS, &impl_->bits, nullptr, 0);
+    if (!impl_->bmp) {
+      Log::Error(L"SettingsWindow: CreateDIBSection 失败");
+      return;
+    }
+    SelectObject(impl_->memDC, impl_->bmp);
+    impl_->bmpW = widthPx_;
+    impl_->bmpH = heightPx_;
+  }
+
+  if (!impl_->rt) {
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                                                          D2D1_ALPHA_MODE_PREMULTIPLIED),
+        0, 0, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    if (FAILED(impl_->d2d->CreateDCRenderTarget(&props, impl_->rt.GetAddressOf()))) {
+      Log::Error(L"SettingsWindow: CreateDCRenderTarget 失败");
+      return;
+    }
+    impl_->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+    impl_->rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), impl_->brush.GetAddressOf());
+  }
+
+  RECT rc{0, 0, widthPx_, heightPx_};
+  impl_->rt->BindDC(impl_->memDC, &rc);
+  impl_->rt->BeginDraw();
+  impl_->rt->Clear(D2D1::ColorF(0, 0.0f));
+
+  const float s = ScaleOf(dpi_);
+  const D2D1_ROUNDED_RECT sheet =
+      D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, widthPx_ - 0.5f, heightPx_ - 0.5f),
+                        kRadius * s, kRadius * s);
+  impl_->brush->SetColor(kSheet);
+  impl_->rt->FillRoundedRectangle(sheet, impl_->brush.Get());
+  impl_->brush->SetColor(kBorder);
+  impl_->rt->DrawRoundedRectangle(sheet, impl_->brush.Get(), 1.0f);
+
+  auto ensure = [&]() {
+    return impl_->EnsureFormat(&impl_->fTitle, kTitleDip, dpi_) &&
+           impl_->EnsureFormat(&impl_->fGroup, kGroupDip, dpi_) &&
+           impl_->EnsureFormat(&impl_->fLabel, kLabelDip, dpi_) &&
+           impl_->EnsureFormat(&impl_->fHint, kHintDip, dpi_) &&
+           impl_->EnsureFormat(&impl_->fValue, kValueDip, dpi_) &&
+           impl_->EnsureFormat(&impl_->fValueRight, kValueDip, dpi_,
+                               DWRITE_TEXT_ALIGNMENT_TRAILING) &&
+           impl_->EnsureFormat(&impl_->fSeg, 11.0f, dpi_, DWRITE_TEXT_ALIGNMENT_CENTER) &&
+           impl_->EnsureFormat(&impl_->fSegSel, 11.0f, dpi_, DWRITE_TEXT_ALIGNMENT_CENTER);
+  };
+  if (!ensure()) {
+    impl_->rt->EndDraw();
+    return;
+  }
+  if (!impl_->ellipsis) {
+    impl_->dw->CreateEllipsisTrimmingSign(impl_->fValueRight.Get(), impl_->ellipsis.GetAddressOf());
+    if (impl_->ellipsis) {
+      DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+      impl_->fValueRight->SetTrimming(&tr, impl_->ellipsis.Get());
+    }
+  }
+
+  auto text = [&](const std::wstring& t, const RECT& r, IDWriteTextFormat* fmt,
+                  const D2D1_COLOR_F& color) {
+    impl_->brush->SetColor(color);
+    impl_->rt->DrawTextW(t.c_str(), (UINT32)t.size(), fmt, D2D1::RectF((float)r.left, (float)r.top,
+                                                                       (float)r.right, (float)r.bottom),
+                         impl_->brush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+  };
+
+  text(L"设置", titleRect_, impl_->fTitle.Get(), kTitle);
+  for (size_t g = 0; g < GroupTitles().size(); ++g) {
+    text(GroupTitles()[g], groupRects_[g], impl_->fGroup.Get(), kGroup);
+    if (g + 1 < GroupTitles().size()) {
+      const int y = groupRects_[g].bottom + (int)((kGroupGap * s) / 2) + 1;
+      impl_->brush->SetColor(kDivider);
+      impl_->rt->DrawLine(D2D1::Point2F((float)groupRects_[g].left, (float)y),
+                          D2D1::Point2F((float)groupRects_[g].right, (float)y),
+                          impl_->brush.Get(), 1.0f);
+    }
+  }
+
+  const int right = (int)((kW - kPadR) * s);
+  for (int i = 0; i < kRowCount; ++i) {
+    const RECT rr = rowRects_[(size_t)i];
+    if (i == focusRow_) {
+      impl_->brush->SetColor(D2D1::ColorF(1, 1, 1, 0.04f));
+      impl_->rt->FillRoundedRectangle(
+          D2D1::RoundedRect(D2D1::RectF((float)rr.left - 4, (float)rr.top + 2,
+                                        (float)rr.right + 4, (float)rr.bottom - 2),
+                            8 * s, 8 * s),
+          impl_->brush.Get());
+    }
+    // 行标 + 提示
+    RECT labelR = rr;
+    labelR.right = right - (int)(kSegW * s) - (int)(8 * s);
+    labelR.top += (int)(5 * s);
+    labelR.bottom = labelR.top + (int)(16 * s);
+    text(RowLabels()[(size_t)i], labelR, impl_->fLabel.Get(),
+         (RowKinds()[(size_t)i] == Kind::ReadOnly) ? kGroup : kLabel);
+    const std::wstring hint = RowHints(i);
+    if (!hint.empty()) {
+      RECT hintR = rr;
+      hintR.left = labelR.left;
+      hintR.right = labelR.right;
+      hintR.top = labelR.bottom;
+      hintR.bottom = hintR.top + (int)(14 * s);
+      text(hint, hintR, impl_->fHint.Get(), kHint);
+    }
+
+    const Kind kind = RowKinds()[(size_t)i];
+    const int cy = (rr.top + rr.bottom) / 2;
+    switch (kind) {
+      case Kind::Segment: {
+        const int left = right - (int)(kSegW * s);
+        const int top = cy - (int)(kSegH * s / 2);
+        impl_->brush->SetColor(kSegTrack);
+        impl_->rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF((float)left, (float)top,
+                                          (float)(left + (int)(kSegW * s)),
+                                          (float)(top + (int)(kSegH * s))),
+                              (kSegH * s) / 2, (kSegH * s) / 2),
+            impl_->brush.Get());
+        const int sel = ValueOf(i);
+        for (int k = 0; k < 3; ++k) {
+          const int ol = left + (int)(k * kSegOptionW * s);
+          const int ow = (int)(kSegOptionW * s);
+          if (k == sel) {
+            impl_->brush->SetColor(kSegSel);
+            impl_->rt->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF((float)ol + 2, (float)top + 2,
+                                              (float)(ol + ow) - 2,
+                                              (float)(top + (int)(kSegH * s)) - 2),
+                                  10 * s, 10 * s),
+                impl_->brush.Get());
+          }
+          RECT tr{ol, top, ol + ow, top + (int)(kSegH * s)};
+          std::wstring label;
+          if (i == kRowTheme) {
+            static const wchar_t* t[] = {L"深色", L"浅色", L"跟随系统"};
+            label = t[k];
+          } else {
+            static const wchar_t* t[] = {L"3×3", L"4×4", L"5×4"};
+            label = t[k];
+          }
+          text(label, tr, (k == sel) ? impl_->fSegSel.Get() : impl_->fSeg.Get(),
+               (k == sel) ? kSegSelText : kLabel);
+        }
+        break;
+      }
+      case Kind::Toggle: {
+        const int left = right - (int)(kToggleW * s);
+        const int top = cy - (int)(kToggleH * s / 2);
+        const bool on = ValueOf(i) != 0;
+        impl_->brush->SetColor(on ? kAccent : kTrack);
+        impl_->rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF((float)left, (float)top,
+                                          (float)(left + (int)(kToggleW * s)),
+                                          (float)(top + (int)(kToggleH * s))),
+                              (kToggleH * s) / 2, (kToggleH * s) / 2),
+            impl_->brush.Get());
+        const float kr = 9.5f * s;
+        const float kx = on ? (float)(left + (int)(kToggleW * s)) - kr - 2 : (float)left + kr + 2;
+        impl_->brush->SetColor(kKnob);
+        impl_->rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, (float)cy), kr, kr),
+                               impl_->brush.Get());
+        break;
+      }
+      case Kind::Slider: {
+        const int left = right - (int)(kSliderW * s);
+        const int top = cy - (int)(kSliderH * s / 2);
+        impl_->brush->SetColor(kTrack);
+        impl_->rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF((float)left, (float)top,
+                                          (float)(left + (int)(kSliderW * s)),
+                                          (float)(top + (int)(kSliderH * s))),
+                              (kSliderH * s) / 2, (kSliderH * s) / 2),
+            impl_->brush.Get());
+        const int v = ValueOf(i);
+        const float fw = kSliderW * s * (v / 100.0f);
+        impl_->brush->SetColor(kAccent);
+        impl_->rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF((float)left, (float)top, (float)left + fw,
+                                          (float)(top + (int)(kSliderH * s))),
+                              (kSliderH * s) / 2, (kSliderH * s) / 2),
+            impl_->brush.Get());
+        const float kr = 8.0f * s;
+        impl_->brush->SetColor(kKnob);
+        impl_->rt->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F((float)left + fw, (float)cy), kr, kr),
+            impl_->brush.Get());
+        // 数值（0–100）
+        RECT vr = rr;
+        vr.right = left - (int)(8 * s);
+        vr.left = vr.right - (int)(40 * s);
+        text(std::to_wstring(v), vr, impl_->fValueRight.Get(), kLabel);
+        break;
+      }
+      case Kind::Hotkey: {
+        const int btnLeft = right - (int)(kBtnW * s);
+        const int btnTop = cy - (int)(kBtnH * s / 2);
+        RECT vr = rr;
+        vr.right = btnLeft - (int)(8 * s);
+        vr.left = vr.right - (int)(140 * s);
+        text(recording_ ? L"按键…" : deps_.store ? deps_.store->cfg.settings.hotkey : L"",
+             vr, impl_->fValueRight.Get(), recording_ ? kAccent : kLabel);
+        impl_->brush->SetColor(kBtn);
+        impl_->rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF((float)btnLeft, (float)btnTop,
+                                          (float)(btnLeft + (int)(kBtnW * s)),
+                                          (float)(btnTop + (int)(kBtnH * s))),
+                              8 * s, 8 * s),
+            impl_->brush.Get());
+        text(recording_ ? L"取消" : L"录制",
+             RECT{btnLeft, btnTop, btnLeft + (int)(kBtnW * s), btnTop + (int)(kBtnH * s)},
+             impl_->fSeg.Get(), kLabel);
+        break;
+      }
+      case Kind::ReadOnly: {
+        const int btnLeft = right - (int)(kBtnW * s);
+        const int btnTop = cy - (int)(kBtnH * s / 2);
+        RECT vr = rr;
+        vr.right = btnLeft - (int)(8 * s);
+        vr.left = vr.right - (int)(200 * s);   // 路径较长：给足空间 + 省略号
+        // 显示成 %APPDATA%\MacFolder 的紧凑形式：长路径右对齐会把开头裁掉，
+        // 而这里**只读展示**的目的就是让用户认出"数据在哪"。
+        std::wstring shown = ConfigStore::DefaultRoot();
+        const std::wstring mid = L"\\AppData\\Roaming\\";
+        const size_t at = shown.find(mid);
+        if (at != std::wstring::npos) shown = L"%APPDATA%\\" + shown.substr(at + mid.size());
+        text(shown, vr, impl_->fValueRight.Get(), kLabel);
+        impl_->brush->SetColor(kBtn);
+        impl_->rt->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF((float)btnLeft, (float)btnTop,
+                                          (float)(btnLeft + (int)(kBtnW * s)),
+                                          (float)(btnTop + (int)(kBtnH * s))),
+                              8 * s, 8 * s),
+            impl_->brush.Get());
+        text(L"打开目录",
+             RECT{btnLeft, btnTop, btnLeft + (int)(kBtnW * s), btnTop + (int)(kBtnH * s)},
+             impl_->fSeg.Get(), kLabel);
+        break;
+      }
+      case Kind::Button:
+        break;
+    }
+  }
+
+  impl_->rt->EndDraw();
+  if (hwnd_) UpdateLayered();
+}
+
+void SettingsWindow::UpdateLayered() {
+  if (!hwnd_ || !impl_ || !impl_->memDC) return;
+  RECT wr{};
+  GetWindowRect(hwnd_, &wr);
+  POINT src{0, 0};
+  POINT dst{wr.left, wr.top};
+  SIZE sz{widthPx_, heightPx_};
+  BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+  if (!UpdateLayeredWindow(hwnd_, nullptr, &dst, &sz, impl_->memDC, &src, 0, &bf, ULW_ALPHA)) {
+    Log::Warn(L"SettingsWindow: UpdateLayeredWindow 失败 " + LastErrorText());
+  }
+}
+
+int SettingsWindow::cornerAlphaForTest() const {
+  if (!impl_ || !impl_->bits || impl_->bmpW <= 0 || impl_->bmpH <= 0) return -1;
+  const uint8_t* px = reinterpret_cast<const uint8_t*>(impl_->bits);
+  return (int)px[3];   // BGRA，第 4 字节 = alpha（(0,0) 在圆角外侧）
+}
+
+bool SettingsWindow::SavePngForTest(const std::wstring& path) {
+  if (!impl_ || !impl_->bits || widthPx_ <= 0 || heightPx_ <= 0) return false;
+  Layout();
+  Paint();   // 用**当前值**重画一遍到 DIB
+  if (!impl_->bits) return false;
+
+  // D2D 的目标是预乘 alpha，而 WIC 的 32bppBGRA 期望直通 alpha ⇒ 复制一份并反预乘
+  const int w = impl_->bmpW, h = impl_->bmpH;
+  std::vector<uint8_t> straight((size_t)w * h * 4);
+  const uint8_t* src = reinterpret_cast<const uint8_t*>(impl_->bits);
+  for (size_t i = 0; i < (size_t)w * h; ++i) {
+    const uint8_t a = src[i * 4 + 3];
+    if (a == 0) {
+      straight[i * 4 + 0] = straight[i * 4 + 1] = straight[i * 4 + 2] = 0;
+      straight[i * 4 + 3] = 0;
+    } else {
+      for (int c = 0; c < 3; ++c) {
+        const int v = (int)src[i * 4 + c] * 255 / (int)a;
+        straight[i * 4 + c] = (uint8_t)std::min(255, v);
+      }
+      straight[i * 4 + 3] = a;
+    }
+  }
+
+  ComPtr<IWICImagingFactory> wic;
+  if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                              IID_PPV_ARGS(wic.GetAddressOf())))) {
+    Log::Error(L"SettingsWindow: WIC 工厂创建失败（PNG 自证不可用）");
+    return false;
+  }
+  ComPtr<IWICStream> stream;
+  ComPtr<IWICBitmapEncoder> enc;
+  ComPtr<IWICBitmapFrameEncode> frame;
+  if (FAILED(wic->CreateStream(stream.GetAddressOf())) ||
+      FAILED(stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE)) ||
+      FAILED(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.GetAddressOf())) ||
+      FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+      FAILED(enc->CreateNewFrame(frame.GetAddressOf(), nullptr))) {
+    Log::Error(L"SettingsWindow: PNG 编码器初始化失败");
+    return false;
+  }
+  WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+  if (FAILED(frame->Initialize(nullptr)) || FAILED(frame->SetSize((UINT)w, (UINT)h)) ||
+      FAILED(frame->SetPixelFormat(&fmt)) ||
+      FAILED(frame->WritePixels((UINT)h, (UINT)w * 4, (UINT)straight.size(), straight.data())) ||
+      FAILED(frame->Commit()) || FAILED(enc->Commit())) {
+    Log::Error(L"SettingsWindow: PNG 写入失败 " + path);
+    return false;
+  }
+  Log::Info(L"SettingsWindow: 已导出面板 PNG " + path + L"（" + std::to_wstring(w) + L"x" +
+            std::to_wstring(h) + L"）");
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// 消息
+// ---------------------------------------------------------------------------
+LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  SettingsWindow* self = nullptr;
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+    self = reinterpret_cast<SettingsWindow*>(cs->lpCreateParams);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)self);
+    self->hwnd_ = hwnd;
+  } else {
+    self = reinterpret_cast<SettingsWindow*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  }
+  if (!self) return DefWindowProcW(hwnd, msg, wp, lp);
+
+  switch (msg) {
+    case WM_ACTIVATE:
+      // 点面板外 = 关闭（与 §6 面板外点击同规则）
+      if (LOWORD(wp) == WA_INACTIVE && self->visible_) self->Hide();
+      return 0;
+    case WM_LBUTTONDOWN: {
+      POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      int row = -1;
+      if (self->HitRow(pt, &row)) {
+        self->focusRow_ = row;
+        if (RowKinds()[(size_t)row] == Kind::Slider) {
+          self->BeginSliderDrag(row, pt.x);
+        } else {
+          self->ActivateRow(row, pt.x);
+        }
+        self->Paint();
+      }
+      return 0;
+    }
+    case WM_MOUSEMOVE:
+      if (self->draggingRow_ >= 0) {
+        self->ActivateRow(self->draggingRow_, GET_X_LPARAM(lp));
+      }
+      return 0;
+    case WM_LBUTTONUP:
+      self->EndSliderDrag();
+      return 0;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+      if (self->KeyDownForTest((UINT)wp)) return 0;
+      break;
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      BeginPaint(hwnd, &ps);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_DESTROY:
+      self->hwnd_ = nullptr;
+      self->visible_ = false;
+      return 0;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+}  // namespace mf

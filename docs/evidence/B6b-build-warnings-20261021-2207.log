@@ -1,0 +1,10 @@
+# 门禁 #1 · 全清重建 warning 计数（B6b 收尾轮）  2026-10-21 22:07:52
+ninja -t clean: exit=0
+
+build exit = 0 · 编译/链接步数 = 46
+    [OK] build succeeded
+
+warning 行 = 0 · error 行 = 0
+
+exe = B3F2C351665DA31895A550B78E2BA3CD8D7365683E668FF25C3F39ACC7F96F6D
+=== RESULT: PASS（0 warning / 0 error） ===

@@ -1,0 +1,19 @@
+# B6b 收尾轮门禁（2026-10-21 22:08:32）
+命令: 逐支 Start-Process + RedirectStandardOutput（原始字节落盘，按 UTF-8 读回）
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = B3F2C351665DA31895A550B78E2BA3CD8D7365683E668FF25C3F39ACC7F96F6D
+
+--- test-widget: exit=0 checks=260 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=94 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+--- test-config: exit=0 checks=47 fail=0 非自证FAIL行=0 [OK]
+--- test-app: exit=0 checks=57 fail=0 非自证FAIL行=0 [OK]
+--- test-crash: exit=0 checks=19 fail=0 非自证FAIL行=0 [OK]
+--- test-settings: exit=0 checks=57 fail=0 非自证FAIL行=0 [OK]
+--- test-drop: exit=0 checks=32 fail=0 非自证FAIL行=0 [OK]
+--- test-undo: exit=0 checks=23 fail=0 非自证FAIL行=0 [OK]
+--- settings-break: exit=2 checks=57 fail=2 非自证FAIL行=2 [RED-AS-EXPECTED]
+    FAIL UI-5 宽 = 396 DIP（96dpi ⇒ 396px）  396
+    FAIL B6b 150% DPI 宽度等比（594px）  594
+
+=== RESULT: ALL GREEN（破坏模式如期报红） ===
