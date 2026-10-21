@@ -45,6 +45,12 @@ D2D1_RECT_F ToLocal(const RECT& r, const RECT& origin) {
   return RectF((float)(r.left - origin.left), (float)(r.top - origin.top),
                (float)(r.right - origin.left), (float)(r.bottom - origin.top));
 }
+
+// D59：浮点矩形版（容器的收敛几何是小数，不能再经整数 `RECT` 中转 —— 那会重新引入取整台阶）
+D2D1_RECT_F ToLocalF(const D2D1_RECT_F& r, const RECT& origin) {
+  return RectF(r.left - (float)origin.left, r.top - (float)origin.top,
+               r.right - (float)origin.left, r.bottom - (float)origin.top);
+}
 D2D1_ROUNDED_RECT RoundedLocal(const RECT& r, const RECT& origin, float radius) {
   return D2D1::RoundedRect(ToLocal(r, origin), radius, radius);
 }
@@ -121,6 +127,9 @@ struct Renderer::Impl {
   //   记录的是**真正画下去的那个圆角矩形**（viewport 坐标 + 半径），不是另算一份 ——
   //   照 KI-102 教训：钩子若读缓存/另算，就会出现"产品坏了而钩子仍报 OK"的假绿。
   int auditDraws = 0;
+  // ---- D59：上一次 RenderPass **实际采用**的浮点视口（接线层证据，见 Renderer.h 访问器）----
+  //   每帧开头先清空，只有真读到 `in.viewportF` 时才写入 ⇒ "忘接线"会如实表现为"空"。
+  FloatRect lastViewportF{};
   // D46：容器几何的**完整读回**（第一次画下的那份；见 Renderer.h 的 MorphContainerAudit）
   bool auditRectValid = false;
   float auditRect[6] = {0, 0, 0, 0, 0, 0};
@@ -277,6 +286,9 @@ float Renderer::NameAvailHeightPx(int cellH, int iconPx, float scale) {
 }
 
 int Renderer::morphContainerDrawsForTest() const { return impl_ ? impl_->auditDraws : -1; }
+
+// D59：上一次 RenderPass 实际采用的浮点视口（空 = 该帧没走亚像素路径）
+FloatRect Renderer::viewportFForTest() const { return impl_ ? impl_->lastViewportF : FloatRect{}; }
 
 void Renderer::AuditMorphScale(float frameScale, float contentScale, float frameAspect) {
   if (!impl_) return;
@@ -594,6 +606,29 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   }
   const float scale = (float)in.dpi / 96.0f;
 
+  // ---- D59（2026-10-21）：**亚像素视口** —— 把"位图尺寸"与"内容几何"解耦 ----
+  //   背景（known-issues §57.3）：窗口矩形只能是整数，动画后段每帧尺寸变化 <1px
+  //   ⇒ `lround` 之后屏幕上是"隔 1~3 帧跳 1px"，用户描述为"末段发涩"。
+  //   ⇒ 位图仍是整数窗口尺寸（ULW 的硬要求），但**内容/容器**按 `viewportF` 的精确小数
+  //     缩放与平移画进去；D2D 的抗锯齿会把 0.3px 的位移如实表达成边缘 alpha 的变化。
+  //   ⚠ `vl/vt` 是"视口相对位图原点"的偏移（通常 |·| ≤ 1px，可为负：取整向外时窗口略大）。
+  //     整幅透明区不参与合成，故窗口比内容大一点在观感上无代价。
+  float vl = 0.0f, vt = 0.0f, vw = (float)w, vh = (float)h;
+  const bool hasVpF = hasViewport && in.viewportF.valid();
+  impl_->lastViewportF = FloatRect{};   // 每帧先清（接线层证据：没赋值就必须表现为"空"）
+  if (hasVpF) impl_->lastViewportF = in.viewportF;
+  if (hasVpF) {
+    vl = in.viewportF.left - (float)origin.left;
+    vt = in.viewportF.top - (float)origin.top;
+    vw = in.viewportF.right - in.viewportF.left;
+    vh = in.viewportF.bottom - in.viewportF.top;
+    if (vw <= 0.0f || vh <= 0.0f) {   // 异常兜底：退回整数视口（不猜）
+      vl = vt = 0.0f;
+      vw = (float)w;
+      vh = (float)h;
+    }
+  }
+
   const int scaleKey = (int)std::lround(scale * 100.0f);
   if (impl_->cachedFormatScale != scaleKey) {
     impl_->nameFormat.Reset();
@@ -742,9 +777,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const D2D1_RECT_F f = ToLocal(fillSrc, origin);
     const float fw = f.right - f.left;
     const float fh = f.bottom - f.top;
-    const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
-    const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
-    fillXf = D2D1::Matrix3x2F::Translation(-f.left, -f.top) * D2D1::Matrix3x2F::Scale(fx, fy);
+    // ---- D59：映射目标是 `vw×vh` 的**浮点**视口（左上角在 `vl,vt`），不再是整数位图 ----
+    //   `((p − f) · s) + (vl, vt)`：D2D 行向量约定 ⇒ Translation × Scale × Translation。
+    const float fx = (fw > 0.0f) ? (vw / fw) : 1.0f;
+    const float fy = (fh > 0.0f) ? (vh / fh) : 1.0f;
+    fillXf = D2D1::Matrix3x2F::Translation(-f.left, -f.top) * D2D1::Matrix3x2F::Scale(fx, fy) *
+             D2D1::Matrix3x2F::Translation(vl, vt);
     rt->SetTransform(fillXf);
     // ---- 内容缩放模型（KI-128）----
     //   容器**永远**用 fillXf（逐轴铺满窗口 —— 这是 KI-124 的硬要求），
@@ -758,8 +796,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                           ? (fx < fy ? fx : fy)      // contain：装得下
                           : (fx > fy ? fx : fy);     // cover  ：铺满（超出被裁）
       const float sw = fw * s, sh = fh * s;
-      const float ox = ((float)w - sw) * 0.5f - f.left * s;
-      const float oy = ((float)h - sh) * 0.5f - f.top * s;
+      const float ox = (vw - sw) * 0.5f + vl - f.left * s;
+      const float oy = (vh - sh) * 0.5f + vt - f.top * s;
       contentXf = D2D1::Matrix3x2F::Translation(ox, oy) * D2D1::Matrix3x2F::Scale(s, s);
     }
     // ---- D34：把**本帧真正用的两个尺度**记下来（供探针判"内外是否同步"）----
@@ -769,8 +807,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     {
       const D2D1_RECT_F pf = ToLocal(in.layout.panel, origin);
       const float pw = pf.right - pf.left;
-      const float frameScale = (pw > 0.0f) ? ((float)w / pw) : 0.0f;
-      const float frameAspect = (h > 0) ? ((float)w / (float)h) : 0.0f;
+      const float frameScale = (pw > 0.0f) ? (vw / pw) : 0.0f;
+      const float frameAspect = (vh > 0.0f) ? (vw / vh) : 0.0f;
       AuditMorphScale(frameScale, contentXf._11, frameAspect);
     }
   } else if (animating && !in.collapsed && !hasViewport) {
@@ -808,7 +846,11 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   //       并把该帧的容器变换改成 **Identity + 居中**，让矩形按自己的尺寸落在窗口里。
   //       这样 t→0 时容器就是"块在窗口中的位置与大小"，与静态收起态逐像素一致。
   //   ⚠ 只改容器，**不碰图标插值**（实测图标带早已逐值收敛；上一轮误判去改图标，越改越偏）。
-  RECT containerRect = in.layout.panel;   // 窗口坐标（供画容器 + 审计）
+  //   ⚠ D59（2026-10-21）：本矩形由 `RECT` 改为**浮点** —— 容器是用户看到的玻璃边框，
+  //     若仍按整数取整，§57.3 的"末段台阶"会原样留在最显眼的那条边上
+  //     （内容按小数缩放、容器按整数跳，等于把台阶从内部搬到了外框）。
+  D2D1_RECT_F containerRect = RectF((float)in.layout.panel.left, (float)in.layout.panel.top,
+                                    (float)in.layout.panel.right, (float)in.layout.panel.bottom);
   float radiusDip = (float)kPanelRadiusDip;
   bool containerConverged = false;        // true ⇒ 该帧用 Identity 画容器
   //   ⚠ D53b：条件里必须**并上**"收起端过冲"（见 IsCollapseOvershoot 的说明）——
@@ -834,19 +876,19 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const RECT& vp = in.viewportOverride;
       const float vpw = (float)(vp.right - vp.left);
       const float vph = (float)(vp.bottom - vp.top);
-      const float kx = (vpw > 0.0f) ? ((float)w / vpw) : 1.0f;   // viewport → 窗口
-      const float ky = (vph > 0.0f) ? ((float)h / vph) : 1.0f;
+      //  D59：映射目标改用**浮点视口**（vw×vh + 偏移 vl/vt），与 fillXf 同一口径。
+      const float kx = (vpw > 0.0f) ? (vw / vpw) : 1.0f;   // viewport → 当前视口
+      const float ky = (vph > 0.0f) ? (vh / vph) : 1.0f;
       // 块相对 viewport 的偏移（layout 坐标）→ 乘 kx/ky 得窗口坐标
-      const float exL = (float)(blk.left - vp.left) * kx;
-      const float exT = (float)(blk.top - vp.top) * ky;
-      const float exR = (float)(blk.right - vp.left) * kx;
-      const float exB = (float)(blk.bottom - vp.top) * ky;
-      // 收敛：从"铺满窗口"插值到"块映射到窗口后的矩形"
-      const float mL = 0.0f, mT = 0.0f, mR = (float)w, mB = (float)h;
+      const float exL = vl + (float)(blk.left - vp.left) * kx;
+      const float exT = vt + (float)(blk.top - vp.top) * ky;
+      const float exR = vl + (float)(blk.right - vp.left) * kx;
+      const float exB = vt + (float)(blk.bottom - vp.top) * ky;
+      // 收敛：从"铺满视口"插值到"块映射到视口后的矩形"
+      const float mL = vl, mT = vt, mR = vl + vw, mB = vt + vh;
       const float u = (float)(1.0 - tt);
-      containerRect = RECT{
-          (LONG)std::lround(mL + (exL - mL) * u), (LONG)std::lround(mT + (exT - mT) * u),
-          (LONG)std::lround(mR + (exR - mR) * u), (LONG)std::lround(mB + (exB - mB) * u)};
+      containerRect = RectF(mL + (exL - mL) * u, mT + (exT - mT) * u,
+                            mR + (exR - mR) * u, mB + (exB - mB) * u);
       // 圆角半径：与**静态收起态同源** —— 那里用 `块宽/4`（60px 块 ⇒ 15px）。
       //   ⚠ 不是 kCollapsedRadiusDip（24 DIP）—— 那个是给"块∪标签包围盒"用的；
       //     混用会让终点容器与静态态半径不一致（实测画面偏圆）。
@@ -868,10 +910,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //     且该帧用 Identity 变换 ⇒ 直接用。
     //   · 未收敛（静止/普通展开态）：containerRect = in.layout.panel，是 **layout 坐标**
     //     ⇒ 必须减 origin（RoundedLocal 的既有语义），且变换是 curXf/fillXf。
-    const D2D1_RECT_F cr = containerConverged
-        ? RectF((float)containerRect.left, (float)containerRect.top,
-                (float)containerRect.right, (float)containerRect.bottom)
-        : ToLocal(containerRect, origin);
+    const D2D1_RECT_F cr = containerConverged ? containerRect : ToLocalF(containerRect, origin);
     const D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(cr, radiusPx, radiusPx);
     {
       D2D1_GRADIENT_STOP stops[2]{};
@@ -966,13 +1005,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     auto mkMap = [&](const RECT& src) -> Map {
       const D2D1_RECT_F f = ToLocal(src, origin);
       const float fw = f.right - f.left, fh = f.bottom - f.top;
-      const float fx = (fw > 0.0f) ? ((float)w / fw) : 1.0f;
-      const float fy = (fh > 0.0f) ? ((float)h / fh) : 1.0f;
+      // ⚠ D59：映射目标 = **浮点视口**（vw×vh，左上角 vl/vt）—— 与 fillXf 同一口径，
+      //   否则"容器按小数铺、内容按整数铺"⇒ 内容相对容器轻微错位（且后段仍是台阶）。
+      const float fx = (fw > 0.0f) ? (vw / fw) : 1.0f;
+      const float fy = (fh > 0.0f) ? (vh / fh) : 1.0f;
       const float s = (fx < fy) ? fx : fy;
       Map m;
       m.s = s;
-      m.ox = ((float)w - fw * s) * 0.5f - f.left * s;
-      m.oy = ((float)h - fh * s) * 0.5f - f.top * s;
+      m.ox = (vw - fw * s) * 0.5f + vl - f.left * s;
+      m.oy = (vh - fh * s) * 0.5f + vt - f.top * s;
       return m;
     };
     //   ⚠ D53b：`morphT < 0`（收起端过冲）也算"在形变路径上"——判据若只写 `morphT > 0`，
@@ -1052,8 +1093,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       //     `cell.left − origin.left` 可能为负 ⇒ **文字本身**仍可能被窗口左边界裁掉。
       //     正解是把名称终点位置整体表述在"映射后空间"里（并同时保住 D48 的纵向端点保真）——
       //     属下一步工作，本轮不做，以免再次用"改一处、坏一处"的方式收场。
-      const float finalNameX = (float)(in.layout.cells[i].left - origin.left) + 4.0f * scale;
-      const float finalNameTop = (float)(in.layout.cells[i].top - origin.top) + iconOffY +
+      //   ⚠ D59：终点项补上**视口偏移** `(vl, vt)`。视口现在是浮点的，可能比位图原点
+      //     偏出零点几像素；名称若仍按"位图整数坐标"写，就会与走 MB 映射的图标差出 `|vl|`
+      //     （实测 0.987px ⇒ D48 当场报红）。这是**纯平移**，不改 D50 那条"纵向不用 MB.s
+      //     缩放"的结论 —— 实测把它改成走 MB 缩放反而更差（1.40px），已回退并留痕。
+      const float finalNameX = (float)(in.layout.cells[i].left - origin.left) + vl + 4.0f * scale;
+      const float finalNameTop = (float)(in.layout.cells[i].top - origin.top) + vt + iconOffY +
                                  iconPx + 4.0f * scale;
       const float centeredNameX = ix + isz * 0.5f - nameW * 0.5f;
       const float followTop = iy + isz + 4.0f * scale;
@@ -1088,20 +1133,24 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       }
       if (have) {
         // 只扩不缩：容器原本更大时保持原样（端点保真不受影响）
-        if (eL < (float)containerRect.left) containerRect.left = (LONG)std::floor(eL);
-        if (eT < (float)containerRect.top) containerRect.top = (LONG)std::floor(eT);
-        if (eR > (float)containerRect.right) containerRect.right = (LONG)std::ceil(eR);
-        if (eB > (float)containerRect.bottom) containerRect.bottom = (LONG)std::ceil(eB);
+        //   ⚠ D59：这里**不再** floor/ceil —— 包络本身就是小数，取整会让容器在
+        //     "被内容撑大"的那几帧上跳 1px（正是本步要消掉的台阶）。
+        if (eL < containerRect.left) containerRect.left = eL;
+        if (eT < containerRect.top) containerRect.top = eT;
+        if (eR > containerRect.right) containerRect.right = eR;
+        if (eB > containerRect.bottom) containerRect.bottom = eB;
       }
-      // ---- D50：容器**必须夹回窗口**（否则左侧/上侧圆角被窗口裁掉 ⇒ 用户看到的"像被裁了一样"）----
-      //   容器是在**窗口坐标**里画的：left/top < 0 或 right/bottom > w/h 的部分根本不会被合成，
-      //   表现为那一边**被切平**（圆角消失）。实测（修复前）：p=56% 时容器左右各越出窗口 **10px**。
+      // ---- D50：容器**必须夹回视口**（否则左侧/上侧圆角被窗口裁掉 ⇒ 用户看到的"像被裁了一样"）----
+      //   容器是在**窗口坐标**里画的：left/top < vl/vt 或 right/bottom > vl+vw 的部分根本不会被
+      //   合成，表现为那一边**被切平**（圆角消失）。实测（修复前）：p=56% 时容器左右各越出 10px。
       //   ⇒ 这一步是**兜底**，不是主要修法：主要修法是把名称的终点位置换算到当前窗口
       //     （见 `nameBoxAt`），它从源头消掉了越界；这里再夹一次，保证"任何情况下都不越窗"。
-      if (containerRect.left < 0) containerRect.left = 0;
-      if (containerRect.top < 0) containerRect.top = 0;
-      if (containerRect.right > (LONG)w) containerRect.right = (LONG)w;
-      if (containerRect.bottom > (LONG)h) containerRect.bottom = (LONG)h;
+      //   ⚠ D59：夹取边界同步改成**浮点视口**（vl/vt/vw/vh），与 fillXf 同一口径 ——
+      //     仍按 0..w 夹会把"视口比位图小 0.5px"的那点边距也当越界，等于把亚像素又抹平。
+      if (containerRect.left < vl) containerRect.left = vl;
+      if (containerRect.top < vt) containerRect.top = vt;
+      if (containerRect.right > vl + vw) containerRect.right = vl + vw;
+      if (containerRect.bottom > vt + vh) containerRect.bottom = vt + vh;
     }
 
     // ================= 面板容器 =================
@@ -1127,8 +1176,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       {
         const D2D1_RECT_F pf = ToLocal(in.layout.panel, origin);
         const float pw = pf.right - pf.left;
-        const float frameScale = (pw > 0.0f) ? ((float)w / pw) : 0.0f;
-        const float frameAspect = (h > 0) ? ((float)w / (float)h) : 0.0f;
+        const float frameScale = (pw > 0.0f) ? (vw / pw) : 0.0f;
+        const float frameAspect = (vh > 0.0f) ? (vw / vh) : 0.0f;
         AuditMorphScale(frameScale, MB.s, frameAspect);
       }
       rt->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -1194,8 +1243,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         const float la = LabelAlphaFor((double)t);
         const RECT& lr = in.layout.collapsedLabelRect;
         if (la > 0.01f && lr.right > lr.left && !in.label.empty()) {
-          const float lx = (float)(lr.left - origin.left);
-          const float ly = (float)(lr.top - origin.top);
+          //  D59：同样补视口偏移（标签与图标/容器同属"画在窗口坐标里"的内容）
+          const float lx = (float)(lr.left - origin.left) + vl;
+          const float ly = (float)(lr.top - origin.top) + vt;
           const float lw = (float)(lr.right - lr.left);
           const float lh = (float)(lr.bottom - lr.top);
           // ---- B7c 热点②：收起态标签同样走缓存（kind=1，无行距覆盖 ⇒ spacing=0）----
@@ -1303,9 +1353,11 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     if (in.layout.empty) {
       const float dw = kEmptyDashWDip * scale;
       const float dh = kEmptyDashHDip * scale;
-      const float dx = (float)(in.layout.panel.left - origin.left) +
+      //  D59：只补视口偏移 `(vl, vt)`，**不动**原来的"在面板内居中"口径 ——
+      //   静态态 vl=vt=0 ⇒ 与改动前逐值相同；形变期少这零点几像素就会与容器错开。
+      const float dx = (float)(in.layout.panel.left - origin.left) + vl +
                        ((float)(in.layout.panel.right - in.layout.panel.left) - dw) / 2.0f;
-      const float dy = (float)(in.layout.panel.top - origin.top) + 16.0f * scale;
+      const float dy = (float)(in.layout.panel.top - origin.top) + vt + 16.0f * scale;
       ComPtr<ID2D1StrokeStyle> dashed;
       const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
           D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_MITER,

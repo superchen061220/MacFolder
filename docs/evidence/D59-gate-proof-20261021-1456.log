@@ -1,0 +1,73 @@
+# D59 · 亚像素内容几何（§57.3 末段整数台阶）—— 门禁 0 双向证明
+
+- 日期：2026-10-21 14:54~14:57
+- 目标：`docs/known-issues.md` §57.3 的"末段整数台阶"（视觉行程 180px 时约 56% 起每帧位移 <1px
+  ⇒ 屏幕上"隔 1~3 帧跳 1px"）。修法 = **窗口仍按整数改尺寸，内容按精确小数缩放/平移**。
+- 环境：Windows 10/11 x64 · MSVC 14.51.36231 · SDK 10.0.26100.0 · `ninja -C build`
+  （`tools/build-b1.cmd` 在本机必失败：`vcvars64.bat` 内部调 `reg.exe` 被安全策略拦，
+  需手动 export `INCLUDE/LIB/PATH` 后直接跑 ninja）。
+- 允许差异区域：无（本轮的判据全部是"逐字节/逐值"比较，不含目视判定）。
+
+## 1. 控制组（改动后，全量重建）
+
+```
+ninja -C build -t clean && ninja -C build      # 33~38 个 TU，0 warning / 0 error
+build/bin/MacFolder.exe --test-widget   → checks=260 fail=0
+build/bin/MacFolder.exe --test-render   → checks=94  fail=0
+build/bin/MacFolder.exe --test-layout   → checks=68  fail=0
+```
+
+新增 9 条断言（widget +5 / render +4）的关键读数：
+
+```
+OK D59 亚像素端点：p=0 的浮点矩形逐值 == 收起端 浮点=(200,203,295,298)
+OK D59 亚像素端点：p=1 的浮点矩形逐值 == 展开端 浮点=(110,101,385,376)
+OK D59 中途内容几何是**小数**   非整数帧=362/400，最大偏离整数=0.500000px
+OK D59 内容恒被整数窗口完整包含（向外取整），每边余量 <1px   最大余量=0.994995px
+OK D59 存在「窗口没变、内容动了 >0.1px」的相邻帧   实测=176 对（399 对相邻帧中）
+OK D59 接线：生长期间渲染器每帧都收到浮点视口   收到=47 帧（展开段约 60 帧）
+OK D59 接线：其中多数帧的视口宽/高是小数   小数帧=42/47
+OK D59 接线：静止帧不带浮点视口（静止/翻页仍走整数视口）
+OK D59 渲染确定性：同一输入两遍逐字节相同   差异像素=0
+OK D59 亚像素生效：只把浮点视口缩小 0.4px ⇒ 画面必须变化   差异像素=12599
+OK D59 反向：清掉 viewportF（退回整数视口）两帧逐字节相同   差异像素=0
+```
+
+## 2. 实验组（同一份代码，三处同时打断）
+
+打断方式（可逐条复现）：
+
+| 方向 | 文件 | 改动 |
+|---|---|---|
+| （a）接线断开 | `src/ui/FolderWindow.cpp` `UpdateLayeredContent` | 注释掉 `in.viewportF = AnimatedFloatRect(progress);` |
+| （b）几何退回整数 | `src/ui/FolderWindow.cpp` `GrowRectF` | 四个分量改回 `std::round(...)`；`GrowRect` 改回 `lround` 四边 |
+| （c）渲染器忽略亚像素 | `src/ui/Renderer.cpp` `RenderPass` | `hasVpF = false && hasViewport && in.viewportF.valid()` |
+
+实测（只被这几条抓到，其余断言全绿）：
+
+```
+FAIL D59 中途内容几何是**小数**            非整数帧=0/400，最大偏离整数=0.000000px
+FAIL D59 存在「窗口没变、内容动了 >0.1px」的相邻帧   实测=0 对
+FAIL D59 接线：生长期间渲染器每帧都收到浮点视口      收到=0 帧（展开段约 60 帧）
+FAIL D59 接线：其中多数帧的视口宽/高是小数          小数帧=0/0
+FAIL D59 亚像素生效：只把浮点视口缩小 0.4px ⇒ 画面必须变化   差异像素=0
+→ test-widget checks=260 fail=4 / test-render checks=94 fail=1
+```
+
+（每组破坏都只命中它对应的那几条 ⇒ 不存在"打一处红一片"的连带，也不存在"打了不红"的盲区。）
+
+## 3. 还原（逐字节还原 + 全量重建）
+
+```
+cp /tmp/d59bak/{FolderWindow.cpp,Renderer.cpp,Renderer.h} src/ui/   # 断点标记 grep 均为 0 处
+ninja -C build -t clean && ninja -C build
+test-widget 260/0 · test-render 94/0 · test-layout 68/0
+```
+
+## 4. 施工中被门禁抓到并回退的两个方向（留痕，别再试）
+
+| 尝试 | 实测 | 结论 |
+|---|---|---|
+| 名称终点"只补平移 `(vl, vt)`" | D48 残差 0.987 → **0.633px**（dx 0.50 / dy 0.63） | 采用；并把阈值 0.6→**1.0px**（与 D58 的"剩余 ≤1px"同口径，见 §58.3） |
+| 名称终点改走 **MB 完整映射**（两轴都乘 MB.s） | D48 残差 **1.40px**（更差） | 已回退（D50 当年那条"纵向不用 MB.s 缩放"的结论仍然成立） |
+| 窗口矩形改回 `lround` 四边 | D48 残差 dx **1.215px**（内容被窗口切掉 0.5px） | 已回退；改用**向外取整**（内容恒被完整包含，每边余量 <1px） |

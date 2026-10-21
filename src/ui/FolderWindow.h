@@ -241,6 +241,13 @@ class FolderWindow {
   // ⚠ 与 LayoutEngine 的分工**不变**：面板/包围盒的最终矩形仍由引擎算（含避让/clamp/翻转），
   //   本函数只决定"从哪开始长、中途长成什么样" ⇒ 引擎契约与既有断言不受影响。
   static RECT GrowRect(double p, RECT from, RECT to);
+  // ---- D59：GrowRect 的**浮点内核**（精确小数几何，单一真源）----
+  //   渲染器按它画内容/容器（亚像素），`GrowRect` 只是它的"向外取整"外壳（窗口必须是整数）。
+  //   两者必须同源：端点逐值相等（p=0/1 直接是 from/to）、中途只差最后一步取整。
+  static FloatRect GrowRectF(double p, RECT from, RECT to);
+  // 动画进度 → 几何插值参数 t（0 = 收起端、1 = 展开端；收起方向在这里翻过来，单一实现）
+  double AnimatedT(double progress) const;
+  FloatRect AnimatedFloatRect(double progress) const;
   // 两端矩形：收起态包围盒 + **展开态包围盒**（后者在收起时取自缓存 `expandedWidgetRect_`）
   RECT WidgetEndpoints(RECT* collapsed, RECT* expanded) const;
   RECT AnimatedWidgetRect(double progress) const;
@@ -251,7 +258,11 @@ class FolderWindow {
   // 供探针：与产品**同一条路径**（照 SnapForTest/BlockSizeForTest 既有纪律，
   //   避免"钩子读缓存、产品走函数"导致的分叉 —— KI-102 同族弱断言）。
   static RECT GrowRectForTest(double p, RECT from, RECT to) { return GrowRect(p, from, to); }
+  static FloatRect GrowRectFForTest(double p, RECT from, RECT to) {
+    return GrowRectF(p, from, to);
+  }
   RECT AnimatedRectForTest(double p) const { return AnimatedWidgetRect(p); }
+  FloatRect AnimatedFloatRectForTest(double p) const { return AnimatedFloatRect(p); }
   // 供探针：展开态包围盒缓存（收起动画的起点；见成员注释）
   RECT expandedWidgetRectForTest() const { return expandedWidgetRect_; }
   // 定序截图时动画器并未运行，需显式让 RenderToSurface 走"生长"路径（见其实现注释）

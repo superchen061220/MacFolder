@@ -628,6 +628,46 @@ double EndpointScale(const RECT& from, const RECT& to) {
 }
 }  // namespace
 
+// ---- D59（2026-10-21）：**精确（浮点）生长矩形** = 唯一几何真源 ----
+//   为什么要拆成"浮点算法 + 整数取整"两层（known-issues §57.3「末段整数台阶」）：
+//     · 窗口矩形只能是整数（Win32 约束）⇒ 动画后段每帧变化 <1px 时，屏幕上是"隔 1~3 帧跳 1px"；
+//     · 而**内容**不必受这个约束：D2D 可以把 189.4px 的面板如实画出来（边缘抗锯齿）。
+//   ⇒ 本函数给出**精确小数**矩形（GrowRect = 它的整数外壳，只负责窗口）；渲染器按它画内容。
+//   ⚠ 两条式子必须**同源**（KI-102 家族教训）：谁也别再另写一份插值。
+//   ⚠ 取整口径 = **向外**（left/top 向下、right/bottom 向上）：
+//     这样"内容永远完整落在这张位图里"，任何一帧都不会被窗口边界切掉 0.4px 的抗锯齿边；
+//     代价是窗口最多比内容大 1px（整幅透明区不参与合成 ⇒ 观感无代价）。
+//     端点仍**逐值**返回 `from` / `to`（它们是整数）⇒ D38/D43 的端点保真不受影响。
+FloatRect FolderWindow::GrowRectF(double p, RECT from, RECT to) {
+  FloatRect r{};
+  const double w0 = (double)(from.right - from.left);
+  const double h0 = (double)(from.bottom - from.top);
+  const double w1 = (double)(to.right - to.left);
+  const double h1 = (double)(to.bottom - to.top);
+  if (w0 <= 0 || h0 <= 0 || w1 <= 0 || h1 <= 0) {   // 异常兜底：不猜
+    r.left = (float)to.left;
+    r.top = (float)to.top;
+    r.right = (float)to.right;
+    r.bottom = (float)to.bottom;
+    return r;
+  }
+  const double c0x = (from.left + from.right) / 2.0;
+  const double c0y = (from.top + from.bottom) / 2.0;
+  const double c1x = (to.left + to.right) / 2.0;
+  const double c1y = (to.top + to.bottom) / 2.0;
+  const double s0 = EndpointScale(from, to);
+  const double s = s0 + (1.0 - s0) * p;
+  const double w = w1 * s;
+  const double h = h1 * s;
+  const double cx = c0x + (c1x - c0x) * p;
+  const double cy = c0y + (c1y - c0y) * p;
+  r.left = (float)(cx - w / 2.0);
+  r.top = (float)(cy - h / 2.0);
+  r.right = (float)(cx + w / 2.0);
+  r.bottom = (float)(cy + h / 2.0);
+  return r;
+}
+
 RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   // ---- D53（2026-10-16）端点只认**恰好 0 / 恰好 1**，其余（含 p>1 与 t<0）一律走下面的等比式 ----
   //   ⚠ 旧实现是 `if (p <= 0) return from; if (p >= 1) return to;` —— 两个**单边夹取**。
@@ -643,27 +683,15 @@ RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   //     那正是本次要修的缺陷换了个方向出现。
   if (p == 0.0) return from;
   if (p == 1.0) return to;
-  const double w0 = (double)(from.right - from.left);
-  const double h0 = (double)(from.bottom - from.top);
-  const double w1 = (double)(to.right - to.left);
-  const double h1 = (double)(to.bottom - to.top);
-  if (w0 <= 0 || h0 <= 0 || w1 <= 0 || h1 <= 0) return to;   // 异常兜底：不猜
-  const double c0x = (from.left + from.right) / 2.0;
-  const double c0y = (from.top + from.bottom) / 2.0;
-  const double c1x = (to.left + to.right) / 2.0;
-  const double c1y = (to.top + to.bottom) / 2.0;
-  // 等比：起点相对终态的**单一**缩放因子（两轴取小者 = contain 口径，与渲染器一致）
-  const double s0 = EndpointScale(from, to);
-  const double s = s0 + (1.0 - s0) * p;
-  const LONG w = (LONG)std::lround(w1 * s);
-  const LONG h = (LONG)std::lround(h1 * s);
-  const double cx = c0x + (c1x - c0x) * p;
-  const double cy = c0y + (c1y - c0y) * p;
+  // ⚠ D59：几何在 `GrowRectF` 里（单一真源），这里只做**向外取整**（理由见 GrowRectF 头注释）。
+  const FloatRect f = GrowRectF(p, from, to);
   RECT r{};
-  r.left = (LONG)std::lround(cx - w / 2.0);
-  r.top = (LONG)std::lround(cy - h / 2.0);
-  r.right = r.left + w;
-  r.bottom = r.top + h;
+  r.left = (LONG)std::floor(f.left);
+  r.top = (LONG)std::floor(f.top);
+  r.right = (LONG)std::ceil(f.right);
+  r.bottom = (LONG)std::ceil(f.bottom);
+  if (r.right <= r.left) r.right = r.left + 1;
+  if (r.bottom <= r.top) r.bottom = r.top + 1;
   return r;
 }
 
@@ -692,15 +720,31 @@ RECT FolderWindow::WidgetEndpoints(RECT* collapsed, RECT* expanded) const {
   return *collapsed;
 }
 
+// D59：动画进度 → **几何插值参数 t**（0 = 收起端，1 = 展开端）—— 单一实现。
+//   展开时 progress 0→1 = 小→大；**收起时 progress 0→1 = 大→小**，所以收起要把插值反过来走。
+//   整数矩形（窗口）与浮点矩形（内容）都从这里取 t，避免两处各写一遍方向判断。
+double FolderWindow::AnimatedT(double progress) const {
+  const bool collapsing = !expanded_ && anim_.kind() == AnimKind::Collapse;
+  return collapsing ? (1.0 - progress) : progress;
+}
+
 RECT FolderWindow::AnimatedWidgetRect(double progress) const {
   RECT from{}, to{};
   WidgetEndpoints(&from, &to);
   if (from.right <= from.left || from.bottom <= from.top) return to;   // 异常兜底
-  // ⚠ 方向：展开时 progress 0→1 = 小→大；**收起时 progress 0→1 = 大→小**。
-  //   即收起必须把插值**反过来走**（否则窗口在第一帧就缩到最小，动画看不见）。
-  const bool collapsing = !expanded_ && anim_.kind() == AnimKind::Collapse;
-  const double t = collapsing ? (1.0 - progress) : progress;
-  return GrowRect(t, from, to);
+  return GrowRect(AnimatedT(progress), from, to);
+}
+
+// D59：本帧**精确**动画矩形（浮点，屏幕坐标）—— 渲染器按它画内容/容器（见 Renderer.h）。
+//   ⚠ 与 AnimatedWidgetRect 共享 `AnimatedT` + `GrowRectF`，只差最后一步取整：
+//     两者若各写一份插值，就会出现"窗口按 A 长、内容按 B 长"的分叉（正是要消掉的病）。
+FloatRect FolderWindow::AnimatedFloatRect(double progress) const {
+  RECT from{}, to{};
+  WidgetEndpoints(&from, &to);
+  if (from.right <= from.left || from.bottom <= from.top) {
+    return FloatRect{(float)to.left, (float)to.top, (float)to.right, (float)to.bottom};
+  }
+  return GrowRectF(AnimatedT(progress), from, to);
 }
 
 bool FolderWindow::TickAnimation() {
@@ -1144,6 +1188,9 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
     const RECT r = AnimatedWidgetRect(expandProgress);
     if (r.right > r.left && r.bottom > r.top) {
       in.viewportOverride = r;          // 本帧窗口矩形（位图尺寸必须与之一致）
+      // ---- D59：内容按**精确小数**几何画（亚像素），窗口仍是整数 ----
+      //   两者相差 ≤1px（GrowRect 向外取整）⇒ 多出来的边缘是透明区，不参与合成。
+      in.viewportF = AnimatedFloatRect(expandProgress);
       in.morphBlockRect = layout_.collapsedWidgetRect;   // 形变起点（块∪标签）
       // ---- D40 夹具修正（2026-10-16，实测抓出）----
       //   ⚠⚠ 这里**必须**与 UpdateLayeredContent 同款地设置 `morphReversed`，
@@ -1180,6 +1227,10 @@ void FolderWindow::UpdateLayeredContent(double progress) {
     const RECT r = AnimatedWidgetRect(progress);
     if (r.right > r.left && r.bottom > r.top) {
       in.viewportOverride = r;
+      // ---- D59：**亚像素内容几何**（与 RenderToSurface 同一行，探针不许分叉）----
+      //   窗口仍逐帧改整数尺寸（承载位图），但内容按精确小数缩放/平移地画进去
+      //   ⇒ 后段每帧 0.2~0.4px 的位移能如实上屏，不再是"隔 1~3 帧跳 1px"。
+      in.viewportF = AnimatedFloatRect(progress);
       in.morphBlockRect = layout_.collapsedWidgetRect;
       // 收起时内容交接必须**反向**（见 Renderer::morphReversed 说明）
       in.morphReversed = (anim_.kind() == AnimKind::Collapse);

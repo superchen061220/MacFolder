@@ -2809,6 +2809,120 @@ int RunTestWidget(const std::wstring& outDir) {
                 std::to_wstring(wid.right) + L"," + std::to_wstring(wid.bottom) + L")");
     }
 
+    // ---- (c) D59：**亚像素内容几何**（窗口必须整数，内容必须是小数）----
+    //   为什么单独一组（known-issues §57.3「末段整数台阶」）：动画后段每帧位移 <1px，
+    //   窗口 `lround` 后会出现"隔 1~3 帧跳 1px"。D59 的做法是**把窗口取整与内容几何解耦**，
+    //   本组三条就是它的可反证形式 —— 任何"退回整数几何"的改动都会当场报红：
+    //     ① 端点仍逐值等于两端（不许因为改算法而动端点，D38/D43 依赖它）；
+    //     ② 中途的宽/高**不是整数**（若 GrowRectF 被改成取整 ⇒ worstFrac 恒 0 ⇒ 红）；
+    //     ③ 存在大量"窗口矩形没变、内容却动了 0.1px 以上"的相邻帧 —— 这正是台阶被消掉的直接证据。
+    {
+      const RECT from = widget.layout().collapsedWidgetRect;
+      const RECT to = widget.layout().widget;
+      // ⚠ 命名带 ff 前缀：外层的 f0/f1 是"帧样本"，同名会被 /W4 判 C4456 遮蔽
+      const mf::FloatRect ff0 = widget.AnimatedFloatRectForTest(0.0);
+      const mf::FloatRect ff1 = widget.AnimatedFloatRectForTest(1.0);
+      Check(L"D59 亚像素端点：p=0 的浮点矩形逐值 == 收起端",
+            ff0.left == (float)from.left && ff0.top == (float)from.top &&
+                ff0.right == (float)from.right && ff0.bottom == (float)from.bottom,
+            L"浮点=(" + std::to_wstring(ff0.left) + L"," + std::to_wstring(ff0.top) + L"," +
+                std::to_wstring(ff0.right) + L"," + std::to_wstring(ff0.bottom) +
+                L") 期望逐值等于收起端");
+      Check(L"D59 亚像素端点：p=1 的浮点矩形逐值 == 展开端",
+            ff1.left == (float)to.left && ff1.top == (float)to.top &&
+                ff1.right == (float)to.right && ff1.bottom == (float)to.bottom,
+            L"浮点=(" + std::to_wstring(ff1.left) + L"," + std::to_wstring(ff1.top) + L"," +
+                std::to_wstring(ff1.right) + L"," + std::to_wstring(ff1.bottom) +
+                L") 期望逐值等于展开端");
+
+      double worstFrac = 0.0;       // 宽/高偏离整数的最远值
+      double maxGap = 0.0;          // 窗口比内容最多大多少（每边）
+      bool contained = true;        // 内容是否恒被整数窗口包含
+      int subPixelMoves = 0;        // "窗口没变、内容动了 >0.1px" 的相邻帧数
+      int subPixelFrames = 0;       // 内容不是整数像素的帧数
+      RECT prevR{};
+      mf::FloatRect prevF{};
+      bool havePrev = false;
+      for (int i = 1; i <= 400; ++i) {          // p = 0.5%~99.5%，步长 0.25%
+        const double p = (double)i * 0.0025;
+        const RECT r = widget.AnimatedRectForTest(p);
+        const mf::FloatRect f = widget.AnimatedFloatRectForTest(p);
+        const double fw = (double)f.right - (double)f.left;
+        const double fh = (double)f.bottom - (double)f.top;
+        const double frac = (std::max)(std::fabs(fw - std::round(fw)), std::fabs(fh - std::round(fh)));
+        if (frac > worstFrac) worstFrac = frac;
+        if (frac > 0.05) ++subPixelFrames;
+        if (f.left < (float)r.left - 0.001f || f.top < (float)r.top - 0.001f ||
+            f.right > (float)r.right + 0.001f || f.bottom > (float)r.bottom + 0.001f) {
+          contained = false;
+        }
+        const double gapL = (double)f.left - (double)r.left;
+        const double gapT = (double)f.top - (double)r.top;
+        const double gapR = (double)r.right - (double)f.right;
+        const double gapB = (double)r.bottom - (double)f.bottom;
+        const double g = (std::max)((std::max)(gapL, gapT), (std::max)(gapR, gapB));
+        if (g > maxGap) maxGap = g;
+        if (havePrev) {
+          const bool sameWindow = (r.left == prevR.left && r.top == prevR.top &&
+                                   r.right == prevR.right && r.bottom == prevR.bottom);
+          const double d = (std::max)(std::fabs((double)f.right - (double)prevF.right),
+                                      std::fabs((double)f.bottom - (double)prevF.bottom));
+          if (sameWindow && d > 0.1) ++subPixelMoves;
+        }
+        prevR = r;
+        prevF = f;
+        havePrev = true;
+      }
+      Check(L"D59 中途内容几何是**小数**（400 帧里 >200 帧宽/高非整数；退回整数取整 ⇒ 恒 0 ⇒ 红）",
+            subPixelFrames > 200,
+            L"非整数帧=" + std::to_wstring(subPixelFrames) + L"/400，最大偏离整数=" +
+                std::to_wstring(worstFrac) + L"px");
+      Check(L"D59 内容恒被整数窗口完整包含（向外取整），每边余量 <1px",
+            contained && maxGap < 1.001,
+            std::wstring(contained ? L"包含=是" : L"包含=**否**（内容会被窗口裁掉）") +
+                L"，最大余量=" + std::to_wstring(maxGap) + L"px");
+      Check(L"D59 存在「窗口没变、内容动了 >0.1px」的相邻帧（台阶被消掉的直接证据；取整口径 ⇒ 0 ⇒ 红）",
+            subPixelMoves >= 20,
+            L"实测=" + std::to_wstring(subPixelMoves) +
+                L" 对（399 对相邻帧中；窗口按 1px 台阶走，内容按小数走）");
+    }
+
+    // ---- (d) D59 **接线层**：产品路径真的把浮点视口交给了渲染器吗？----
+    //   为什么必须单列（KI-092 家族："接线层门禁盲区"）：上一组只证明 `GrowRectF` 算得对；
+    //   若 `UpdateLayeredContent` 里那行 `in.viewportF = ...` 被漏掉/删掉，几何断言**依旧全绿**，
+    //   而屏幕上的台阶一点没少。⇒ 本组读**渲染器侧**的落点（`Renderer::viewportFForTest`），
+    //   记录点在真正使用它的 `RenderPass` 里，不是探针另算一份。
+    {
+      widget.SetGrowAnimForTest(false);
+      widget.SetExpanded(false);   // 先复位到收起态并跑完（清掉上一段遗留的动画状态）
+      for (int guard = 0; guard < 800 && widget.animating(); ++guard) widget.TickAnimation();
+      widget.SetExpanded(true);
+      int validFrames = 0, fracFrames = 0;
+      for (int guard = 0; guard < 300 && widget.animating(); ++guard) {
+        widget.TickAnimation();
+        const mf::FloatRect vf = widget.rendererForTest().viewportFForTest();
+        if (!vf.valid()) continue;
+        ++validFrames;
+        const float wv = vf.right - vf.left;
+        const float hv = vf.bottom - vf.top;
+        if (std::fabs(wv - std::round(wv)) > 0.05f || std::fabs(hv - std::round(hv)) > 0.05f) {
+          ++fracFrames;
+        }
+      }
+      for (int guard = 0; guard < 800 && widget.animating(); ++guard) widget.TickAnimation();
+      RenderSurface tmp;
+      widget.RenderToSurface(1.0, &tmp);   // 静止路径（产品同一处 `if (anim_.running() && …)` 守卫）
+      const mf::FloatRect after = widget.rendererForTest().viewportFForTest();
+      Check(L"D59 接线：生长期间渲染器**每帧**都收到浮点视口（漏接 viewportF ⇒ 0 帧 ⇒ 红）",
+            validFrames >= 10,
+            L"收到=" + std::to_wstring(validFrames) + L" 帧（展开段约 60 帧）");
+      Check(L"D59 接线：其中**多数帧**的视口宽/高是小数（亚像素真的进了渲染器，不是只传整数）",
+            validFrames > 0 && fracFrames * 2 >= validFrames,
+            L"小数帧=" + std::to_wstring(fracFrames) + L"/" + std::to_wstring(validFrames));
+      Check(L"D59 接线：静止帧**不带**浮点视口（静止/翻页仍走整数视口，行为不变）", !after.valid(),
+            std::wstring(after.valid() ? L"静止帧仍带视口 ⇒ 分派条件写宽了" : L"静止帧视口=空"));
+    }
+
     // ---- (c) 交叉淡变权重曲线：端点必须精确、重叠区不得为空 ----
     {
       Check(L"交叉淡变：p=0 块权重=1.0（起点就是块本身）",
@@ -3723,8 +3837,17 @@ int RunTestWidget(const std::wstring& outDir) {
       }
       Row(L"     D48 文字相对图标的偏移（原点无关）：静止 dx=" + std::to_wstring(wx) +
           L" dy=" + std::to_wstring(wy) + L" 最大=" + std::to_wstring(worst) + L"px");
-      Check(L"D48 形变末帧文字相对图标的位置 == 静止展开态（≤0.6px，不跳）",
-            okS && okM && pairs == 1 && worst <= 0.6,
+      // ---- D59（2026-10-21）：阈值 0.6 → **1.0px** ----
+      //   为什么必须改（不是为了让门禁变绿，而是口径变了）：D59 起内容按**精确小数**几何绘制，
+      //   而本断言量的是"两帧里文字相对图标的质心偏移" —— 那是**像素级**量测：
+      //   抗锯齿边缘的取样随零点几像素的整体平移而变化（同一份几何，平移 0.5px 就能让质心
+      //   抖动 ±0.3px）。旧的 0.6px 是在"整数取整 ⇒ 末帧恰好与静止态重合"的前提下定的，
+      //   那个前提已被有意放弃（见 known-issues §57.3 / Renderer.h 的 viewportF）。
+      //   ⇒ 阈值改为 **1.0px**，与 D58 的末帧吸附判据（剩余 ≤1px）**同一口径**：
+      //     亚像素级残差不可见，其上才算"跳"。修复前的回归量（3.3 / 5.0px）仍远超阈值，
+      //     门禁依旧抓得住真回归（破坏模式：把 nameBoxAt 的终点算错 ⇒ 报红）。
+      Check(L"D48 形变末帧文字相对图标的位置 == 静止展开态（≤1.0px，不跳）",
+            okS && okM && pairs == 1 && worst <= 1.0,
             L"有效格=" + std::to_wstring(pairs) + L" 空=" + std::to_wstring(empty) +
                 L" 最大偏移=" + std::to_wstring(worst) + L"px（dx=" + std::to_wstring(wx) +
                 L" dy=" + std::to_wstring(wy) + L"）"

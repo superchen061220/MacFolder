@@ -42,6 +42,20 @@ struct RenderItem {
   bool missing = false;    // A7：失效条目（灰显 + 徽标）
 };
 
+// ---- D59（2026-10-21）：**浮点矩形**（屏幕坐标，物理像素）----
+//   为什么需要（known-issues §57.3「末段整数台阶」）：窗口矩形必须是整数（Win32 的硬约束），
+//   而动画后段每帧尺寸变化 <1px ⇒ 窗口 `lround` 后会出现"隔 1~3 帧跳 1px"的台阶。
+//   根治不是改时长、也不是取消时长契约，而是**把"窗口取整"与"内容几何"解耦**：
+//   窗口仍按整数改尺寸（承载位图），**内容按精确小数缩放/平移**画进去（D2D 抗锯齿天然支持）。
+//   ⚠ 它只影响**几何**，不改变窗口矩形本身 —— 命中测试/窗口尺寸仍以整数 `RECT` 为准。
+struct FloatRect {
+  float left = 0.0f;
+  float top = 0.0f;
+  float right = 0.0f;
+  float bottom = 0.0f;
+  bool valid() const { return right > left && bottom > top; }
+};
+
 struct RenderInput {
   LayoutResult layout{};                 // 矩形全部来自 LayoutEngine（物理像素）
   std::vector<RenderItem> items{};       // 与 layout.cells[0..itemsOnPage) 一一对应
@@ -61,6 +75,16 @@ struct RenderInput {
   //   而窗口生长期间窗口矩形每帧在变 ⇒ 位图与窗口尺寸不匹配，ULW 会拉伸/裁切。
   //   非空时以它作为 origin 与出图尺寸；为空时维持旧行为（origin = layout.widget）。
   RECT viewportOverride{};
+  // ---- D59：本帧**精确**的动画矩形（浮点，屏幕坐标）----
+  //   与 viewportOverride 同时给出时，渲染器把"内容/容器 → 视口"的映射改用**这个浮点矩形**
+  //   （不再用整数窗口宽高），于是每帧位移可以是 0.3px 而不是 0/1px —— 修 §57.3 的整数台阶。
+  //   ⚠ 语义分工（别混）：
+  //     · viewportOverride = **位图尺寸/原点**（必须整数、必须等于当帧窗口矩形，否则 ULW 拉伸）；
+  //     · viewportF        = **画进去的几何**（可为小数）⇒ 两者相差 ≤1px，差值区域是透明的。
+  //   ⚠ 端点必须与整数矩形**逐值相等**（p=0/p=1 时 FolderWindow 直接给 from/to），
+  //     否则 D43/D38 的端点保真（与静止态逐字节相同）会破。
+  //   空 ⇒ 退回旧行为（几何 = 整个位图），静止态与翻页恒走这条路。
+  FloatRect viewportF{};
   // morphBlockRect：形变**起点** = 收起态包围盒（块∪标签）。
   //   与 viewportOverride 同时有效且 expandProgress ∈ (0,1) 时，Renderer 走"形变"路径：
   //   容器（圆角玻璃）按进度铺满窗口（连续几何），内容（微预览 ↔ 面板条目）交叉淡变。
@@ -197,6 +221,13 @@ class Renderer {
 
   // 把预乘 BGRA 编码为 PNG（WIC）。用于探针自证与人工查看。
   static bool SavePng(const std::wstring& path, const RenderSurface& s);
+
+  // ---- D59（2026-10-21）：**接线层**证据 ----
+  //   为什么需要（KI-092 同族）：几何层断言只能证明 `GrowRectF` 算出了小数，
+  //   证明不了产品路径**真的把它交给了渲染器** —— 若 `UpdateLayeredContent` 忘了赋值
+  //   `in.viewportF`，几何断言依旧全绿、屏幕依旧是整数台阶。
+  //   本访问器返回**上一次 RenderPass 实际采用**的浮点视口（空 = 该帧没走亚像素路径）。
+  FloatRect viewportFForTest() const;
 
   // 供探针/自检复核的材质常量（与 UI-v3 token 一一对应，改一处必须同步）
   static constexpr int kPanelRadiusDip = 30;
