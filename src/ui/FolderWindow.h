@@ -161,6 +161,9 @@ class FolderWindow {
     frameSampleCount_ = 0;
     timerWakeDrives_ = 0;   // D54：节拍源计数同源清零（见 timerWakeDrivesForTest）
     paintHandled_ = 0;      // KI-179（D56）：WM_PAINT 审计同源清零（见 paintHandledForTest）
+    // D57：锁存项与上面同源清零（否则上一段的"中途重绘"会被算进本段）
+    paintDuringAnim_ = false;
+    paintProgressDuringAnim_ = -1.0;
     lastPaintProgress_ = -1.0;
   }
   long long framesInWindow() const { return framesInWindow_; }
@@ -210,6 +213,9 @@ class FolderWindow {
   //   ⚠ 为什么必须有这条"看机制"的判据：抖动率是**统计量**，安静机器上旧节拍有时只有 1~3 个
   //     长间隔、甚至 0 个（门禁 0 实测：破坏版有一轮 0%）⇒ 单靠统计量会**间歇性失守**。
   //     本条与统计量互补：它确定性地钉住"节拍不再由定时器逐步给"，统计量钉住"用户看到的效果"。
+  //   ⚠ D57（2026-10-21）起，点火源由 `SetTimer` 改为**自投消息**（`kAnimKickMsg`），
+  //     计数口径不变、仍是同一个字段 —— 两条路径都 ++，所以判据含义没漂：
+  //     正常 = 1（入口点着一次）；退回定时器逐步给节拍 = 20+ ⇒ "≤2"仍能抓住旧节拍回归。
   int timerWakeDrivesForTest() const { return timerWakeDrives_; }
   // 供探针：关掉 DwmFlush（做"有它 / 没它"的对照实测，而不是靠推断下结论）
   void SetDwmFlushDisabledForTest(bool off) { dwmFlushDisabled_ = off; }
@@ -238,6 +244,10 @@ class FolderWindow {
   // 两端矩形：收起态包围盒 + **展开态包围盒**（后者在收起时取自缓存 `expandedWidgetRect_`）
   RECT WidgetEndpoints(RECT* collapsed, RECT* expanded) const;
   RECT AnimatedWidgetRect(double progress) const;
+  // ---- D58：本段动画的**视觉行程**（px，最大边的尺寸变化量）----
+  //   交给 `Animator::Start` 做"视觉位移判停"（每帧 ≤0.12px 且剩余 ≤1px 即停，dur 只作上限）。
+  //   与 GrowRect 共用 `EndpointScale`（单一实现）；返回 0 = 端点异常 ⇒ 退回旧判据。
+  double TravelPx() const;
   // 供探针：与产品**同一条路径**（照 SnapForTest/BlockSizeForTest 既有纪律，
   //   避免"钩子读缓存、产品走函数"导致的分叉 —— KI-102 同族弱断言）。
   static RECT GrowRectForTest(double p, RECT from, RECT to) { return GrowRect(p, from, to); }
@@ -272,6 +282,13 @@ class FolderWindow {
   //   若另算一份（例如照旧写 `anim_.progress()` 记帐、只把调用改成 1.0），断言就会**假绿**。
   int paintHandledForTest() const { return paintHandled_; }
   double lastPaintProgressForTest() const { return lastPaintProgress_; }
+  // ---- D57：**锁存**"动画仍在跑时收到的那次 WM_PAINT" ----
+  //   为什么不是直接读 `lastPaintProgressForTest()`（本轮实测的夹具失配）：D57 之后帧循环
+  //   可能在**一次** `DispatchMessage` 里跑完整段动画，夹具"派发返回后再看 `animating()`"
+  //   必然已经是 false ⇒ 读不到中途值（KI-179 一度由绿转红）。锁存在处理的那一刻，
+  //   与"当时是否在跑"同源，不依赖派发粒度。
+  bool paintDuringAnimForTest() const { return paintDuringAnim_; }
+  double paintProgressDuringAnimForTest() const { return paintProgressDuringAnim_; }
   // 投递一条 WM_PAINT（只投递、不注入系统输入；供探针在动画中途触发重绘路径）。
   bool PostPaintForTest() { return hwnd_ != nullptr && PostMessageW(hwnd_, WM_PAINT, 0, 0) != FALSE; }
 
@@ -442,6 +459,9 @@ class FolderWindow {
   // ---- KI-179（D56）：WM_PAINT 的进度审计（见 paintHandledForTest 的说明）----
   int paintHandled_ = 0;              // WM_PAINT 被处理的次数
   double lastPaintProgress_ = -1.0;   // 本处**真正传给** UpdateLayeredContent 的进度
+  // D57：其中"处理时动画确实仍在跑"的那一次（值 + 是否发生过）。见 paintDuringAnimForTest。
+  bool paintDuringAnim_ = false;
+  double paintProgressDuringAnim_ = -1.0;
   // D54：自走帧循环的防重入标志。循环内会泵消息 ⇒ 可能再次派发 WM_TIMER、
   //   或派发"动画期间又点了一下图标"的消息（后者会让 Animator 改方向，**不**需要递归）。
   bool animFrameLoopActive_ = false;

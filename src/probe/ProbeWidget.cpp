@@ -950,6 +950,67 @@ int RunTestWidget(const std::wstring& outDir) {
           L"帧数=" + std::to_wstring(ticks) + L"（帧数仅诊断）");
   }
 
+  // ================= ⑤-b 反向连续性 + 动画期命中（2026-10-21） =================
+  //   两个都是用户能直接看到的"抽一下"，且都来自**同一类错误：画面是中间态、判定用终态**。
+  //     · 反向：旧 `Start()` 把 progress 归零，而收起的几何是 t=1−progress
+  //       ⇒ 展开到一半点外部，窗口**先跳到全尺寸**再收缩。
+  //     · 命中：`hitTable_` 是终态几何，面板以块中心为中心 ⇒ 终态的中间格正好盖住
+  //       "原来图标那一点" ⇒ 展开中再点图标会命中 cells[4]（启动/拖拽条目）。
+  //   用**虚拟时钟**把"反向发生在 52%"钉成确定事实，不依赖机器负载。
+  Row(L"\n## 反向连续性与动画期命中（2026-10-21）");
+  {
+    auto sameRect = [](const RECT& a, const RECT& b) {
+      return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
+    };
+    double fakeNow = 0.0;
+    widget.animatorForTest().SetClock([&fakeNow]() { return fakeNow; });
+    widget.animatorForTest().SetAnimationsEnabledForTest(true);
+    // 上段末尾已收起；点取"块中心"（收起态 layout.icon == 块，屏幕坐标）
+    const RECT blk = widget.layout().icon;
+    const POINT pBlk{(blk.left + blk.right) / 2, (blk.top + blk.bottom) / 2};
+
+    widget.SetExpanded(true);
+    fakeNow = 100.0;   // 500ms 的 20% ⇒ 弹簧值 ≈0.524
+    widget.TickAnimation();
+    const double pExpand = widget.animatorForTest().progress();
+    const RECT rExpand = widget.rect();
+
+    int hitCell = -1;
+    const mf::FolderWindow::HitPart hp = widget.HitTestPart(pBlk, &hitCell);
+    Check(L"动画期命中：块中心不再命中终态条目格（防误启动/误拖拽）",
+          hp != mf::FolderWindow::HitPart::Cell,
+          L"命中=" + std::to_wstring((int)hp) + L" 格号=" + std::to_wstring(hitCell) +
+              L"（修复前会命中 cells[4]）");
+    Check(L"动画期命中：当前玻璃内一律算内部（不因动画而收起）",
+          hp == mf::FolderWindow::HitPart::Panel, L"命中=" + std::to_wstring((int)hp));
+
+    const bool reversed = widget.SetExpanded(false);
+    const double pCollapse = widget.animatorForTest().progress();
+    Check(L"反向启动：状态切换成功且仍在动画中", reversed && widget.animating(), L"");
+    Check(L"反向接续：收起起点 == 1 − 展开进度（几何连续）",
+          std::fabs(pCollapse - (1.0 - pExpand)) <= 1e-12,
+          L"p展开=" + std::to_wstring(pExpand) + L" 收起起点=" + std::to_wstring(pCollapse));
+    const RECT rReversed = widget.rect();
+    Check(L"反向首帧：窗口矩形不跳变（修前会先跳到终态）", sameRect(rExpand, rReversed),
+          L"前=" + RectStr(rExpand) + L" 后=" + RectStr(rReversed));
+    const int wantSeg = (int)std::lround(360.0 * (1.0 - pCollapse));
+    Check(L"反向段时长按剩余距离缩放（不再用整段 360ms 爬一小截）",
+          widget.animatorForTest().effectiveDurationMs() == wantSeg,
+          L"实测=" + std::to_wstring(widget.animatorForTest().effectiveDurationMs()) +
+              L"ms 期望=" + std::to_wstring(wantSeg) + L"ms（=360×剩余距离）");
+
+    fakeNow = 5000.0;
+    int guard = 0;
+    while (widget.animating() && guard++ < 50) widget.TickAnimation();
+    Check(L"反向段能正常结束并落回收起包围盒",
+          !widget.animating() && sameRect(widget.rect(), widget.layout().collapsedWidgetRect),
+          L"win=" + RectStr(widget.rect()) + L" 收起=" +
+              RectStr(widget.layout().collapsedWidgetRect));
+
+    widget.animatorForTest().SetClock(mf::Animator::Clock{});   // 恢复真实时钟，别泄漏给后续段落
+    widget.animatorForTest().SetAnimationsEnabledForTest(true);
+  }
+
   // ================= ⑤-c 缓动曲线正确性（2026-10-14 修正的回归门）=================
   // 为什么必须单独立段：旧实现 `1-(1-t)^3` 把**参数式 y(t)** 当成了 CSS 的
   //   "**x 处的 y**"，最大偏差 0.2658 进度（≈80ms/300ms，出现在 x≈0.18）。
@@ -1214,6 +1275,63 @@ int RunTestWidget(const std::wstring& outDir) {
                 L"实测=" + std::to_wstring(a.durationMs()));
         }
       }
+
+      // ---- D58（2026-10-21 用户选定「A」）：**视觉位移判停** ----
+      //   口径：每帧视觉位移 ≤0.12px（=0.0144px/ms）**且**剩余视觉距离 ≤1px 即停；dur 只作上限。
+      //   为什么这样量：墙钟时长受机器负载污染，而"停在哪一帧"是**确定性**的 ——
+      //   用虚拟时钟按 8.33ms（120Hz）推进，同一份代码在任何机器上停在同一帧。
+      //   两条断言分别钉住（双向，都不是"永不失败"的夹具）：
+      //     ① 停点落在预期窗口内：把阈值改松 ⇒ 停得早、改紧/退回 dur ⇒ 停得晚，两头都会红；
+      //     ② 末帧吸附量 ≤1px：把 kRestResidualPx 去掉（只按速度停）⇒ 445px 面板上是 1.8px ⇒ 红。
+      {
+        const double frameMs = 1000.0 / 120.0;   // 本机刷新周期；判据不依赖它（见 vPx/ms 的口径）
+        struct RangeCase {
+          double range;        // 视觉行程（px）
+          const wchar_t* nm;
+          double lo, hi;       // 预期停点窗口（ms）
+        };
+        const RangeCase rs[] = {
+            {180.0, L"275px 面板（行程 180px）", 400.0, 445.0},
+            {350.0, L"445px 面板（行程 350px）", 435.0, 490.0},
+        };
+        double prevStop = 0.0;
+        for (const RangeCase& rc : rs) {
+          double fakeNow = 0.0;
+          mf::Animator a([&fakeNow]() { return fakeNow; });
+          a.SetAnimationsEnabledForTest(true);
+          a.Start(mf::AnimKind::Expand, rc.range);
+          const double durCap = (double)a.durationMs();   // 500：只是上限
+          double stopAt = -1.0;
+          // ⚠ 必须取**停止之前**那一帧的进度：`AdvanceTo` 判停时会调 `Finish()` 把进度精确置 1，
+          //   若在判停后再读 `progress()`，残差恒为 0 ⇒ 这条断言会变成"永不失败的夹具"
+          //   （本轮第一版就是这么写的，实测打印 0.000000px，当场识破）。
+          double shown = 0.0;   // 最后一次**上屏**的进度（AdvanceTo 返回 false 时进度不更新）
+          for (int i = 1; i <= 240; ++i) {   // 上限 2s，防死循环
+            fakeNow = (double)i * frameMs;
+            const bool changed = a.AdvanceTo(fakeNow);
+            if (!a.running()) { stopAt = fakeNow; break; }
+            if (changed) shown = a.progress();
+          }
+          const double residPx = std::fabs(shown - 1.0) * rc.range;
+          Check((std::wstring(L"D58 视觉判停：") + rc.nm + L" 停点落在预期窗口（dur 只是上限）").c_str(),
+                stopAt >= rc.lo && stopAt <= rc.hi && stopAt < durCap,
+                L"实测停点=" + std::to_wstring(stopAt) + L"ms（期望 " + std::to_wstring(rc.lo) +
+                    L"~" + std::to_wstring(rc.hi) + L"，上限 dur=" + std::to_wstring(durCap) +
+                    L"ms；停得早 ⇒ 阈值太松，停得晚/等于 dur ⇒ 判据退回按时间停）");
+          Check((std::wstring(L"D58 末帧吸附量 ≤1px：") + rc.nm).c_str(), residPx <= 1.05,
+                L"实测=" + std::to_wstring(residPx) +
+                    L"px（判据放宽 ⇒ 停得早、这个残差会变大 ⇒ 红。注：本曲线下"
+                    L"\"速度不可辨\"与\"剩余 1px\"几乎同时到，故它对\"删掉剩余距离守卫\"不敏感）");
+          // 行程越大停得越晚：这就是"按像素判停"有别于"按百分比"的地方（可见位移一致）
+          if (prevStop > 0.0) {
+            Check(L"D58 行程越大停得越晚（同一套 px 阈值 ⇒ 两块面板停在**同样的可见位移**）",
+                  stopAt > prevStop,
+                  L"小行程停=" + std::to_wstring(prevStop) + L"ms，大行程停=" +
+                      std::to_wstring(stopAt) + L"ms");
+          }
+          prevStop = stopAt;
+        }
+      }
     }
   }
 
@@ -1395,6 +1513,11 @@ int RunTestWidget(const std::wstring& outDir) {
         while (GetTickCount() - t0 < 8000) {
           MSG m{};
           if (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+            // ---- D57：**派发前**也要判一次"动画在跑" ----
+            //   点火改用自投消息后，那一条消息的 `DispatchMessage` 可能在**返回前**就把整段
+            //   动画跑完 ⇒ 只在派发后判 `animating()` 会永远为假，本夹具会空转到 8s 超时
+            //   （实测 D45 三条断言由绿转红：展开时长 8515ms）。
+            if (!started && widget.animating()) started = true;
             TranslateMessage(&m);
             DispatchMessageW(&m);
             if (!started && widget.animating()) started = true;
@@ -1483,12 +1606,18 @@ int RunTestWidget(const std::wstring& outDir) {
       // ---- 改动（D45）：上界按契约收紧到 ±25% ----
       //   取消锁帧后时长**就是契约**（实测展开 500 / 收起 360ms），不再有"锁帧导致收起慢 39%"。
       //   上界取契约 ×1.25 ⇒ 收起 450ms：**能抓住"重新锁成 60 帧"**（那会让收起回到 ~500ms）。
-      Check(L"D45 真实路径展开时长 ≈ 500ms 契约（3 轮最小 ≤ 625ms）",
-            expandMin <= 625,
-            L"实测最小=" + std::to_wstring(expandMin) + L"ms 契约=500ms 上界=625ms");
-      Check(L"D45 真实路径收起时长 ≈ 360ms 契约（3 轮最小 ≤ 450ms；锁帧会回到 ~500ms）",
-            collapseMin <= 450,
-            L"实测最小=" + std::to_wstring(collapseMin) + L"ms 契约=360ms 上界=450ms");
+      // ---- D58：上下界都收紧了（原来只有上界 625/450）----
+      //   为什么必须收紧上界：D58 让"真实路径"提前结束（视觉判停），但**只有真实路径**会
+      //   传视觉行程；若哪天 `SetVisualRangePx` 漏调（本轮就踩过一次 —— 行程算成 0 静默退回
+      //   dur 判据，展开 516ms 一点没变），只看 ≤625 是**抓不到**的 ⇒ 上界必须落在
+      //   "新判据 ≈437ms" 与 "退回按时间停 ≈516ms" 之间。
+      //   加下界：防"阈值被调松/行程算成 10 倍"导致动画几乎立刻结束（那也是门禁该抓的回归）。
+      Check(L"D45/D58 真实路径展开时长：437ms 量级（下界 380 / 上界 495；退回按时间停 ≈516ms 会红）",
+            expandMin >= 380 && expandMin <= 495,
+            L"实测最小=" + std::to_wstring(expandMin) + L"ms（上界 495 用来抓\"行程漏传 ⇒ 退回 dur\"）");
+      Check(L"D45/D58 真实路径收起时长：328ms 量级（下界 280 / 上界 352；退回按时间停 ≈375ms 会红）",
+            collapseMin >= 280 && collapseMin <= 352,
+            L"实测最小=" + std::to_wstring(collapseMin) + L"ms 契约上限=360ms");
       // ---- D45：**发帧节拍**断言（"卡顿"的正主题）----
       //   实测两态（本机 120Hz，单帧 ~9.3ms）：
       //     · 正常（时间预算循环）：平均间隔 **10.0~10.4ms**（≈96~100fps）
@@ -3833,8 +3962,14 @@ int RunTestWidget(const std::wstring& outDir) {
       const DWORD t0 = GetTickCount();
       while (started && GetTickCount() - t0 < 6000) {
         pumpOnce();
-        if (posted == 1 && widget.animating() && widget.paintHandledForTest() > 0) {
-          pp = widget.lastPaintProgressForTest();
+        // ---- D57：读**产品锁存**的那一次，而不是"派发返回时再看 animating()" ----
+        //   D57 之后帧循环可能在一次 `DispatchMessage` 里跑完整段动画 ⇒ 旧判据
+        //   （`widget.animating() && paintHandled>0`）必然为假（实测 "动画期间读到=0"）。
+        //   锁存发生在 WM_PAINT 处理的**那一刻**（同一变量既用于重绘又用于记账），
+        //   因此仍然满足原判据的意图："这次重绘确实发生在动画中途"。
+        //   ⚠ 动画结束后系统补发的那次 WM_PAINT 不会写进锁存（wasRunning=false）⇒ 不会假红。
+        if (posted == 1 && widget.paintDuringAnimForTest()) {
+          pp = widget.paintProgressDuringAnimForTest();
           got = true;
           break;
         }
@@ -3843,7 +3978,7 @@ int RunTestWidget(const std::wstring& outDir) {
       Check(L"KI-179 动画中途 WM_PAINT 按**当前进度**重绘（不得画终态 1.0）",
             got && pp >= 0.0 && pp < 1.0,
             L"动画已启动=" + std::to_wstring(started ? 1 : 0) + L" 投递=" + std::to_wstring(posted) +
-                L" 动画期间读到=" + std::to_wstring(got ? 1 : 0) + L" WM_PAINT 处理次数=" +
+                L" 动画中锁存=" + std::to_wstring(got ? 1 : 0) + L" WM_PAINT 处理次数=" +
                 std::to_wstring(widget.paintHandledForTest()) + L" 本次用的进度=" + std::to_wstring(pp));
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }   // 收尾：别把动画留给下一段
     }

@@ -49,3 +49,10 @@ compile_commands.json
 # keep milestone evidence tracked
 # R6-03：证据日志必须可提交（*.log 是全库级规则，此处是唯一豁免口）
 !docs/evidence/**
+
+# ---- 探针输出目录（2026-10-21）----
+# `--test-render` / `--test-widget` 每次运行都会覆写这两个目录（约定见 docs/README §5 证据规范）：
+#   它们是**本机一次运行**的中间产物，不是里程碑证据 —— 需要留痕时把具体文件按命名规范
+#   `<BATCH>-<slug>-<yyyyMMdd-HHmm>.<ext>` 拷进 `docs/evidence/`，不要整目录入库。
+/render-out/
+/widget-out/

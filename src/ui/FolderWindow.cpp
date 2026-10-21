@@ -22,6 +22,18 @@ constexpr wchar_t kClassName[] = L"MacFolder.FolderWidget";
 
 // 动画帧定时器（设计 §7.8：只在动画期间存在）
 constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
+// ---- D57（2026-10-21 用户「不限制帧率，只为了让它更丝滑」）：**点火消息** ----
+//   旧路径只靠 `SetTimer(1ms)` 点火：首个 `WM_TIMER` 会被量化到系统定时器粒度（本机 15.6ms），
+//   这段时间窗口停在 p=0，而**弹簧的时间轴已经在走**（`springLastMs_` 在 Start 里就置好了）
+//   ⇒ 首帧直接跳过 15.6ms 的进度。实测换算：
+//     · 展开段（500ms）：跳过 3.1% —— 勉强看不见；
+//     · **反向接续段**（如 171ms，见 Start 的剩余距离缩放）：跳过 **19%** ——
+//       用户报的"中途点一下先跳一下"，此前只归因于 `v0 = 0` 的速度断点，其实一半在这里。
+//   新路径：`PostMessage` 自投一条消息，WndProc 处理完当前消息后**立即**进帧循环
+//   （实测 Start → 首帧 <1ms）。定时器**保留为兜底**：正常路径下循环在入口就 KillTimer，
+//   它永远来不及到期 ⇒ 它不再是节拍源，只是"万一 PostMessage 没送到"的保险。
+//   ⚠ 这不是"锁帧"：循环仍是一刷新一帧、由墙钟/弹簧推进（D45 的锁帧早已删除）。
+constexpr UINT kAnimKickMsg = WM_APP + 11;   // WM_APP+10 已被"首绘"占用，取 +11
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
 //   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
 constexpr UINT kAnimTimerMs = 1;
@@ -144,8 +156,9 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   // ---- 2026-10-20 晚：**已删除 B7d 的 `MF_SPRING_ZETA` 试验注入** ----
   //   曾在此处用环境变量改写弹簧阻尼比 ζ（只为 B7d 的 A/B 实测而加）。
   //   用户明确要求"弹性改回去"⇒ 该通道整体移除，弹簧参数**只由
-  //   `Animator::SpringConfig` 的默认值决定**（D42 定稿：k=170 / c=20.86 / m=1 ⇒ ζ=0.800，
-  //   过冲峰值 1.0152）。这里不再读任何环境变量，也没有任何覆盖路径。
+  //   `Animator::SpringConfig` 的默认值决定**（2026-10-20 定稿：k=170 / c=26.08 / m=1
+  //   ⇒ ζ=1.00012 **临界阻尼**、零过冲；更早的 D42 是 c=20.86 ⇒ ζ=0.800、过冲 1.52%）。
+  //   这里不再读任何环境变量，也没有任何覆盖路径。
   //   ⚠ 留痕以免后人再加：`SetSpringForTest()` 是**测试专用**入口，产品路径不得调用。
 
   dpi_ = mf::SystemDpi();
@@ -359,9 +372,14 @@ bool FolderWindow::SetExpanded(bool on) {
   // 切片 4：状态切换交给动画推进（设计 §4；**2026-10-15 D30 起：展开 500ms / 收起 360ms**）。
   //   注意**不要在这里 RelayoutAndRedraw()** —— 那会让窗口瞬间跳到终态，动画就看不见了。
   //   首帧由 TickAnimation() 触发；若调用方不走消息循环（探针），它必须自己 Tick。
+  // D58：判停要按"视觉行程（px）"，但**行程只能等重排之后才知道**（展开态包围盒是重排算出来的；
+  //   Start 必须在前 —— 否则 RelayoutAndRedraw 会按 p=1 画终态、用户看到"先跳一下"）。
+  //   ⇒ Start 用标称时长起步，重排完立刻补设行程（首次 Advance 之前，判停还没用过它）。
   anim_.Start(on ? AnimKind::Expand : AnimKind::Collapse);
   // 窗口尺寸先落到目标包围盒（否则没有地方画中间态）
   RelayoutAndRedraw();
+  // D58：重排之后 `layout_` 才是**本次状态**的包围盒 ⇒ 此刻才算得出正确的视觉行程。
+  anim_.SetVisualRangePx(TravelPx());
   // 设计 §7.6：展开时按需去掉 NOACTIVATE 以接收键盘；收起即恢复
   LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
   if (on) ex &= ~(LONG_PTR)WS_EX_NOACTIVATE;
@@ -383,6 +401,14 @@ bool FolderWindow::SetExpanded(bool on) {
   //   本改动**不动**系统定时器分辨率（不用 `timeBeginPeriod`），动画结束即 KillTimer。
   ResetFrameStats();
   ResetFrameIntervalStats();
+  // ---- D57：**先点火，再挂兜底定时器** ----
+  //   顺序有讲究：先 Post 再 SetTimer ⇒ 循环启动时定时器已挂好、又还没到期，
+  //   循环入口的 KillTimer 能可靠摘掉它（反之若先 SetTimer 后 Post，结果相同，
+  //   但"Post 失败时还有定时器"这个兜底只在 Post 之后才成立，故按此序写）。
+  if (!PostMessageW(hwnd_, kAnimKickMsg, 0, 0)) {
+    Log::Warn(std::wstring(L"FolderWindow: 点火消息投递失败 err=") +
+              std::to_wstring(GetLastError()) + L" —— 退回定时器节拍");
+  }
   SetTimer(hwnd_, kAnimTimerId, kAnimTimerMs, nullptr);
   Log::Info(std::wstring(L"FolderWindow: 展开态 → ") + (on ? L"展开" : L"收起") +
             L" 包围盒=" + std::to_wstring(layout_.widget.right - layout_.widget.left) + L"x" +
@@ -397,10 +423,21 @@ bool FolderWindow::SetPage(int page) {
   if (p == currentPage_) return false;
   currentPage_ = p;
   focusedCell_ = -1;
+  // ---- 2026-10-21：生长/收缩中翻页，先把生长**落定** ----
+  //   否则 `Start(Page)` 改掉 kind 之后，`RelayoutAndRedraw` 不再走 AnimatedWidgetRect，
+  //   窗口会被直接设成"当前状态的终态包围盒"（展开→275×275、收起→95×95）——
+  //   从中间尺寸一步跳过去，同时生长动画被静默取消（用户上报的"翻页时抽一下"）。
+  //   现在语义明确：本次生长立即完成（progress=1），翻页从终态开始。
+  if (anim_.running() &&
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+    anim_.Stop();   // running=false、progress=1；kind 由下面的 Start(Page) 覆盖
+  }
   anim_.Start(AnimKind::Page);   // 翻页 220ms（设计 §3 满员行）
   RelayoutAndRedraw();
   ResetFrameStats();             // 同上：每次动画从零统计（B7c 帧诊断）
   ResetFrameIntervalStats();
+  // D57：翻页同样走"点火消息"（理由见 SetExpanded 处注释）
+  PostMessageW(hwnd_, kAnimKickMsg, 0, 0);
   SetTimer(hwnd_, kAnimTimerId, kAnimTimerMs, nullptr);
   return true;
 }
@@ -410,6 +447,15 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
   //   Esc 收起；1-9 启动**当前页**第 N 项；PageUp/PageDown 或 ←/→ 翻页；Enter 启动聚焦项。
   // ⚠ 不用全局钩子（附录 C 第 1 条）：全靠窗口消息；展开态由 §7.6 允许的
   //   "临时去掉 WS_EX_NOACTIVATE" 拿到键盘焦点（见 SetExpanded）。
+  // ---- 2026-10-21：生长/收缩期间**只放行 Esc** ----
+  //   ① 条目启动（1-9 / Enter）用的是**终态格位**，而画面还在缩放 ⇒ 用户看到的
+  //      与"被启动的那一项"不是同一个东西（与命中测试同一条缺陷的键盘侧）；
+  //   ② 翻页会让窗口立刻落定到终态（见 SetPage 的守卫），按一下就是一次跳变。
+  //   动画只有 360~500ms，等它结束再响应是更稳的语义。
+  if (anim_.running() && (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse) &&
+      vk != VK_ESCAPE) {
+    return;
+  }
   switch (vk) {
     case VK_ESCAPE:
       if (expanded_) {
@@ -485,6 +531,15 @@ void FolderWindow::RunAnimationFrameLoop() {
     return;
   }
   animFrameLoopActive_ = true;
+  // ---- D57：**唯一**的"节拍被交出去几次"观测点 ----
+  //   放在这里（真正开跑的那一刻）而不是消息处理器里：队列里残留的过期点火消息
+  //   （上一段动画留下的）走不到这一行，于是计数恒等于"本段动画被点着几次" —— 正常 1。
+  ++timerWakeDrives_;
+  // ---- D57：弹簧时钟锚到此刻 ----
+  //   `Start()` 之后还有一次 `RelayoutAndRedraw()`（重排 + 整幅渲染），那段时间窗口上仍是
+  //   p=0 的画面，弹簧却已经在走 ⇒ 首帧会跳过 8.7ms（展开）/ **18.4ms（收起 = 7.5%、
+  //   350px 上 26px）**。锚定后首帧 p≈0，跳变消失（详见 Animator::AnchorClockToNow）。
+  anim_.AnchorClockToNow();
   // 进入循环即摘表：节拍不再由定时器给（契约"SetTimer 只在动画期间存在"仍成立 —— 收尾再摘一次）
   KillTimer(hwnd_, kAnimTimerId);
 
@@ -559,6 +614,20 @@ void FolderWindow::PumpMessagesDuringAnimation() {
 //        补丁已撤除，只留下本段注释作为记录。）
 //    ⚠ 与之配套的断言（D34/D38 当时**都没有**这类断言）：`GrowRect(0) == from`、
 //      `GrowRect(1) == to`（逐值）—— 见 --test-widget 的「D38 端点保真」一组。
+namespace {
+// 两端矩形的**单一等比因子** s0（contain 口径）。
+//   ⚠ D58：`GrowRect`（决定几何）与 `TravelPx`（决定何时停）**必须**用同一个式子 ——
+//     两处各写一遍必然分叉（KI-102 同族），症状是"判停以为还剩 1px、实际跳了 3px"。
+double EndpointScale(const RECT& from, const RECT& to) {
+  const double w0 = (double)(from.right - from.left);
+  const double h0 = (double)(from.bottom - from.top);
+  const double w1 = (double)(to.right - to.left);
+  const double h1 = (double)(to.bottom - to.top);
+  if (w0 <= 0 || h0 <= 0 || w1 <= 0 || h1 <= 0) return 1.0;   // 异常兜底：当作无行程
+  return std::min(w0 / w1, h0 / h1);
+}
+}  // namespace
+
 RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   // ---- D53（2026-10-16）端点只认**恰好 0 / 恰好 1**，其余（含 p>1 与 t<0）一律走下面的等比式 ----
   //   ⚠ 旧实现是 `if (p <= 0) return from; if (p >= 1) return to;` —— 两个**单边夹取**。
@@ -584,7 +653,7 @@ RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   const double c1x = (to.left + to.right) / 2.0;
   const double c1y = (to.top + to.bottom) / 2.0;
   // 等比：起点相对终态的**单一**缩放因子（两轴取小者 = contain 口径，与渲染器一致）
-  const double s0 = std::min(w0 / w1, h0 / h1);
+  const double s0 = EndpointScale(from, to);
   const double s = s0 + (1.0 - s0) * p;
   const LONG w = (LONG)std::lround(w1 * s);
   const LONG h = (LONG)std::lround(h1 * s);
@@ -596,6 +665,20 @@ RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   r.right = r.left + w;
   r.bottom = r.top + h;
   return r;
+}
+
+// ---- D58：本段动画的**视觉行程**（px）----
+//   `GrowRect` 里 `s` 从 `s0` 走到 1，尺寸 = `max(w1,h1)·s` ⇒ 全程的尺寸变化量就是我们想要的
+//   "用户看得见的最大边行程"。判停判据用它把"progress 残差/速度"换算成**像素**：
+//     275px 面板行程 ≈ 180px、445px 面板 ≈ 350px —— 同一套阈值下，两者停在**同样的可见位移**上。
+//   ⚠ 这里与 `GrowRect` 共用 `EndpointScale`（单一实现），否则判停会与实际几何分叉。
+double FolderWindow::TravelPx() const {
+  RECT from{}, to{};
+  WidgetEndpoints(&from, &to);
+  const double w1 = (double)(to.right - to.left);
+  const double h1 = (double)(to.bottom - to.top);
+  if (w1 <= 0 || h1 <= 0) return 0.0;   // 终点异常：不启用像素判停（退回 dur + 值残差）
+  return (1.0 - EndpointScale(from, to)) * std::max(w1, h1);
 }
 
 // 两端矩形：收起态包围盒（引擎恒提供）与**展开态包围盒**。
@@ -635,8 +718,9 @@ bool FolderWindow::TickAnimation() {
   //   现在改为**按时长契约驱动**：弹簧的 ω₀ 由 `Omega0ForDuration(durMs)` 标定
   //     （见 Animator.cpp），停止由**几何静止判据**决定 ⇒ 实际时长落在各自契约上，
   //     帧数则**自然等于「时长 ÷ 刷新周期」**（本机 120Hz ⇒ 展开 ~60 帧、收起 ~43 帧）。
-  //   附带收益：D41/D42 的**弹簧过冲**（ζ=0.80）此前只作用于翻页 ——
-  //     展开/收起被帧数锁定挡住，根本走不到弹簧路径。取消锁定后它们才真正拿到"苹果味"。
+  //   附带收益：D41/D42 的**弹簧驱动**此前只作用于翻页 —— 展开/收起被帧数锁定挡住，
+  //     根本走不到弹簧路径。取消锁定后它们才真正拿到弹簧曲线
+  //     （⚠ 2026-10-20 起 ζ=1.0 临界阻尼 ⇒ **零过冲**；D42 的 ζ=0.80 有回弹，已作废）。
   //   ⚠ 仍保留逐帧的 `DwmFlush` 节拍（见 TickAnimation 尾部），故发帧依旧按 vsync。
   const bool changed = anim_.Advance();
   if (!changed) return false;   // 未运行或无变化 → 不重绘（零重绘的判据）
@@ -713,8 +797,10 @@ bool FolderWindow::TickAnimation() {
     //   不在计算量（v8 §B.5 原假设"瓶颈在每帧固定开销"就是被这组数否证的）。
     wchar_t buf[420]{};
     const double n = (framesInWindow_ > 0) ? (double)framesInWindow_ : 1.0;
-    // 把**本段动画的时长**也打进去：帧数的"上限"取决于时长 × 刷新率，
+    // 把**本段实际时长**也打进去：帧数的"上限"取决于时长 × 刷新率，
     //   工具（measure-fps.ps1）据此算达成率 —— 否则时长一改（D30: 300→500ms）达成率就成了假数。
+    //   ⚠ 2026-10-21：反向接续段的时长是**按剩余距离缩放**的（可能是 171ms 而不是 360ms），
+    //     故这里用 `effectiveDurationMs()`；`durationMs()` 仍回标称契约值（探针断言用）。
     // ---- D54：末尾追加两个字段（**只追加在行尾**：measure-fps.ps1 / measure-frame-jitter.ps1
     //   都按字段名匹配这一行，插在中间会让它们的正则失配）----
     //   · `节拍源=WM_TIMER×N`：N = "本段动画被定时器唤醒驱动的次数"。**真实路径自证**：
@@ -725,7 +811,7 @@ bool FolderWindow::TickAnimation() {
     swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d 时长=%dms frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
                      L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld "
                      L"节拍源=WM_TIMER×%d 样本=%d 渲染=%.2fms 提交=%.2fms 泵消息=%.2fms 迭代=%.2fms",
-               (int)anim_.kind(), anim_.durationMs(), framesInWindow_, avgFrameMs(), maxFrameMs_,
+               (int)anim_.kind(), anim_.effectiveDurationMs(), framesInWindow_, avgFrameMs(), maxFrameMs_,
                avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
                overBudgetFrames_, timerWakeDrives_, frameSampleCount_,
                sumRenderMs_ / n, sumSubmitMs_ / n, sumPumpMs_ / n, sumIterMs_ / n);
@@ -963,6 +1049,19 @@ bool FolderWindow::PanelContainsForTest(const RECT& panelInsideWindow, UINT, POI
 FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) const {
   if (cellIndex) *cellIndex = -1;
   if (!hwnd_) return HitPart::None;
+  // ---- 2026-10-21：生长/收缩动画期间，命中区 = **当前画出来的窗口矩形** ----
+  //   为什么必须单独一条（用户可见的误操作）：窗口逐帧长大，但 `hitTable_` 是**终态**
+  //   几何（BuildHitTable 只在重排时建一次），而面板以块中心为中心 ⇒ 终态的中间格
+  //   恰好盖住"原来图标那一点"。于是展开动画中再点一下图标，会命中 `cells[4]`
+  //   ⇒ 走 BeginInternalDrag/CommitInternalDrag（甚至启动条目），而用户以为自己
+  //   只是"又点了一下文件夹"。收起方向同理（窗口还大、块已小，命中会落到块外）。
+  //   ⇒ 生长期间只认"当前玻璃"：里面一律算内部（不收起、也不启动任何条目），
+  //     外面算外部（展开态 → 收起）。条目/拖动从**动画结束后**才开始，语义最稳。
+  if (anim_.running() && (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+    RECT g = AnimatedWidgetRect(anim_.progress());
+    if (g.right <= g.left || g.bottom <= g.top) g = rect();   // 异常兜底：退回窗口矩形
+    return PtInRect(&g, ptScreen) ? HitPart::Panel : HitPart::None;
+  }
   // ---- KI-187（2026-10-18，用户两次纠正后定稿）----
   // 用户口径：**展开后的内部任何地方点击都不能收起，只有点击外部才收起。**
   //   "内部" = 整个面板矩形；"外部" = 面板矩形之外。
@@ -1369,13 +1468,36 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       //   那么"这里改回恒 1.0"的回归**不会改变记账值** ⇒ 断言变成假绿。实测双向证明见
       //   tools/recheck/d56-gate-proof.ps1（破坏 = 把 paintProgress 改成 1.0 ⇒ 指定断言报红）。
       //   ⚠ D55 复检当时这条修复**没有任何断言**（门禁 0 的反向破坏下三支全绿，见 KI-179）。
-      const double paintProgress = anim_.running() ? anim_.progress() : 1.0;
+      const bool wasRunning = anim_.running();
+      const double paintProgress = wasRunning ? anim_.progress() : 1.0;
       ++paintHandled_;
       lastPaintProgress_ = paintProgress;
+      // ---- D57：**锁存**"动画仍在跑时收到的 WM_PAINT"的进度 ----
+      //   为什么必须锁存（本轮实测的夹具失配）：D57 把点火从 `SetTimer` 换成自投消息之后，
+      //   帧循环可能在**一次** `DispatchMessage` 里就跑完整段动画 ⇒ 夹具"派发返回后立刻看
+      //   `animating()`"永远已经是 false，读不到中途值（实测 KI-179 由绿转红：
+      //   "动画期间读到=0、WM_PAINT 处理次数=1"）。
+      //   锁存点放在**处理的那一刻**（同一变量既用于重绘又用于记账，KI-102 纪律），
+      //   于是判据不再依赖"派发粒度"；而动画结束后系统补发的那次 `wasRunning=false`，
+      //   不会污染这里的值（这正是原注释担心的"读晚了会假红"）。
+      if (wasRunning) {
+        paintDuringAnim_ = true;
+        paintProgressDuringAnim_ = paintProgress;
+      }
       UpdateLayeredContent(paintProgress);
       ValidateRect(hwnd_, nullptr);
       return 0;
     }
+
+    // ---- D57：点火消息（自投；替代"等首个 WM_TIMER"）----
+    //   走到这里时 `SetExpanded` / `SetPage` 已经 Start 完并画过 p=0 那一帧，
+    //   距 Start 通常 <1ms ⇒ 首帧不再跳过一段进度（细节见常量区的 D57 注释）。
+    //   计数与 WM_TIMER 共用同一个 `timerWakeDrives_`：正常路径下每次动画恰好 1 次
+    //   （进入循环即摘表，定时器来不及到期）；若节拍退回定时器，该计数会涨到 20+，
+    //   D54 那条"≤2"的确定性判据因此**仍然有效**（没有变成永不失败的夹具）。
+    case kAnimKickMsg:
+      RunAnimationFrameLoop();   // 计数在循环入口（见 RunAnimationFrameLoop 的 D57 说明）
+      return 0;
 
     case WM_TIMER:
       // 动画帧驱动（设计 §7.8：SetTimer 只在动画期间存在 —— 结束时就 KillTimer）
@@ -1405,7 +1527,10 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //     这里 **1** 次（进入循环即摘表）；旧节拍下每次唤醒都经过 ⇒ **20+**。探针据此有一条
         //     **确定性**判据（与机器负载无关），与统计性的抖动率互补 —— 理由见
         //     `timerWakeDrivesForTest()` 的说明（安静机器上旧节拍的抖动有时测不出来）。
-        if (anim_.running()) ++timerWakeDrives_;
+        //   ⚠ 计数已移到 `RunAnimationFrameLoop` 入口（D57）：本处若也 ++，那么"队列里残留的
+        //     过期点火消息"会被算进来（实测 3 次/段），计数就不再等于"这段动画被点着几次"。
+        //     口径改为**真正进入循环**的次数后：正常路径恒 1；旧节拍（每次唤醒进一次循环、
+        //     每次只推一两帧）仍会 20+ ⇒ D54 那条"≤2"的确定性判据依然有效。
         RunAnimationFrameLoop();
         return 0;
       }

@@ -84,13 +84,14 @@ int Animator::durationMs() const {
   //   AdvanceTo 的 `dur <= 0` 分支天然把它变成"一帧落终态"。
   if (!animationsEnabled()) return 0;
   switch (kind_) {
-    // ---- 2026-10-15 用户诉求「做一个缓慢缩放的过渡效果」⇒ 契约变更（D30；UI-v6 §7）----
-    // 为什么必须**同时**改时长与曲线（实测证据，tools/recheck/mock-transition-timing.py）：
-    //   旧值 300ms + `cubic-bezier(.16,1,.3,1)` 在 **t=100ms 就走完 90%**、t=200ms 99%
-    //   ⇒ 观感不是"缓慢"，而是"前 100ms 一下弹开、后面 200ms 爬最后 10%"（前段极快是那条
-    //     曲线的性质：初速 dy/dx=6.25）。**只拉长时长不改曲线，仍然是"弹开"**（候选 B 实测：
-    //     450ms 时 t=100ms 仍走 79%）⇒ 故改为 500ms + `cubic-bezier(.4,0,.2,1)`：
-    //     t=100ms 13%、200ms 61%、300ms 88%、500ms 100%（真正的缓入-缓出，全程都在动）。
+    // ---- 2026-10-21 口径对齐：这三个数是**弹簧标定的时长基准**，不是 bezier 播放时长 ----
+    //   上屏曲线由 `AdvanceTo` 的临界阻尼弹簧给出（ζ≈1，ω₀ = 8.7829/dur）。
+    //   按 dur=500 复算的进度：100ms 52.4% / 200ms 86.6% / 300ms 96.8% / 500ms 99.85%（末帧吸附）。
+    //   ⚠ 下面这段 D30 的 bezier 记录**保留为历史依据**（为什么时长从 300 改 500），
+    //     但它描述的不是现行上屏曲线；`Ease()` 只服务探针/对照，产品不再调用。
+    //   历史（D30，2026-10-15）：旧值 300ms + `(.16,1,.3,1)` 在 t=100ms 走完 90%、
+    //     t=200ms 99% ⇒ "前 100ms 一下弹开、后面 200ms 爬最后 10%"；只拉长时长无效
+    //     （450ms 时 t=100ms 仍走 79%）⇒ 改 500ms + `(.4,0,.2,1)`（当时实测 13/61/88%）。
     case AnimKind::Expand: return 500;
     // 收起按 0.72 比例同步拉长（旧 220/300=0.73）：收得比展略快，但不再"啪一下收回"。
     case AnimKind::Collapse: return 360;
@@ -99,46 +100,83 @@ int Animator::durationMs() const {
   }
 }
 
-void Animator::Start(AnimKind kind) {
+void Animator::Start(AnimKind kind) { Start(kind, 0.0); }
+
+void Animator::Start(AnimKind kind, double visualRangePx) {
   if (kind == AnimKind::None) {
     Stop();
     return;
   }
-  // 同型动画进行中 → 只改方向（kind 已是目标），不重置时钟：避免"来回点"时动画永远重来
+  // 同型动画进行中 → 无动作（进度继续；重复调用不该让动画重来）
   if (running_ && kind_ == kind) return;
+
+  // ---- 2026-10-21：生长类动画**反向接续几何** ----
+  //   只有 Expand↔Collapse 之间才谈得上"接续"：翻页不动窗口，几何口径也不同。
+  const bool wasGrowth = (kind_ == AnimKind::Expand || kind_ == AnimKind::Collapse);
+  const bool isGrowth = (kind == AnimKind::Expand || kind == AnimKind::Collapse);
+  const bool reverse = running_ && wasGrowth && isGrowth;
+  // 几何 t 的连续性 ⇒ 新进度 = 1 − 旧进度（推导见头文件 Start 注释）
+  double p0 = reverse ? (1.0 - progress_) : 0.0;
+  if (p0 < 0.0) p0 = 0.0;
+  if (p0 > 1.0) p0 = 1.0;
+
   kind_ = kind;
   // 降级（UI-v4 §7）：系统「显示动画」关闭 ⇒ 时长 0 ⇒ **不进入动画态**，直接落终态。
   //   之所以在这里就 Finish（而不是等第一次 AdvanceTo）：否则 Start 之后那一帧
   //   `progress_ = 0` 会被调用方渲染成"空面板"，用户看到一次闪白/闪空 —— 那不是"直接切换状态"。
-  if (durationMs() <= 0) {
+  const int fullMs = durationMs();
+  if (fullMs <= 0) {
+    Finish();
+    return;
+  }
+  // 已经到端点（反向发生在末帧附近）：没有可播的距离，直接落终态
+  if (p0 >= 0.999) {
     Finish();
     return;
   }
   running_ = true;
-  progress_ = 0.0;
+  progress_ = p0;
+  // D58：本段的视觉行程（px）。0 = 调用方没提供（探针/独立曲线自测）⇒ 判停退回旧口径。
+  visualRangePx_ = (visualRangePx > 0.0) ? visualRangePx : 0.0;
   startMs_ = Now();
   ResetSpring();        // D41：弹簧状态归零（springLastMs_ 用 Now() 起算）
   springLastMs_ = startMs_;
-  // 本段动画的**有效时长**在 Start 时定一次：
-  //   ⚠ `durationMs()` 内含 `SystemParametersInfo(SPI_GETCLIENTAREAANIMATION)` 查询，
-  //   而 `AdvanceTo()` 每帧都要用时长 ⇒ 若在帧里调，等于**每帧一次系统调用**。
-  //   动画期间该设置不会变，故在 Start 缓存（自检仍可直接断言 `durationMs()`）。
-  durMs_ = durationMs();
+  // 本段从"剩余距离"起弹：x0 = 1 − p0（正常段 = 1）
+  springX0_ = 1.0 - p0;
+  // 本段时长按剩余距离缩放：反向只走剩下那一截，不该按整段时长慢慢爬
+  //   （例：展开到 52% 时收起 ⇒ 360×0.476 ≈ 171ms，而不是 360ms 里爬 48%）
+  durMs_ = (p0 > 0.0) ? (int)std::lround((double)fullMs * springX0_) : fullMs;
+  if (durMs_ < 1) durMs_ = 1;
+  // 本段的有效时长口径见 effectiveDurationMs()（日志/达成率必须用它）
 }
 
 void Animator::Stop() {
   running_ = false;
   kind_ = AnimKind::None;
   progress_ = 1.0;
+  springX0_ = 1.0;
+  springV0_ = 0.0;
+  springTimeMs_ = 0.0;
+  springVelocity_ = 0.0;
 }
 
 void Animator::Finish() {
   running_ = false;
   progress_ = 1.0;
   // kind_ 保留（调用方要据此做收尾，例如把最终态落定），由下一次 Start 覆盖
+  // 本段残差归零：下一次正常 Start 会重新置 1（反向接续段由 Start 置为剩余距离）
+  springX0_ = 1.0;
+  springV0_ = 0.0;
 }
 
 bool Animator::Advance() { return AdvanceTo(Now()); }
+
+// ---- D57：时钟锚定（见头文件说明）----
+//   只动 `springLastMs_`，**不动** `startMs_/progress_/durMs_`：
+//   于是"起点姿态"（已在 Start 之后由调用方画过的那一帧）继续有效，只是弹簧从此刻才开始计时。
+void Animator::AnchorClockToNow() {
+  if (running_ && springTimeMs_ <= 0.0) springLastMs_ = Now();
+}
 
 // ---- D45（2026-10-16 用户：「不锁帧率了」）：`AdvanceFrame()` 已整体删除 ----
 //   原实现（D35）：每调用一次 = 画一帧，进度 = `Ease(frameIndex / 60)`，与墙钟无关。
@@ -163,10 +201,10 @@ double Animator::SpringValueAt(double tMs, const SpringConfig& c) {
 //   为什么要把"标定得到的 ω₀"与"由 k/m 得到的 ω₀"统一到一个函数：
 //     产品路径用**时长标定**的 ω₀（保时长契约），而探针要能独立验"某个 ζ/ω₀ 组合的曲线本身"。
 //     两处各写一份解析式必然分叉（KI-102 同族），故只有这一个实现。
-double Animator::SpringValueAtScaled(double tMs, double zeta, double omega0) {
-  if (tMs <= 0.0) return 0.0;
-  const double x0 = 1.0;   // 位移：0 → 1
-  const double v0 = 0.0;   // 初速
+//   x0 / v0：该段的**残差**起点与残差初速（x = 1 − 值，故 t=0 时值 = 1 − x0）。
+//     默认 (1, 0) 与旧实现逐值一致；反向接续段由 Animator::Start 传 x0 = 剩余距离、v0 = 0。
+double Animator::SpringValueAtScaled(double tMs, double zeta, double omega0, double x0, double v0) {
+  if (tMs <= 0.0) return 1.0 - x0;
   if (zeta < 1.0) {
     const double omega1 = omega0 * std::sqrt(1.0 - zeta * zeta);
     const double env = std::exp(-zeta * omega0 * tMs);
@@ -215,6 +253,8 @@ void Animator::ResetSpring() {
   springTimeMs_ = 0.0;
   springLastMs_ = 0.0;
   springVelocity_ = 0.0;
+  springX0_ = 1.0;   // 正常段 = 从 0 走到 1；反向接续段由 Start 覆写
+  springV0_ = 0.0;
 }
 
 bool Animator::AdvanceTo(double nowMs) {
@@ -253,9 +293,11 @@ bool Animator::AdvanceTo(double nowMs) {
   double zeta = sc.damping / (2.0 * std::sqrt(sc.stiffness * sc.mass));
   if (zeta > 1.0) zeta = 1.0;
   const double omega0 = Omega0ForDuration(dur, zeta);
-  const double v = SpringValueAtScaled(springTimeMs_, zeta, omega0);
+  // 本段从残差 springX0_ 起弹（正常段 = 1；反向接续段 = 剩余距离），v0 恒为 0（见 Start 注释）
+  const double v = SpringValueAtScaled(springTimeMs_, zeta, omega0, springX0_, springV0_);
   // 数值微分求速度（用于静止判据）：用 1ms 步长，避免 ζ→1 处解析速度式的除零风险
-  const double vNext = SpringValueAtScaled(springTimeMs_ + 1.0, zeta, omega0);
+  const double vNext =
+      SpringValueAtScaled(springTimeMs_ + 1.0, zeta, omega0, springX0_, springV0_);
   const double vel = (vNext - v);   // Δ值/1ms
   springVelocity_ = vel;
 
@@ -271,10 +313,20 @@ bool Animator::AdvanceTo(double nowMs) {
   //     动画会一路跑到"回落穿越点"（对别的形状口径可到 ~1.6·dur）⇒ 时长契约变成看运气。
   //     1.1 的余量足够吸收一个迟到的帧（最坏 66.7ms 掐帧步）。
   const double valueResidual = std::fabs(v - 1.0);
-  const bool atRest = (springTimeMs_ >= (double)dur) &&
-                      ((valueResidual <= kRestValueTol) ||
-                       (springTimeMs_ >= (double)dur * 1.1)) &&
-                      (std::fabs(vel) <= kRestVelocityThreshold);
+  // ---- D58：判停（两条口径，见 Animator.h 的 Start 第二段注释）----
+  //  · 产品路径（visualRangePx_ > 0）：由**视觉位移**决定，`dur` 只是上限；
+  //  · 探针/独立曲线自测（= 0）：保持 D53 的旧口径（时间到 + 值残差 + 速度），曲线断言不受影响。
+  bool atRest = false;
+  if (visualRangePx_ > 0.0) {
+    const double vPxPerMs = std::fabs(vel) * visualRangePx_;        // 每毫秒的视觉位移（px）
+    const double residualPx = valueResidual * visualRangePx_;       // 剩余视觉距离（px）
+    atRest = ((vPxPerMs <= kRestVisualPxPerMs) && (residualPx <= kRestResidualPx)) ||
+             (springTimeMs_ >= (double)dur);   // 上限：到 dur 无条件停（时长契约不失控）
+  } else {
+    atRest = (springTimeMs_ >= (double)dur) &&
+             ((valueResidual <= kRestValueTol) || (springTimeMs_ >= (double)dur * 1.1)) &&
+             (std::fabs(vel) <= kRestVelocityThreshold);
+  }
   if (atRest) {
     Finish();      // 末帧**吸附**：Finish 会把 progress_ 精确置 1（见其实现）
     return true;

@@ -3,15 +3,16 @@
 // B4 切片 4：展开/收起/翻页的时间驱动动画。
 //
 // 规格（设计-v6 §4 与 **UI-v6 §7**）：
-//   · 展开 **500ms** `cubic-bezier(.4,0,.2,1)`、收起 **360ms** `cubic-bezier(.4,0,.6,1)`、
-//     翻页 220ms `ease-out`；
-//     ⚠ **2026-10-15 契约变更（D30；UI-v5 §7 → v6）**：用户要求「做一个缓慢缩放的过渡效果」。
-//       旧值 300ms + `(.16,1,.3,1)` 实测在 **t=100ms 就走完 90%**（那条曲线初速 dy/dx=6.25）⇒
-//       观感是"弹开"而非"缓慢"；**只拉长时长无效**（450ms + 同曲线时 t=100ms 仍走 79%）。
-//       新值实测进度：t=100ms 13% / 200ms 61% / 300ms 88% / 500ms 100%。
-//       依据：`tools/recheck/mock-transition-timing.py` +
-//       `docs/evidence/ANIM-transition-timing-mock-20261015.png`（改码前的用户确认件）。
-//   · 展开动画属性：透明度 0→1、缩放 0.92→1、位置由锚点生长；
+//   · 展开 **500ms**、收起 **360ms**、翻页 **220ms** —— 这三个数是**弹簧标定的时长基准**
+//     （`Omega0ForDuration(dur)` 反推 ω₀），不是 bezier 的播放时长。
+//     **上屏曲线 = 临界阻尼弹簧（ζ=1.00012、零过冲）**，不是 §7 表里的 cubic-bezier。
+//     两者差别可测：§7 曲线在 100/200/300ms 是 13%/61%/88%，弹簧是 **52.4%/86.6%/96.8%**
+//     （dur=500 复算）—— 前段更快、后段更长，这是 D42「苹果式」+ D53「末段不硬停」的结果。
+//     ⚠ 2026-10-21 曾把驱动改回 bezier，**同日按用户「回到弹性为 1 的状态」恢复**（见
+//       known-issues §56.3）；当前口径以本段为准：**弹簧在、ζ=1、零过冲**。
+//     `Ease()/EaseWith()` 仅作参考求解器与探针对照，产品路径不调用。
+//   · 展开动画属性（实现口径）：窗口矩形逐帧生长（`GrowRect`）；内容随窗口等比缩放；
+//     整幅 alpha 只在翻页/旧路径施加，展开/收起由块→面板的**分元素 alpha 窗口**交接；
 //   · 帧对齐 `DwmFlush()`（本类不调，由调用方在取帧后调）；
 //   · **动画结束后停止计时器**（设计 §7.8：SetTimer 只在动画期间存在）；
 //   · 降级：系统「显示动画」关闭（`SPI_GETCLIENTAREAANIMATION`=0）→ 时长归零、直接落终态。
@@ -58,19 +59,69 @@ class Animator {
   void SetClock(Clock c) { clock_ = std::move(c); }
   double Now() const;
 
-  // 启动一段动画（同型动画进行中重复调用：只改方向，不重置时钟）
+  // 启动一段动画。同型动画进行中重复调用：无动作（进度继续，不重置时钟）。
+  // ---- 2026-10-21：**反向接续几何**（修复"中途点一下会先跳一下"）----
+  //   几何 t 的定义：展开 t = progress、收起 t = 1−progress（见 AnimatedWidgetRect）。
+  //   于是"展开 → 收起"时令 `progress_new = 1 − progress_old`，就有
+  //     t_new = 1 − (1 − p_old) = p_old = t_old  ⇒ **首帧尺寸逐像素不变**。
+  //   "收起 → 展开"同理（t_new = p_new = 1 − p_old = t_old）。
+  //   ⇒ 反向不再把进度归零，而是从当前位置起弹；段时长按**剩余距离**缩放
+  //     （`dur_seg = dur_kind × (1 − p_new)`），否则"只差 5% 也要爬满 360ms"。
+  //   ⚠ **初速刻意归零**（不继承速度）：临界阻尼下把旧速度带进来，要么把"反向"
+  //     变成一次可见过冲（与 2026-10-20「不要回弹」冲突），要么为了不过冲而压速度、
+  //     于是末段出现"提前到位后静止"的尾巴（D53 刚修掉的那种硬停）。用户感知的是
+  //     **尺寸连续**，速度的 1 帧不连续在 120Hz 上不可见 ⇒ 取零初速这一条简单解。
   void Start(AnimKind kind);
+  // ---- D58（2026-10-21 用户选定「A」）：**视觉位移判停** ----
+  //   产品路径传 `visualRangePx`（该段动画"尺寸行程"的像素数，见 FolderWindow::TravelPx），
+  //   于是"什么时候停"由**看得见的位移**决定，而不是"走满 dur 没有"：
+  //     · 每帧视觉位移 |Δs|·range  ≤ 0.12px（= 120Hz 下的不可辨运动速率，14.4px/s）；
+  //     · 且剩余视觉距离 |1−v|·range ≤ 1px（最后一个**整数台阶**，再往下画不出来）；
+  //   两条同时满足即停，`dur` 退化为**上限**（到点无条件停，保时长契约不失控）。
+  //   ⚠ 为什么必须带第二条"剩余距离 ≤1px"（这轮先算出来、才决定的）：
+  //     单调曲线上"速度不可辨"比"位置进 1px"**早到约 80ms**（500ms 曲线上 t≈420 vs t≈455）。
+  //     只按速度停，Finish 的末帧吸附会把剩下的 1px（445px 面板上是 **1.8px**）一次性跳掉 ——
+  //     等于用一个更大的末端跳变换掉 80ms 的尾巴。加上 1px 守卫后，末帧吸附量 ≤1px，
+  //     与这一段的正常整数台阶同量级，看不出来。
+  //   ⚠ 判据单位是 **px**（不是 %progress）：275px 与 445px 面板的"行程"不同，
+  //     用百分比会让两块面板的可见运动终点差出 60ms 以上（用户要的是效果一致）。
+  //     代价如实登记：**时长不再是常数**（275px≈420ms / 445px≈458ms，见 kRestResidualPx）。
+  //   ⚠ `visualRangePx <= 0`（探针/独立曲线自测）⇒ 退回旧口径（dur + 值残差），
+  //     曲线断言因此不受影响；真实路径（SetExpanded）一律走新口径。
+  void Start(AnimKind kind, double visualRangePx);
+  // 补设视觉行程（启动后、**首次 `Advance` 之前**调用）。
+  //   为什么需要"事后再设"（本轮实测踩到）：`SetExpanded` 里 `Start` 必须发生在
+  //   `RelayoutAndRedraw` **之前**（否则那一帧会按 p=1 画出终态 = 用户看到的"先跳一下"），
+  //   而展开态的包围盒恰恰是 `RelayoutAndRedraw` 才算出来的 —— Start 那一刻
+  //   `layout_.widget` 还是**上一次**（收起态）的结果 ⇒ 行程算成 0 ⇒ 静默退回旧判据
+  //   （实测展开 516ms 一点没变，收起因为取的是缓存矩形所以正常变短）。
+  void SetVisualRangePx(double px) { if (running_) visualRangePx_ = (px > 0.0) ? px : 0.0; }
   void Stop();
 
   bool running() const { return running_; }
   AnimKind kind() const { return kind_; }
   double progress() const { return progress_; }   // 0..1（未运行时为 1）
-  int durationMs() const;
+  int durationMs() const;   // **该 kind 的标称时长**（契约值，500/360/220）
+  // 本段**实际**在跑的时长：正常启动 = durationMs()；反向接续的段 = 按剩余距离缩放后的值。
+  //   日志与"时长达成率"要用它（否则反向段会把 312ms 记成 360ms）。
+  int effectiveDurationMs() const { return durMs_ > 0 ? durMs_ : durationMs(); }
 
   // 推进到"当前时刻"；返回**本帧画面是否改变**（false = 不该重绘）
   bool Advance();
   // 供探针：用显式时间戳推进（虚拟时钟）
   bool AdvanceTo(double nowMs);
+  // ---- D57（2026-10-21）：把弹簧时钟**锚到"现在"**，丢弃 Start→首次推进之间流逝的时间 ----
+  //   为什么需要（本轮实测，逐帧样本为证）：产品路径是
+  //     `Start()` → `RelayoutAndRedraw()`（重排 + 整幅渲染；收起时从 445² 的帧缓冲开始，
+  //     实测窗口尺寸越大越贵）→ 才进帧循环。
+  //   这段时间**窗口上还是 p=0 的画面**，而 `springLastMs_` 在 Start 里就置好了 ⇒ 弹簧白走：
+  //     · 展开：首帧落到 8.7ms 处 = p 1.8%（小窗口，重排便宜）；
+  //     · 收起：首帧落到 18.4ms 处 = p **7.5%** —— 350px 面板上就是 **26px 的一次跳变**，
+  //       正是"收起先顿一下再缩"。反向接续段（段更短）按比例更糟。
+  //   锚定后首帧 p≈0：视觉上等于"起点姿态多停一个 vsync"，没有跳变。
+  //   ⚠ 只锚一次（`springTimeMs_ == 0` 时才动），且**只有产品帧循环入口**调它 ——
+  //     探针的 `AdvanceTo(虚拟时刻)` 语义不受影响（探针不经过 RunAnimationFrameLoop）。
+  void AnchorClockToNow();
 
   // ---- D45（2026-10-16 用户：「不锁帧率了」）**帧数锁定已整体移除** ----
   //   D35 曾在此提供 `kFrameLockCount = 60` / `AdvanceFrame()` / `frameIndex()`：
@@ -173,13 +224,25 @@ class Animator {
   // 临界/过阻尼支（ζ ≥ 1）的标定指数：解 e^(−x)(1+x) = kRestValueTol ⇒ x = 8.782929110
   //   （该支永不穿过 1，故只能用"值残差"标定。探针有断言把它与 kRestValueTol 钉在一起。）
   static constexpr double kCritSettleExponent = 8.782929110;
+  // ---- D58：视觉位移判停（产品路径；口径与来由见 Start 的第二段注释）----
+  // 每毫秒允许的**视觉**位移上限 = 0.12px/帧 @120Hz = 0.12/8.333 = 0.0144 px/ms。
+  //   ⚠ 刻意写成 px/**ms**（时间速率）而不是"每帧"：后者与刷新率耦合 —— 60Hz 机器上
+  //     "0.12px/帧"= 7.2px/s，会让动画**更晚**才停（同一份代码两种时长）。
+  static constexpr double kRestVisualPxPerMs = 0.0144;
+  // 允许末帧吸附掉的**剩余视觉距离**（px）：1px = 最后一个整数台阶。
+  //   取值来由：窗口尺寸是整数，<1px 的残差本来就画不出来 ⇒ 吸附量与"这一段的正常台阶"同量级。
+  static constexpr double kRestResidualPx = 1.0;
   // 掐帧上限（wobble: 1/60*1000*4）
   static constexpr double kMaxDeltaTimeMs = 1000.0 / 60.0 * 4.0;
   // 弹簧解析解（静态、纯函数 —— 探针可直接逐点验；t 单位 = **毫秒**）
   static double SpringValueAt(double tMs, const SpringConfig& c);
   // 由 ζ 与 ω₀ 直接求值（ω₀ 单位 rad/ms）。产品路径用**时长标定**的 ω₀ 调它；
   //   探针可用任意 ζ/ω₀ 组合独立验曲线本身。**解析式只有这一处实现**（避免分叉）。
-  static double SpringValueAtScaled(double tMs, double zeta, double omega0);
+  // x0 / v0 = 该段的起始**残差**与残差初速（x = 1 − 值；t=0 时值 = 1 − x0）。
+  //   默认 (1, 0) = 完整一段"从 0 到 1"，与旧行为逐值相同（探针的既有期望值不受影响）。
+  //   反向接续段用 x0 = 剩余距离、v0 = 0（见 Start 的说明）。
+  static double SpringValueAtScaled(double tMs, double zeta, double omega0, double x0 = 1.0,
+                                    double v0 = 0.0);
   // 由"整段时长"与"阻尼比"推算 ω₀，使弹簧在 `durMs` 处**恰好回到目标值 1**。
   //
   //   ⚠⚠ D53（2026-10-16 用户：「缩放过程中会出现抖动，不流畅」）—— 口径第三次修正，
@@ -247,6 +310,12 @@ class Animator {
   double springTimeMs_ = 0.0;
   double springLastMs_ = 0.0;
   double springVelocity_ = 0.0;
+  // 本段起始**残差** x0 = 1 − progress_at_start（1 = 正常整段；<1 = 反向接续段）
+  // 与残差初速 v0（x'(0)）。产品恒用 v0 = 0（理由见 Start 注释）。
+  double springX0_ = 1.0;
+  double springV0_ = 0.0;
+  // D58：本段的**视觉行程**（px，尺寸最大边的变化量）。0 = 未提供 ⇒ 走旧的"dur + 值残差"判据。
+  double visualRangePx_ = 0.0;
   // 动画总开关：-1 = 未指定（跟系统）、0 = 强制关、1 = 强制开（探针用）
   int animEnabledOverride_ = -1;
 };
