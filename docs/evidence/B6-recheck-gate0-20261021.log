@@ -1,0 +1,25 @@
+# B6 复检：门禁 0（三支 break 必须 exit=2 报红）
+# 时间: 2026-10-21 16:07
+
+=== --test-config-break
+2026-10-21 16:07:22.193 [INF] test-config 开始，输出目录: C:/Users/19155/Desktop/MacFolder/build/rc-out（破坏模式）
+2026-10-21 16:07:22.319 [INF] [b6] FAIL S1 settings 十字段缺省值 theme=auto glass=0.500 expand=down grid=3x3 collapse=0 hotkey=Ctrl+Alt+Space coexist=1 portable=0 onboard=0 autostart=0
+2026-10-21 16:07:22.904 [INF] test-config 结束: checks=47 fail=1
+exit=2
+
+=== --test-app-break
+2026-10-21 16:07:23.194 [INF] test-app 开始，输出目录: C:/Users/19155/Desktop/MacFolder/build/rc-out（破坏模式）
+2026-10-21 16:07:23.521 [INF] [b6] FAIL KI-039 破坏模式：托盘第 6 项应为 "退出" 
+2026-10-21 16:07:23.993 [INF] [b6] FAIL KI-202 排序只改 w0 的条目（a,c） a,c
+2026-10-21 16:07:24.006 [INF] [b6] FAIL KI-202 **另一个文件夹一点没动**（x,y） x,y
+2026-10-21 16:07:24.013 [INF] test-app 结束: checks=42 fail=3
+exit=2
+
+=== --test-crash-break
+2026-10-21 16:07:24.305 [INF] test-crash 开始，输出目录: C:/Users/19155/Desktop/MacFolder/build/rc-out（破坏模式）
+2026-10-21 16:07:27.743 [WRN] [b6] 破坏模式：已把配置改写成不合法的 JSON
+2026-10-21 16:07:27.762 [INF] [b6] FAIL A5 第 16 次强杀后可解析且字段完整 line 1 col 30: unexpected token
+2026-10-21 16:07:27.777 [INF] [b6] FAIL A5 全部轮次存活 15/16
+2026-10-21 16:07:27.795 [INF] test-crash 结束: checks=18 fail=2
+exit=2
+

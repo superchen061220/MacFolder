@@ -1,0 +1,125 @@
+# B6 复检：控制组（全清重建 0 warning / 0 error，之后的最终二进制）
+# 时间: 2026-10-21 16:06
+# exe: 2026-10-21 16:06:17.122231900 +0800
+
+=== --test-config
+2026-10-21 16:06:29.044 [INF] test-config 结束: checks=47 fail=0
+exit=0
+
+=== --test-app
+2026-10-21 16:06:30.330 [INF] test-app 结束: checks=57 fail=0
+exit=0
+
+=== --test-crash
+2026-10-21 16:06:34.053 [INF] test-crash 结束: checks=19 fail=0
+exit=0
+
+=== --test-widget
+2026-10-21 16:06:35.765 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=10.7ms 最大=12.4ms 平均间隔=17.4ms 最大=26.1ms 其中工作=2.7ms 等vsync=7.9ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.71ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:35.805 [INF] [widget] OK   动画结束后不再出帧（零重绘） 
+2026-10-21 16:06:36.174 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=9.9ms 最大=11.2ms 平均间隔=18.1ms 最大=25.7ms 其中工作=2.2ms 等vsync=7.7ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=1.29ms 提交=0.22ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:36.197 [INF] [widget] OK   D39 收起动画结束且窗口回正方形包围盒 ticks=18 win=(200,203)-(295,298) 95x95 期望=95x95
+2026-10-21 16:06:36.341 [INF] FolderWindow: 动画结束 kind=2 时长=189ms frames=1 平均帧耗时=0.0ms 最大=0.0ms 平均间隔=0.0ms 最大=0.0ms 其中工作=0.0ms 等vsync=0.0ms 超预算=0 节拍源=WM_TIMER×0 样本=1 渲染=0.00ms 提交=0.00ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:36.357 [INF] [widget] OK   反向段能正常结束并落回收起包围盒 win=(200,203)-(295,298) 95x95 收起=(200,203)-(295,298) 95x95
+2026-10-21 16:06:37.384 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=25 平均帧耗时=10.0ms 最大=12.3ms 平均间隔=17.0ms 最大=24.9ms 其中工作=2.7ms 等vsync=7.3ms 超预算=0 节拍源=WM_TIMER×0 样本=25 渲染=1.64ms 提交=0.29ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:37.752 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=19 平均帧耗时=10.0ms 最大=11.9ms 平均间隔=17.5ms 最大=25.5ms 其中工作=2.4ms 等vsync=7.6ms 超预算=0 节拍源=WM_TIMER×0 样本=19 渲染=1.40ms 提交=0.24ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:38.194 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=36 平均帧耗时=2.5ms 最大=3.3ms 平均间隔=11.6ms 最大=16.6ms 其中工作=2.5ms 等vsync=0.0ms 超预算=0 节拍源=WM_TIMER×0 样本=36 渲染=1.53ms 提交=0.32ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:38.553 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=26 平均帧耗时=2.1ms 最大=2.9ms 平均间隔=12.3ms 最大=18.5ms 其中工作=2.1ms 等vsync=0.0ms 超预算=0 节拍源=WM_TIMER×0 样本=26 渲染=1.24ms 提交=0.24ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:38.582 [INF] [widget] OK   DwmFlush 对照：两组都完成了动画（数据有效） ticksOn=25 ticksOff=36
+2026-10-21 16:06:39.029 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=25 平均帧耗时=8.2ms 最大=11.9ms 平均间隔=15.8ms 最大=17.0ms 其中工作=2.2ms 等vsync=6.0ms 超预算=0 节拍源=WM_TIMER×0 样本=25 渲染=1.35ms 提交=0.29ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:39.480 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=39 平均帧耗时=8.3ms 最大=9.5ms 平均间隔=8.4ms 最大=9.5ms 其中工作=1.7ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×1 样本=39 渲染=1.08ms 提交=0.20ms 泵消息=0.00ms 迭代=8.19ms
+2026-10-21 16:06:39.948 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=9.6ms 最大=11.4ms 平均间隔=17.7ms 最大=26.0ms 其中工作=2.5ms 等vsync=7.1ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.53ms 提交=0.30ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:40.315 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=19 平均帧耗时=9.7ms 最大=11.8ms 平均间隔=18.0ms 最大=25.2ms 其中工作=2.2ms 等vsync=7.5ms 超预算=0 节拍源=WM_TIMER×0 样本=19 渲染=1.30ms 提交=0.23ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:40.791 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=51 平均帧耗时=8.4ms 最大=9.6ms 平均间隔=8.3ms 最大=9.6ms 其中工作=1.9ms 等vsync=6.5ms 超预算=0 节拍源=WM_TIMER×1 样本=51 渲染=1.21ms 提交=0.26ms 泵消息=0.00ms 迭代=8.36ms
+2026-10-21 16:06:41.151 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=39 平均帧耗时=8.4ms 最大=9.4ms 平均间隔=8.4ms 最大=9.4ms 其中工作=1.8ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×1 样本=39 渲染=1.12ms 提交=0.20ms 泵消息=0.00ms 迭代=8.20ms
+2026-10-21 16:06:41.618 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=51 平均帧耗时=8.4ms 最大=9.5ms 平均间隔=8.4ms 最大=9.5ms 其中工作=1.8ms 等vsync=6.5ms 超预算=0 节拍源=WM_TIMER×1 样本=51 渲染=1.16ms 提交=0.26ms 泵消息=0.00ms 迭代=8.36ms
+2026-10-21 16:06:41.977 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=38 平均帧耗时=8.3ms 最大=9.6ms 平均间隔=8.3ms 最大=9.7ms 其中工作=1.7ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×1 样本=38 渲染=1.12ms 提交=0.21ms 泵消息=0.00ms 迭代=8.37ms
+2026-10-21 16:06:42.452 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=51 平均帧耗时=8.3ms 最大=9.5ms 平均间隔=8.4ms 最大=9.5ms 其中工作=1.9ms 等vsync=6.5ms 超预算=0 节拍源=WM_TIMER×1 样本=51 渲染=1.17ms 提交=0.26ms 泵消息=0.00ms 迭代=8.36ms
+2026-10-21 16:06:42.820 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=39 平均帧耗时=8.4ms 最大=9.9ms 平均间隔=8.4ms 最大=9.9ms 其中工作=1.7ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×1 样本=39 渲染=1.11ms 提交=0.21ms 泵消息=0.00ms 迭代=8.19ms
+2026-10-21 16:06:43.379 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=23 平均帧耗时=9.4ms 最大=11.5ms 平均间隔=17.5ms 最大=24.6ms 其中工作=2.5ms 等vsync=6.9ms 超预算=0 节拍源=WM_TIMER×0 样本=23 渲染=1.56ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:43.822 [INF] FolderWindow: 动画结束 kind=3 时长=220ms frames=9 平均帧耗时=6.9ms 最大=10.2ms 平均间隔=16.3ms 最大=23.2ms 其中工作=0.8ms 等vsync=6.1ms 超预算=0 节拍源=WM_TIMER×0 样本=9 渲染=0.92ms 提交=0.13ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:44.339 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=25 平均帧耗时=8.2ms 最大=11.8ms 平均间隔=15.8ms 最大=23.3ms 其中工作=2.4ms 等vsync=5.8ms 超预算=0 节拍源=WM_TIMER×0 样本=25 渲染=1.39ms 提交=0.33ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:44.790 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=16 平均帧耗时=9.7ms 最大=11.4ms 平均间隔=19.6ms 最大=25.8ms 其中工作=2.6ms 等vsync=7.2ms 超预算=0 节拍源=WM_TIMER×0 样本=16 渲染=1.42ms 提交=0.24ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:45.575 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=51 平均帧耗时=8.4ms 最大=10.1ms 平均间隔=8.4ms 最大=10.1ms 其中工作=1.9ms 等vsync=6.4ms 超预算=0 节拍源=WM_TIMER×1 样本=51 渲染=1.20ms 提交=0.26ms 泵消息=0.00ms 迭代=8.37ms
+2026-10-21 16:06:45.942 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=10.8ms 最大=11.7ms 平均间隔=17.7ms 最大=25.2ms 其中工作=3.5ms 等vsync=7.3ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=2.06ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:46.502 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=51 平均帧耗时=8.3ms 最大=8.8ms 平均间隔=8.4ms 最大=8.9ms 其中工作=1.8ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×1 样本=51 渲染=1.12ms 提交=0.27ms 泵消息=0.00ms 迭代=8.27ms
+2026-10-21 16:06:46.860 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=19 平均帧耗时=9.0ms 最大=11.5ms 平均间隔=17.5ms 最大=25.8ms 其中工作=2.3ms 等vsync=6.7ms 超预算=0 节拍源=WM_TIMER×0 样本=19 渲染=1.30ms 提交=0.26ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:48.580 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=23 平均帧耗时=9.3ms 最大=12.0ms 平均间隔=17.5ms 最大=25.0ms 其中工作=2.8ms 等vsync=6.5ms 超预算=0 节拍源=WM_TIMER×0 样本=23 渲染=1.68ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:48.964 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=20 平均帧耗时=9.3ms 最大=10.5ms 平均间隔=16.6ms 最大=24.0ms 其中工作=2.1ms 等vsync=7.3ms 超预算=0 节拍源=WM_TIMER×0 样本=20 渲染=1.21ms 提交=0.22ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:49.432 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=26 平均帧耗时=9.8ms 最大=14.6ms 平均间隔=16.7ms 最大=30.9ms 其中工作=2.8ms 等vsync=7.0ms 超预算=0 节拍源=WM_TIMER×0 样本=26 渲染=1.64ms 提交=0.32ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:49.824 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=19 平均帧耗时=10.6ms 最大=13.1ms 平均间隔=16.6ms 最大=19.2ms 其中工作=3.0ms 等vsync=7.6ms 超预算=0 节拍源=WM_TIMER×0 样本=19 渲染=1.65ms 提交=0.27ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:50.300 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=25 平均帧耗时=10.3ms 最大=11.6ms 平均间隔=17.4ms 最大=25.3ms 其中工作=3.1ms 等vsync=7.2ms 超预算=0 节拍源=WM_TIMER×0 样本=25 渲染=1.81ms 提交=0.34ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:50.659 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=10.3ms 最大=11.7ms 平均间隔=18.2ms 最大=26.1ms 其中工作=2.4ms 等vsync=7.9ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=1.42ms 提交=0.26ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:51.127 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=10.5ms 最大=12.4ms 平均间隔=17.4ms 最大=27.9ms 其中工作=3.0ms 等vsync=7.5ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.70ms 提交=0.32ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:51.644 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=17 平均帧耗时=10.1ms 最大=12.2ms 平均间隔=19.2ms 最大=26.5ms 其中工作=3.3ms 等vsync=6.7ms 超预算=0 节拍源=WM_TIMER×0 样本=17 渲染=1.98ms 提交=0.30ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:52.078 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=9.2ms 最大=12.3ms 平均间隔=17.2ms 最大=24.5ms 其中工作=2.2ms 等vsync=7.0ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.29ms 提交=0.29ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:52.582 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=9.7ms 最大=12.2ms 平均间隔=17.6ms 最大=25.0ms 其中工作=2.8ms 等vsync=6.9ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=1.61ms 提交=0.26ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:53.039 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=23 平均帧耗时=10.4ms 最大=12.6ms 平均间隔=17.5ms 最大=24.8ms 其中工作=3.3ms 等vsync=7.2ms 超预算=0 节拍源=WM_TIMER×0 样本=23 渲染=1.91ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:53.423 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=39 平均帧耗时=8.4ms 最大=10.1ms 平均间隔=8.4ms 最大=10.1ms 其中工作=1.8ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×1 样本=39 渲染=1.13ms 提交=0.19ms 泵消息=0.00ms 迭代=8.31ms
+2026-10-21 16:06:53.891 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=10.7ms 最大=13.6ms 平均间隔=17.9ms 最大=27.2ms 其中工作=3.2ms 等vsync=7.5ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.95ms 提交=0.37ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:54.266 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=39 平均帧耗时=8.4ms 最大=10.0ms 平均间隔=8.4ms 最大=10.0ms 其中工作=1.8ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×1 样本=39 渲染=1.10ms 提交=0.20ms 泵消息=0.00ms 迭代=8.21ms
+2026-10-21 16:06:54.727 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=9.9ms 最大=14.5ms 平均间隔=16.8ms 最大=24.9ms 其中工作=3.3ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=2.02ms 提交=0.35ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:55.068 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=10.3ms 最大=13.1ms 平均间隔=17.4ms 最大=26.1ms 其中工作=3.3ms 等vsync=7.1ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=1.91ms 提交=0.35ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:55.552 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=11.1ms 最大=12.6ms 平均间隔=18.5ms 最大=25.4ms 其中工作=3.3ms 等vsync=7.8ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=2.00ms 提交=0.30ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:56.021 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=16 平均帧耗时=11.2ms 最大=12.9ms 平均间隔=19.6ms 最大=26.6ms 其中工作=3.1ms 等vsync=8.1ms 超预算=0 节拍源=WM_TIMER×0 样本=16 渲染=1.84ms 提交=0.29ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:56.479 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=25 平均帧耗时=9.8ms 最大=14.2ms 平均间隔=16.8ms 最大=24.9ms 其中工作=2.7ms 等vsync=7.1ms 超预算=0 节拍源=WM_TIMER×0 样本=25 渲染=1.56ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:56.938 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=10.7ms 最大=13.4ms 平均间隔=18.3ms 最大=24.3ms 其中工作=3.0ms 等vsync=7.7ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=1.78ms 提交=0.29ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:57.382 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=9.6ms 最大=12.9ms 平均间隔=17.1ms 最大=22.0ms 其中工作=2.8ms 等vsync=6.9ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.61ms 提交=0.30ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:57.839 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=20 平均帧耗时=8.7ms 最大=10.8ms 平均间隔=16.3ms 最大=23.9ms 其中工作=2.3ms 等vsync=6.3ms 超预算=0 节拍源=WM_TIMER×0 样本=20 渲染=1.35ms 提交=0.24ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:58.290 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=23 平均帧耗时=10.3ms 最大=12.1ms 平均间隔=17.8ms 最大=25.4ms 其中工作=3.3ms 等vsync=7.0ms 超预算=0 节拍源=WM_TIMER×0 样本=23 渲染=1.95ms 提交=0.35ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:58.676 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=39 平均帧耗时=8.4ms 最大=10.5ms 平均间隔=8.4ms 最大=10.5ms 其中工作=1.9ms 等vsync=6.5ms 超预算=0 节拍源=WM_TIMER×1 样本=39 渲染=1.16ms 提交=0.19ms 泵消息=0.00ms 迭代=8.23ms
+2026-10-21 16:06:59.267 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=23 平均帧耗时=10.8ms 最大=12.8ms 平均间隔=18.6ms 最大=25.2ms 其中工作=3.2ms 等vsync=7.6ms 超预算=0 节拍源=WM_TIMER×0 样本=23 渲染=1.86ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:06:59.668 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=19 平均帧耗时=9.2ms 最大=13.4ms 平均间隔=16.2ms 最大=24.0ms 其中工作=2.4ms 等vsync=6.8ms 超预算=0 节拍源=WM_TIMER×0 样本=19 渲染=1.25ms 提交=0.22ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:00.169 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=9.9ms 最大=16.2ms 平均间隔=16.3ms 最大=30.6ms 其中工作=2.7ms 等vsync=7.1ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.59ms 提交=0.33ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:00.211 [INF] [widget] OK   展开完成 PNG 明显大于收起态（内容真的变多） 收起=6001 展开=27256
+2026-10-21 16:07:00.661 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=37 平均帧耗时=8.4ms 最大=10.0ms 平均间隔=8.4ms 最大=10.0ms 其中工作=1.8ms 等vsync=6.6ms 超预算=0 节拍源=WM_TIMER×0 样本=37 渲染=1.11ms 提交=0.19ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:01.104 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=22 平均帧耗时=10.1ms 最大=13.3ms 平均间隔=18.3ms 最大=24.7ms 其中工作=3.3ms 等vsync=6.8ms 超预算=0 节拍源=WM_TIMER×0 样本=22 渲染=1.94ms 提交=0.37ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:01.782 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=14 平均帧耗时=10.8ms 最大=12.8ms 平均间隔=24.9ms 最大=35.2ms 其中工作=3.0ms 等vsync=7.8ms 超预算=0 节拍源=WM_TIMER×0 样本=14 渲染=1.76ms 提交=0.25ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:02.273 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=18 平均帧耗时=10.0ms 最大=12.2ms 平均间隔=24.5ms 最大=31.0ms 其中工作=2.7ms 等vsync=7.3ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=1.57ms 提交=0.28ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:02.665 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=17 平均帧耗时=11.1ms 最大=11.9ms 平均间隔=18.9ms 最大=25.6ms 其中工作=3.3ms 等vsync=7.8ms 超预算=0 节拍源=WM_TIMER×0 样本=17 渲染=2.05ms 提交=0.27ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:03.133 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=21 平均帧耗时=11.0ms 最大=13.0ms 平均间隔=20.4ms 最大=27.2ms 其中工作=2.8ms 等vsync=8.2ms 超预算=0 节拍源=WM_TIMER×0 样本=21 渲染=1.70ms 提交=0.39ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:03.717 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=17 平均帧耗时=11.2ms 最大=13.1ms 平均间隔=19.1ms 最大=26.1ms 其中工作=3.1ms 等vsync=8.1ms 超预算=0 节拍源=WM_TIMER×0 样本=17 渲染=1.84ms 提交=0.30ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:04.437 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=23 平均帧耗时=10.1ms 最大=12.6ms 平均间隔=17.8ms 最大=24.6ms 其中工作=3.0ms 等vsync=7.1ms 超预算=0 节拍源=WM_TIMER×0 样本=23 渲染=1.75ms 提交=0.36ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:04.804 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=19 平均帧耗时=9.5ms 最大=12.0ms 平均间隔=17.0ms 最大=26.4ms 其中工作=2.5ms 等vsync=7.0ms 超预算=0 节拍源=WM_TIMER×0 样本=19 渲染=1.49ms 提交=0.25ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:05.255 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=25 平均帧耗时=9.3ms 最大=12.5ms 平均间隔=16.8ms 最大=25.8ms 其中工作=2.9ms 等vsync=6.4ms 超预算=0 节拍源=WM_TIMER×0 样本=25 渲染=1.64ms 提交=0.31ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:05.645 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=20 平均帧耗时=9.0ms 最大=12.8ms 平均间隔=16.3ms 最大=24.5ms 其中工作=2.8ms 等vsync=6.2ms 超预算=0 节拍源=WM_TIMER×0 样本=20 渲染=1.65ms 提交=0.25ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:06.105 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=22 平均帧耗时=10.4ms 最大=13.8ms 平均间隔=19.1ms 最大=27.1ms 其中工作=3.1ms 等vsync=7.3ms 超预算=0 节拍源=WM_TIMER×0 样本=22 渲染=1.76ms 提交=0.42ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:06.556 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=38 平均帧耗时=8.3ms 最大=9.6ms 平均间隔=8.3ms 最大=9.6ms 其中工作=1.9ms 等vsync=6.4ms 超预算=0 节拍源=WM_TIMER×1 样本=38 渲染=1.21ms 提交=0.22ms 泵消息=0.05ms 迭代=8.40ms
+2026-10-21 16:07:07.073 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=22 平均帧耗时=10.9ms 最大=12.7ms 平均间隔=19.8ms 最大=26.5ms 其中工作=3.8ms 等vsync=7.1ms 超预算=0 节拍源=WM_TIMER×0 样本=22 渲染=2.31ms 提交=0.43ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:07.490 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=10.7ms 最大=12.0ms 平均间隔=18.7ms 最大=26.2ms 其中工作=3.0ms 等vsync=7.7ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=1.74ms 提交=0.26ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:07.516 [INF] [widget] OK   收起动画：结束后窗口 == 收起态包围盒 win=(1805,259)-(1900,354) 95x95 收起=(1805,259)-(1900,354) 95x95
+2026-10-21 16:07:07.976 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=24 平均帧耗时=10.5ms 最大=13.2ms 平均间隔=17.9ms 最大=25.3ms 其中工作=3.2ms 等vsync=7.3ms 超预算=0 节拍源=WM_TIMER×0 样本=24 渲染=1.85ms 提交=0.36ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:08.343 [INF] FolderWindow: 动画结束 kind=2 时长=360ms frames=18 平均帧耗时=10.9ms 最大=12.7ms 平均间隔=18.1ms 最大=24.9ms 其中工作=3.3ms 等vsync=7.6ms 超预算=0 节拍源=WM_TIMER×0 样本=18 渲染=2.01ms 提交=0.33ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-21 16:07:08.417 [INF] [widget] FAIL [自证] 空矩形宽度应为 123（故意错） 负向用例
+2026-10-21 16:07:08.452 [INF] test-widget 完成 checks=260 fail=0
+exit=0
+
+=== --test-render
+2026-10-21 16:07:09.638 [INF] [render] FAIL [自证] 空画布也应该有 >0 个不透明像素（故意错） 负向用例
+2026-10-21 16:07:09.653 [INF] test-render 完成 checks=94 fail=0
+exit=0
+
+=== --test-layout
+2026-10-21 16:07:10.654 [INF] [layout] FAIL [自证] 3x3 面板宽 = 999（故意错） 负向用例
+2026-10-21 16:07:10.700 [INF] test-layout 完成 checks=68 fail=0
+exit=0
+
+=== --test-drop
+2026-10-21 16:07:18.995 [INF] B5 拖入完成: C:\Users\19155\AppData\Local\Temp\mf-b5-drop\owned\dragged.lnk
+2026-10-21 16:07:19.119 [INF] B5 落盘: 拖入完成（10 个条目）
+2026-10-21 16:07:19.128 [INF] [b5] OK   A2 拖入：复制完成（能找到该条目） 
+2026-10-21 16:07:19.210 [INF] DropTarget: RevokeDragDrop 完成
+2026-10-21 16:07:19.274 [INF] test-drop 完成 checks=32 fail=0
+exit=0
+
+=== --test-undo
+2026-10-21 16:07:20.550 [INF] B5 撤销完成: 已撤销重命名
+2026-10-21 16:07:20.673 [INF] B5 撤销完成: 已撤销：恢复条目与 owned 副本
+2026-10-21 16:07:20.765 [INF] B5 撤销完成: 已撤销重命名
+2026-10-21 16:07:21.114 [INF] B5 撤销完成: 原目标已不在，已恢复面板引用
+2026-10-21 16:07:21.195 [INF] B5 拖出完成（复制语义，夹具）：条目保留；提示= 已复制到 C:\Users\19155\AppData\Local\Temp\mf-b5-undo\src\still-there.lnk
+2026-10-21 16:07:21.317 [INF] B5 撤销完成: 已撤销：删除复制到 still-there.lnk 的副本
+2026-10-21 16:07:21.591 [INF] B5 撤销完成: 已撤销排序
+2026-10-21 16:07:21.663 [INF] test-undo 完成 checks=23 fail=0
+exit=0
+

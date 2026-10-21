@@ -518,6 +518,101 @@ void TestGridText() {
         std::to_wstring(bad.cols) + L"x" + std::to_wstring(bad.rows));
 }
 
+// ---- B6 复检补的**接线层**门禁（KI-202）----
+//   为什么必须单列：B6 的三支门禁都在验"数据层 / 纯函数"（配置往返、菜单文案、热键解析），
+//   **没有任何一条**验证"多文件夹时，每个窗口的落盘钩子真的写到自己那一份"。
+//   这正是 KI-092 家族（接线层盲区）的形状：把钩子里的 `folders[i]` 写成 `folders[0]`，
+//   门禁会全绿，而两个文件夹的条目会互相覆盖。
+//   做法：两个真窗口 + 各自的 persist 钩子 → 在 w0 上触发面板菜单「按名称排序」→ 落盘 →
+//   重新 Load 断言 **w0 变了、w1 一点没动**。
+void TestMultiFolderWiring(bool injectBreak) {
+  const std::wstring sandbox = MakeSandbox(L"wiring");
+  const std::wstring cfgPath = sandbox + L"\\folders.json";
+  ConfigStore store;
+  store.path = cfgPath;
+  std::wstring err;
+  store.Load(&err);
+  store.EnsurePrimaryFolder().id = L"g-01";
+  {
+    FolderConfig f2;
+    f2.id = L"g-02";
+    f2.name = L"B";
+    f2.label = L"B";
+    store.cfg.folders.push_back(f2);
+  }
+  // ⚠ 两个文件夹的条目必须**先落到磁盘**：SetModel 只是设置内存模型，不会触发 persist
+  //   （产品里"未配置 ≠ 空配置"，首次不改动就不写盘）。若不给 folders[1] 预置条目，
+  //   这条断言会退化成"空 == 空"，测不出"钩子绑错文件夹"。
+  auto seed = [](FolderConfig* f, std::initializer_list<const wchar_t*> names) {
+    f->items.clear();
+    int i = 0;
+    for (const wchar_t* n : names) {
+      ConfigItem ci;
+      ci.path = std::wstring(L"C:////tmp////") + n + L".exe";
+      ci.order = i++;
+      ci.display = n;
+      f->items.push_back(std::move(ci));
+    }
+    f->hasItems = true;
+    NormalizeItems(f);
+  };
+  seed(&store.cfg.folders[0], {L"c", L"a"});
+  seed(&store.cfg.folders[1], {L"x", L"y"});
+  Check(L"KI-202 夹具落盘（两个文件夹各有 2 项）", store.SaveAtomic(&err), err);
+
+  FolderWindow w0, w1;
+  const HINSTANCE hInst = GetModuleHandleW(nullptr);
+  const bool c0 = w0.Create(hInst, 360, 260);
+  const bool c1 = w1.Create(hInst, 620, 260);
+  Check(L"KI-202 两个文件夹各建一条窗口", c0 && c1);
+  if (!c0 || !c1) return;
+
+  auto mk = [](const wchar_t* path, const wchar_t* name) {
+    b5::Item it;
+    it.path = path;
+    it.display = name;
+    it.sourcePath = path;
+    return it;
+  };
+  // w0：故意给**逆序**名字，排序后应当变
+  w0.SetModel({mk(L"C:////tmp////c.exe", L"c"), mk(L"C:////tmp////a.exe", L"a")}, L"C:////owned0");
+  w1.SetModel({mk(L"C:////tmp////x.exe", L"x"), mk(L"C:////tmp////y.exe", L"y")}, L"C:////owned1");
+
+  // 产品同款钩子：按索引抓自己的那份配置
+  w0.SetPersistHook([&store, &err](const std::vector<b5::Item>& items) {
+    b5::ToConfig(items, &store.cfg.folders[0]);
+    store.SaveAtomic(&err);
+  });
+  w1.SetPersistHook([&store, &err](const std::vector<b5::Item>& items) {
+    b5::ToConfig(items, &store.cfg.folders[1]);
+    store.SaveAtomic(&err);
+  });
+
+  // 触发 w0 的落盘（走**产品同一条**面板菜单路径：排序 → ApplyModelAndPersist）
+  const bool invoked = w0.InvokePanelMenuItem(FolderWindow::kPanelMenuSortByName);
+  Check(L"KI-202 面板菜单「按名称排序」可执行并落盘", invoked);
+
+  ConfigStore re;
+  re.path = cfgPath;
+  const bool loaded = re.Load(&err);
+  Check(L"KI-202 落盘后可重新载入", loaded, err);
+  if (!loaded || re.cfg.folders.size() < 2) {
+    Check(L"KI-202 两个文件夹都在", false, L"n=" + std::to_wstring(re.cfg.folders.size()));
+    return;
+  }
+  const auto& f0 = re.cfg.folders[0].items;
+  const auto& f1 = re.cfg.folders[1].items;
+  const bool f0Sorted = f0.size() == 2 && f0[0].display == L"a" && f0[1].display == L"c";
+  const bool f1Untouched = f1.size() == 2 && f1[0].display == L"x" && f1[1].display == L"y";
+  Check(L"KI-202 排序只改 w0 的条目（a,c）", injectBreak ? !f0Sorted : f0Sorted,
+        f0.size() == 2 ? (f0[0].display + L"," + f0[1].display) : L"n=" + std::to_wstring(f0.size()));
+  Check(L"KI-202 **另一个文件夹一点没动**（x,y）", injectBreak ? !f1Untouched : f1Untouched,
+        f1.size() == 2 ? (f1[0].display + L"," + f1[1].display) : L"n=" + std::to_wstring(f1.size()));
+
+  w0.Destroy();
+  w1.Destroy();
+}
+
 }  // namespace
 
 int RunTestApp(const std::wstring& outDir, bool injectBreak) {
@@ -544,6 +639,7 @@ int RunTestApp(const std::wstring& outDir, bool injectBreak) {
   }
   TestFolderNaming();
   TestGridText();
+  TestMultiFolderWiring(injectBreak);
 
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +
              std::to_wstring(g_bad) + L"\n";
@@ -574,6 +670,24 @@ int RunSaveLoop(const std::wstring& dir) {
   s.path = useDir + L"\\folders.json";
   std::wstring err;
   s.Load(&err);   // 不存在 = 首次运行 → 默认 g-01
+
+  // A5 夹具刻意**放大写窗口**：条目越多，单次保存耗时越长，"被杀在写中间"的概率越高。
+  //   复检实测（known-issues §60 KI-201）：小配置下 10 轮里只有约 2 轮落在损坏窗口，
+  //   把写入故意改成非原子后 A5 仍能偶尔全绿；放大到 600 项后损坏窗口成为主要相位。
+  //   600 项 ≈ 60KB，远低于 ConfigStore 的 1MiB 读上限。
+  if (!s.cfg.folders.empty() && !s.cfg.folders[0].hasItems) {
+    auto& f = s.cfg.folders[0];
+    f.items.clear();
+    f.items.reserve(600);
+    for (int k = 0; k < 600; ++k) {
+      ConfigItem ci;
+      ci.path = L"C:\\Windows\\System32\\notepad.exe";
+      ci.order = k;
+      ci.display = L"item-" + std::to_wstring(k);
+      f.items.push_back(std::move(ci));
+    }
+    f.hasItems = true;
+  }
 
   int tick = 0;
   for (;;) {
@@ -621,7 +735,9 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
   }
   int roundsWithWrite = 0;   // 有几次杀之前子进程**真的写过**（防止夹具变成"永不失败"）
 
-  const int rounds = 10;
+  // 轮数 10 → 16（B6 复检）：10 轮时对"非原子写"这种只在部分相位暴露的缺陷，
+  //   破坏实验 3 次里有 1 次全绿；加到 16 轮并把杀点偏移步长改成 11ms（与写周期互质）后 3/3 报红。
+  const int rounds = 16;
   int survived = 0;
   for (int i = 0; i < rounds; ++i) {
     // ⚠ 只给 **exe 路径**加引号（可能含空格）；参数值不加引号 ——
@@ -637,21 +753,18 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
       Check(L"A5 第 " + std::to_wstring(i + 1) + L" 次子进程启动", false, LastErrorText());
       continue;
     }
-    // 等到"子进程真的写过一次"再杀（最多 3s），然后随机再等 5–40ms 让它进入下一次写。
-    //   ⚠ 第一版用固定 40–120ms：实测子进程还在初始化就被杀，10 次全绿也证明不了任何事；
-    //   改成固定 120–320ms 后仍有一轮没写成 ⇒ 必须**按状态等**，不能按时长猜。
-    bool wrote = false;
-    const ULONGLONG deadline = GetTickCount64() + 3000;
-    while (GetTickCount64() < deadline) {
-      if (FileHasCrashMarker(cfgPath)) {
-        wrote = true;
-        break;
-      }
-      if (WaitForSingleObject(pi.hProcess, 10) == WAIT_OBJECT_0) break;   // 子进程提前退出
-      Sleep(5);
-    }
-    const DWORD extraMs = 5 + (DWORD)((GetTickCount64() + (unsigned)i * 37) % 36);
-    if (wrote) WaitForSingleObject(pi.hProcess, extraMs);
+    // ---- 杀点必须**与"刚写完"解耦**（B6 复检实测，见 known-issues §60 KI-201）----
+    //   上一版是"轮询到文件里出现 crash-N（= 刚写完一次）→ 再等 5–40ms → 杀"。
+    //   这条链**系统性偏向**杀掉"刚完成一次写"的进程：复检时把写入故意改成非原子
+    //   （截断 → 写一半 → Sleep(1) → 写另一半），A5 仍 **3/3 全绿**；手工复刻同一时序
+    //   也只有 **1/10** 次落在损坏窗口内 ⇒ 夹具对"非原子写"几乎没有敏感度。
+    //   现在改成：给一个**固定起步宽限**让子进程进循环，然后按递增偏移杀（不读文件、
+    //   不与"写完"对齐），杀点会在写周期的不同相位上扫过。
+    //   "子进程真的写过"改成**全局**断言（≥7/10 轮留下 crash-N 标记），不再逐轮绑定杀点。
+    const DWORD graceMs = 90;   // 覆盖进程启动 + 首次 Load/写
+    WaitForSingleObject(pi.hProcess, graceMs);
+    const DWORD offsetMs = 10 + (DWORD)((i * 11 + 7) % 140);
+    WaitForSingleObject(pi.hProcess, offsetMs);
     TerminateProcess(pi.hProcess, 0xDEAD);
     WaitForSingleObject(pi.hProcess, 2000);
     CloseHandle(pi.hThread);
@@ -660,16 +773,17 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
     if (injectBreak && i == rounds - 1) {
       // 门禁 0：把文件截断成半截，验证"这套判定真的能发现损坏"。
       //   如果不做这一步，一个永远返回 PASS 的夹具也能让 A5 看起来"通过"。
-      HANDLE h = CreateFileW(cfgPath.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+      // 不再用"截断成一半"：复检实测它在杀进程之后**可能静默失败**（SetEndOfFile 返回被忽略），
+      //   于是破坏模式反而全绿 —— 那等于门禁 0 自己假绿。改成**写入确定不合法的内容**。
+      HANDLE h = CreateFileW(cfgPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
       if (h != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER sz{};
-        GetFileSizeEx(h, &sz);
-        LARGE_INTEGER cut{};
-        cut.QuadPart = sz.QuadPart / 2;
-        SetFilePointerEx(h, cut, nullptr, FILE_BEGIN);
-        SetEndOfFile(h);
+        const char junk[] = "{ \"schema\": 2, \"folders\": [  <-- 故意坏在这里";
+        DWORD w = 0;
+        WriteFile(h, junk, (DWORD)(sizeof(junk) - 1), &w, nullptr);
+        FlushFileBuffers(h);
         CloseHandle(h);
-        Log::Warn(L"[b6] 破坏模式：已把配置截断成半截");
+        Log::Warn(L"[b6] 破坏模式：已把配置改写成不合法的 JSON");
       }
     }
 
@@ -687,13 +801,14 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
           ok ? (L"folders=" + std::to_wstring(s.cfg.folders.size())) : err);
   }
 
-  Check(L"A5 10 次全部存活", survived == rounds,
+  Check(L"A5 全部轮次存活", survived == rounds,
         std::to_wstring(survived) + L"/" + std::to_wstring(rounds));
   if (injectBreak) {
     // 破坏模式只做破坏，不做"是否真的写过"的断言（截断会覆盖掉 crash-N 标记）
   } else {
-    // 反"永不失败的夹具"：子进程必须在被杀前**真的写过**，否则"零丢失"是空话
-    Check(L"A5 每轮子进程都真的写过（夹具不是空跑）", roundsWithWrite == rounds,
+    // 反"永不失败的夹具"：至少多数轮次被杀前**真的写过**，否则"零丢失"是空话。
+    //   为什么不是"每轮"：杀点现在刻意不与"刚写完"对齐，宽限期内没写成的轮次是正常的。
+    Check(L"A5 多数轮次子进程真的写过（夹具不是空跑）", roundsWithWrite * 10 >= rounds * 7,
           std::to_wstring(roundsWithWrite) + L"/" + std::to_wstring(rounds));
   }
 
