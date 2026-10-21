@@ -1,0 +1,15 @@
+# B7a-2 A 段回归门禁  2026-10-21 22:59:38
+exe sha256 = C19E02B61DCB10668A04B47DC1B7376F5A0F6E65E384C2887E421D4F967FACF8
+
+test-widget    exit=0 checks=260 fail=0 非自证FAIL=0 29.7s [OK]
+test-render    exit=0 checks=100 fail=0 非自证FAIL=0 0.4s [OK]
+test-layout    exit=0 checks=68 fail=0 非自证FAIL=0 0.1s [OK]
+test-config    exit=0 checks=47 fail=0 非自证FAIL=0 0.1s [OK]
+test-app       exit=0 checks=57 fail=0 非自证FAIL=0 0.2s [OK]
+test-crash     exit=0 checks=19 fail=0 非自证FAIL=0 2.9s [OK]
+test-settings  exit=0 checks=57 fail=0 非自证FAIL=0 0.9s [OK]
+test-drop      exit=0 checks=32 fail=0 非自证FAIL=0 1.0s [OK]
+test-undo      exit=0 checks=23 fail=0 非自证FAIL=0 0.5s [OK]
+test-capture   exit=0 checks=29 fail=0 非自证FAIL=0 16.6s [OK]
+
+=== RESULT: ALL GREEN ===

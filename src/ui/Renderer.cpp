@@ -933,6 +933,36 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     rt->FillRoundedRectangle(panelRR, brush.Get());
     brush->SetColor(Rgba(255, 255, 255, 0.34f));
     rt->DrawRoundedRectangle(panelRR, brush.Get(), 1.0f);
+    // ---- B7a-2 保底材质：顶缘内高光 + 边缘镜面 ----
+    //   契约：UI-v8 §3 tokens `--glass-hi: inset 0 1px 1px rgba(255,255,255,.60)`；
+    //   镜面强度 = `specularSlope`（soft = 0.80）。这里不依赖抓帧，纯自绘：
+    //   在描边内侧再画一圈**竖向渐变**的 1px 描边 —— 顶部亮（.55 × slope）、底部几乎为零，
+    //   视觉上等价于"顶缘高光 + 边缘镜面"，且不会在深色壁纸上"化开"。
+    {
+      const float spec = 0.80f;   // soft 预设（UI-v8 §2.1）
+      D2D1_GRADIENT_STOP hs[3]{};
+      hs[0].position = 0.0f;
+      hs[0].color = Rgba(255, 255, 255, 0.55f * spec);
+      hs[1].position = 0.22f;
+      hs[1].color = Rgba(255, 255, 255, 0.16f * spec);
+      hs[2].position = 1.0f;
+      hs[2].color = Rgba(255, 255, 255, 0.02f * spec);
+      ComPtr<ID2D1GradientStopCollection> hcoll;
+      if (SUCCEEDED(rt->CreateGradientStopCollection(hs, 3, hcoll.GetAddressOf()))) {
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES hp{};
+        hp.startPoint = D2D1::Point2F(panelRR.rect.left, panelRR.rect.top);
+        hp.endPoint = D2D1::Point2F(panelRR.rect.left, panelRR.rect.bottom);
+        ComPtr<ID2D1LinearGradientBrush> hg;
+        if (SUCCEEDED(rt->CreateLinearGradientBrush(hp, hcoll.Get(), hg.GetAddressOf()))) {
+          D2D1_ROUNDED_RECT inner = panelRR;
+          inner.rect = D2D1::RectF(panelRR.rect.left + 1.0f, panelRR.rect.top + 1.0f,
+                                   panelRR.rect.right - 1.0f, panelRR.rect.bottom - 1.0f);
+          inner.radiusX = std::max(0.0f, panelRR.radiusX - 1.0f);
+          inner.radiusY = std::max(0.0f, panelRR.radiusY - 1.0f);
+          rt->DrawRoundedRectangle(inner, hg.Get(), 1.0f);
+        }
+      }
+    }
     // 审计：局部矩形四角与半径经**同一个矩阵**映射到 viewport（缩放矩阵下半径按 |_11|/|_22| 缩放）
     const D2D1_RECT_F pl = panelRR.rect;
     const float x0 = pl.left * xf._11 + pl.top * xf._21 + xf._31;

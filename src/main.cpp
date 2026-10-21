@@ -26,6 +26,7 @@
 #include "app/Autostart.h"
 #include "app/SingleInstance.h"
 #include "app/TrayHost.h"
+#include "capture/CaptureService.h"
 #include "common/CmdLine.h"
 #include "common/Com.h"
 #include "common/Dpi.h"
@@ -73,6 +74,7 @@ struct AppState {
   // B6b：设置面板（懒创建：三个入口共用一个窗口）
   std::unique_ptr<mf::SettingsWindow> settings;
   size_t settingsAnchor = 0;   // 以哪个挂件的锚点定位（最近一次打开它的那个）
+  std::unique_ptr<mf::CaptureService> capture;   // B7a-2：抓帧服务（B7a-1 交付本体）
 };
 
 AppState* g_app = nullptr;
@@ -300,6 +302,12 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   if (!widget->Create(hInst, x, y)) {
     mf::Log::Error(L"挂件窗口创建失败（文件夹 " + fc->id + L"）");
     return false;
+  }
+  // B7a-2 自反馈：把挂件排除在桌面捕获之外。挂件是**分层窗口**（WS_EX_LAYERED + ULW），
+  //   该组合能否被 WDA 排除必须实测（`--test-capture` 有分层窗用例）；失败只降级为"抓到自己"，
+  //   不阻断启动。
+  if (!SetWindowDisplayAffinity(widget->hwnd(), WDA_EXCLUDEFROMCAPTURE)) {
+    mf::Log::Warn(L"挂件窗 WDA_EXCLUDEFROMCAPTURE 失败（老系统不支持）: " + mf::LastErrorText());
   }
   if (!fc->positions.empty()) widget->RestorePosition(*fc);
 
@@ -727,6 +735,17 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
     return 1;
   }
 
+  // ---- B7a-2：抓帧服务进生命周期（B7a-1 交付本体；无订阅者时 duplication 立即释放、空闲 0.00%）----
+  //   订阅由消费者（材质链）在展开/动画期间建立；这里只负责"服务活着 + 退出时干净停"。
+  app.capture = std::make_unique<mf::CaptureService>();
+  {
+    std::wstring cerr;
+    if (!app.capture->Start(mf::CaptureService::Options{}, &cerr)) {
+      mf::Log::Warn(L"抓帧服务启动失败（材质将走保底路径）: " + cerr);
+      app.capture.reset();
+    }
+  }
+
   // ---- 动画开关（2026-10-15 口径）----
   if (animOff) {
     for (auto& w : app.widgets) if (w) w->SetForceAnimations(false);
@@ -798,6 +817,7 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
   // ⚠ 必须在返回前停掉并 join 管道线程（B1 复检：否则 std::terminate → 0xC0000409）
   mf::SingleInstance::StopServer();
   if (app.hotkeyRegistered) UnregisterHotKey(app.trayWnd, 1);
+  if (app.capture) app.capture->Stop();
   if (app.settings) app.settings->Destroy();
   app.tray.Remove();
   for (auto& w : app.widgets) {

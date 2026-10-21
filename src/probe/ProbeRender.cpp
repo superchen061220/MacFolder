@@ -391,6 +391,18 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
             L"alpha=" + std::to_wstring(s.AlphaAt(cx, cy)));
     }
 
+    // ---- B7a-2 保底材质：顶缘内高光（UI-v8 §3 `--glass-hi`）----
+    //   判据用"同一高度的两条带"对比（顶部 2px vs 其下 5px），避免被面板里的图标/文字干扰。
+    if (!c.collapsed && !c.empty) {
+      const double hi = MeanLuma(s, want.left + 8, want.top + 1, want.right - 8, want.top + 3);
+      const double fall = MeanLuma(s, want.left + 8, want.top + 6, want.right - 8, want.top + 8);
+      // 门禁 0：破坏模式下把期望反转（要求"顶部不更亮"），该断言必须报红。
+      const bool expectHi = !injectBreak;
+      Check(L"B7a-2 顶缘内高光：顶部 2px 比其下更亮",
+            expectHi ? (hi > fall + 2.0) : (hi <= fall),
+            L"hi=" + std::to_wstring((int)hi) + L" 其下=" + std::to_wstring((int)fall));
+    }
+
     if (!c.collapsed && !c.empty) {
       // ---- 首格图标：必须**颜色丰富 + 有饱和像素**（下限按实测留足余量）----
       //   实测标定：图标**没画出来**时该区 13 色 / 0 饱和；图标正常时数百色 / 数百饱和。

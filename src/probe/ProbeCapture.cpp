@@ -122,6 +122,46 @@ HWND CreateMarker(int x, int y, int size, COLORREF color) {
   return h;
 }
 
+// 与真实挂件同构的分层窗（WS_EX_LAYERED + UpdateLayeredWindow）。
+//   为什么要单独测：B1 的 WDA 自反馈用的是普通窗；产品挂件全是分层窗，
+//   "WDA 能不能排除分层窗"必须实测，不能从普通窗的结果推断。
+HWND CreateLayeredMarker(int x, int y, int size) {
+  HWND h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, kMarkerClass, L"MF-B7A1L",
+                           WS_POPUP | WS_VISIBLE, x, y, size, size, nullptr, nullptr,
+                           GetModuleHandleW(nullptr), nullptr);
+  if (!h) return nullptr;
+  HDC screen = GetDC(nullptr);
+  HDC mem = CreateCompatibleDC(screen);
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = size;
+  bi.bmiHeader.biHeight = -size;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  HGDIOBJ old = SelectObject(mem, bmp);
+  unsigned char* p = (unsigned char*)bits;
+  for (int i = 0; i < size * size; ++i) {
+    p[i * 4 + 0] = 255;   // B
+    p[i * 4 + 1] = 0;     // G
+    p[i * 4 + 2] = 255;   // R
+    p[i * 4 + 3] = 255;   // A（品红，预乘）
+  }
+  POINT pt{x, y};
+  SIZE sz{size, size};
+  POINT src{0, 0};
+  BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+  UpdateLayeredWindow(h, screen, &pt, &sz, mem, &src, 0, &bf, ULW_ALPHA);
+  SelectObject(mem, old);
+  DeleteObject(bmp);
+  DeleteDC(mem);
+  ReleaseDC(nullptr, screen);
+  SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  return h;
+}
+
 // 在给定帧里数"品红"像素（用于自反馈 A/B）与采样单点颜色。
 int CountMagenta(const CaptureFrame& f, const RECT& regionPx) {
   if (!f.bgra) return -1;
@@ -389,6 +429,38 @@ int RunTestCapture(const std::wstring& outDir, bool injectBreak) {
     }
     Check(L"自反馈 B 组（已排除）品红 = 0", magB == 0, L"n=" + std::to_wstring(magB));
     SetWindowDisplayAffinity(markerA, WDA_NONE);
+
+    // ---- 分层窗（与真实挂件同构）：WDA 是否也能排除？----
+    HWND layered = CreateLayeredMarker(rectA.left, rectA.bottom + 48, 96);
+    if (!layered) {
+      Check(L"分层标记窗创建", false);
+    } else {
+      RECT lr{};
+      GetWindowRect(layered, &lr);
+      const RECT lrect{lr.left, lr.top, lr.right, lr.bottom};
+      auto countLayered = [&]() -> int {
+        std::lock_guard<std::mutex> lk(sink.mu);
+        CaptureFrame f = sink.last;
+        f.bgra = sink.pixels.data();
+        f.stride = (f.regionPx.right - f.regionPx.left) * 4;
+        return CountMagenta(f, lrect);
+      };
+      const uint64_t b1 = sink.count.load();
+      DxgiCapture::NudgeWindow(driver);
+      WaitFrames(sink, b1, 1200);
+      const int layeredBefore = countLayered();
+      Check(L"分层窗未排除时能拍到品红", layeredBefore > 8000,
+            L"n=" + std::to_wstring(layeredBefore));
+      const BOOL aff2 = SetWindowDisplayAffinity(layered, WDA_EXCLUDEFROMCAPTURE);
+      const uint64_t b2 = sink.count.load();
+      DxgiCapture::NudgeWindow(driver);
+      WaitFrames(sink, b2, 1200);
+      const int after = countLayered();
+      Check(L"分层窗设 WDA 后品红 = 0（WDA 支持分层窗）", aff2 != FALSE && after == 0,
+            L"aff=" + std::to_wstring(aff2) + L" n=" + std::to_wstring(after));
+      DestroyWindow(layered);
+    }
+
     sink.keepPixels.store(false);
   }
 
