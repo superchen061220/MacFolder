@@ -153,7 +153,6 @@ Settings ParseSettings(const mf::json::Value* obj) {
   Settings s;
   s.theme = PickEnum(obj, "theme", s.theme, {L"dark", L"light", L"auto"});
   s.glassStrength = PickUnit(obj, "glassStrength", s.glassStrength);
-  s.expand = PickEnum(obj, "expand", s.expand, {L"down", L"right"});
   s.grid = PickEnum(obj, "grid", s.grid, {L"3x3", L"4x4", L"5x4"});
   s.collapseAfterLaunch = PickBool(obj, "collapseAfterLaunch", s.collapseAfterLaunch);
   s.hotkey = PickHotkey(obj, s.hotkey);
@@ -162,6 +161,14 @@ Settings ParseSettings(const mf::json::Value* obj) {
   s.portable = PickBool(obj, "portable", s.portable);
   s.onboardingDone = PickBool(obj, "onboardingDone", s.onboardingDone);
   s.autostart = PickBool(obj, "autostart", s.autostart);
+  // D60：`settings.expand` 已从 schema 删除（D1/D28 的残留，D29 起无消费方）——
+  //   旧配置里出现时**忽略并记日志**，不静默丢弃。
+  if (obj && obj->IsObject()) {
+    if (const auto* ex = obj->Find("expand")) {
+      mf::Log::Warn(L"ConfigStore: settings.expand 已按 D60 删除，忽略该字段（原值 " +
+                    DescribeJson(ex) + L"）");
+    }
+  }
   return s;
 }
 
@@ -169,7 +176,6 @@ mf::json::Value SettingsToJson(const Settings& s) {
   mf::json::Object o;
   o["theme"] = mf::json::Value(mf::json::ToUtf8(s.theme));
   o["glassStrength"] = mf::json::Value(s.glassStrength);
-  o["expand"] = mf::json::Value(mf::json::ToUtf8(s.expand));
   o["grid"] = mf::json::Value(mf::json::ToUtf8(s.grid));
   o["collapseAfterLaunch"] = mf::json::Value(s.collapseAfterLaunch);
   o["hotkey"] = mf::json::Value(mf::json::ToUtf8(s.hotkey));
@@ -249,21 +255,25 @@ bool ParseFolder(const mf::json::Value& f, FolderConfig* out, bool v1) {
     }
   }
 
-  // appearance：v1 有 theme（要丢弃并记日志），v2 只剩 grid/expand
+  // appearance：v1 有 theme（要丢弃并记日志），v2 只剩 grid
   if (const auto* ap = f.Find("appearance"); ap && ap->IsObject()) {
     if (const auto* g = ap->Find("grid"); g && g->IsString())
       out->grid = mf::json::ToWide(g->AsString());
-    if (const auto* ex = ap->Find("expand"); ex && ex->IsString())
-      out->expand = mf::json::ToWide(ex->AsString());
+    // D60：`appearance.expand` 已删除 —— 旧配置里出现时忽略并记日志
+    if (const auto* ex = ap->Find("expand")) {
+      mf::Log::Warn(L"ConfigStore: appearance.expand 已按 D60 删除，忽略该字段（原值 " +
+                    DescribeJson(ex) + L"）");
+    }
   }
   (void)v1;   // theme 的提升要"取第一个文件夹"，在 FirstV1Theme() 里统一做（见 Load）
-  // 宽容：老文件/手写文件把 grid/expand 直接放在文件夹层（B5 之前的样例里出现过）
+  // 宽容：老文件/手写文件把 grid 直接放在文件夹层（B5 之前的样例里出现过）
   if (out->grid.empty()) {
     if (const auto* g = f.Find("grid"); g && g->IsString()) out->grid = mf::json::ToWide(g->AsString());
   }
-  if (out->expand.empty()) {
-    if (const auto* ex = f.Find("expand"); ex && ex->IsString())
-      out->expand = mf::json::ToWide(ex->AsString());
+  // D60：文件夹层的 expand 同样已删除
+  if (const auto* ex = f.Find("expand")) {
+    mf::Log::Warn(L"ConfigStore: folders[].expand 已按 D60 删除，忽略该字段（原值 " +
+                  DescribeJson(ex) + L"）");
   }
 
   if (const auto* src = f.Find("source"); src && src->IsObject()) {
@@ -608,7 +618,6 @@ std::string ConfigToJsonText(const AppConfig& cfg) {
 
     mf::json::Object appearance;
     if (!f.grid.empty()) appearance["grid"] = mf::json::Value(mf::json::ToUtf8(f.grid));
-    if (!f.expand.empty()) appearance["expand"] = mf::json::Value(mf::json::ToUtf8(f.expand));
 
     mf::json::Object source;
     source["mode"] = mf::json::Value(mf::json::ToUtf8(f.sourceMode));

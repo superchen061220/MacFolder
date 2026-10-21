@@ -140,17 +140,16 @@ bool HasTmpLeftover(const std::wstring& dir) {
 std::wstring SettingsDump(const Settings& s) {
   wchar_t buf[512]{};
   _snwprintf_s(buf, _TRUNCATE,
-               L"theme=%s glass=%.3f expand=%s grid=%s collapse=%d hotkey=%s coexist=%d "
+               L"theme=%s glass=%.3f grid=%s collapse=%d hotkey=%s coexist=%d "
                L"portable=%d onboard=%d autostart=%d",
-               s.theme.c_str(), s.glassStrength, s.expand.c_str(), s.grid.c_str(),
+               s.theme.c_str(), s.glassStrength, s.grid.c_str(),
                (int)s.collapseAfterLaunch, s.hotkey.c_str(), (int)s.coexistWarn, (int)s.portable,
                (int)s.onboardingDone, (int)s.autostart);
   return buf;
 }
 
 bool SettingsEqual(const Settings& a, const Settings& b) {
-  return a.theme == b.theme && a.glassStrength == b.glassStrength && a.expand == b.expand &&
-         a.grid == b.grid && a.collapseAfterLaunch == b.collapseAfterLaunch && a.hotkey == b.hotkey &&
+  return a.theme == b.theme && a.glassStrength == b.glassStrength && a.grid == b.grid && a.collapseAfterLaunch == b.collapseAfterLaunch && a.hotkey == b.hotkey &&
          a.coexistWarn == b.coexistWarn && a.portable == b.portable &&
          a.onboardingDone == b.onboardingDone && a.autostart == b.autostart;
 }
@@ -199,7 +198,6 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     if (!s.Load(&err)) Check(L"S2 前置载入", false, err);
     s.cfg.settings.theme = L"dark";
     s.cfg.settings.glassStrength = 0.25;
-    s.cfg.settings.expand = L"right";
     s.cfg.settings.grid = L"5x4";
     s.cfg.settings.collapseAfterLaunch = true;
     s.cfg.settings.hotkey = L"Ctrl+Shift+F5";
@@ -242,7 +240,9 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
       if (!ReadAllBytes(cfgPath, &bytes)) return false;
       return bytes.find("\"schema\": 2") != std::string::npos &&
              bytes.find("\"settings\"") != std::string::npos &&
-             bytes.find("\"folders\"") != std::string::npos;
+             bytes.find("\"folders\"") != std::string::npos &&
+             // D60：写侧不再输出已被删除的 expand
+             bytes.find("\"expand\"") == std::string::npos;
     }());
   }
 
@@ -262,7 +262,7 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Settings d;
     Check(L"S3 非法 theme 回落 auto", s.cfg.settings.theme == d.theme, s.cfg.settings.theme);
     Check(L"S3 glassStrength 越界回落 0.5", s.cfg.settings.glassStrength == 0.5);
-    Check(L"S3 非法 expand 回落 down", s.cfg.settings.expand == L"down");
+    Check(L"D60 旧配置里的 settings.expand 被忽略（并记日志）", LogContains(L"settings.expand 已按 D60 删除"));
     Check(L"S3 非法 grid 回落 3x3", s.cfg.settings.grid == L"3x3");
     Check(L"S3 非法 hotkey 回落默认", s.cfg.settings.hotkey == kDefaultHotkey, s.cfg.settings.hotkey);
     Check(L"S3 类型错误 collapseAfterLaunch 回落 false", !s.cfg.settings.collapseAfterLaunch);
@@ -298,8 +298,8 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
           s.cfg.settings.theme == L"dark", s.cfg.settings.theme);
     Check(L"S4 appearance.grid 保留为每文件夹覆盖",
           s.cfg.folders.size() == 1 && s.cfg.folders[0].grid == L"4x4");
-    Check(L"S4 appearance.expand 保留", s.cfg.folders.size() == 1 &&
-                                            s.cfg.folders[0].expand == L"right");
+    Check(L"D60 迁移时 appearance.expand 被忽略（记日志）",
+          LogContains(L"appearance.expand 已按 D60 删除"));
     Check(L"S4 items 不丢", s.cfg.folders.size() == 1 && s.cfg.folders[0].hasItems &&
                                  s.cfg.folders[0].items.size() == 1);
 
@@ -314,10 +314,11 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S4 迁移后写回", s.SaveAtomic(&err), err);
     std::string after;
     Check(L"S4 写回后可读", ReadAllBytes(v1Path, &after));
-    Check(L"S4 磁盘上已是 schema 2 + folders[]",
+    Check(L"S4 磁盘上已是 schema 2 + folders[]（且 monitor/expand 已消失）",
           after.find("\"schema\": 2") != std::string::npos &&
               after.find("\"folders\"") != std::string::npos &&
-              after.find("\"monitor\"") == std::string::npos);
+              after.find("\"monitor\"") == std::string::npos &&
+              after.find("\"expand\"") == std::string::npos);
   }
 
   // ---- S5：三类对抗输入（坏 schema / 缺字段 / 空 folders）----

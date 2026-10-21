@@ -45,15 +45,18 @@ struct ConfigItem {
 //   · coexistWarn    → 随 **F20 缓议**预留
 //   · portable       → 随 **F13 缓议**预留（B6 不切数据根，见 DataRoot()）
 //   · onboardingDone → 随 **F10 缓议**预留
-//   · **expand**     → **已无消费方**（KI-197）：D29 于 2026-10-15 把"展开方向"整体删除
-//                      （面板改为以块中心对称放大），`ExpandDir` 一族随之删掉；
-//                      schema 里的字段是遗留，只做**保存/回读**，不影响任何几何。
-//                      设置面板也**没有这一行**（§7.11 的 10 行里不含它）⇒ 只能手改 JSON。
+//   · （`expand` 已于 2026-10-21 按 D60 **从 schema 删除** —— 见下方说明。）
 // 真正在 B6 起生效的：grid（新建文件夹默认值）/ collapseAfterLaunch / hotkey / autostart。
+//
+// ⚠ **D60（2026-10-21）：`expand` 字段已删除**。来龙去脉：
+//   D1 定义了"展开方向 down/right"，D28 改默认值，**D29 把方向概念整体删除**
+//   （面板改为以块中心对称放大），但 schema 里的 `settings.expand` 与
+//   `folders[].appearance.expand` 一直留着、且没有任何消费方 —— 即 KI-197。
+//   删除后：读侧**容忍**旧配置里的该键（忽略并记一条日志），写侧不再输出；
+//   不做 schema 版本跳变（它从未影响过任何行为，删它不改变结构语义）。
 struct Settings {
   std::wstring theme = L"auto";              // dark | light | auto
   double glassStrength = 0.5;                // 0–1 归一化
-  std::wstring expand = L"down";             // down | right —— ⚠ 写而不读（D29 起，KI-197）
   std::wstring grid = L"3x3";                // 3x3 | 4x4 | 5x4（仅新建文件夹默认值）
   bool collapseAfterLaunch = false;          // D20：默认不收起
   std::wstring hotkey = L"Ctrl+Alt+Space";   // D15
@@ -72,11 +75,10 @@ struct FolderConfig {
   std::wstring label = L"文件夹";
   std::wstring lastMonitor;                                  // \\.\DISPLAY1
   std::vector<std::pair<std::wstring, Position>> positions;   // (monitor-id, pos)
-  // 每文件夹可覆盖项（设计-v6 §7.1：appearance 只剩 grid / expand，FD-06）。
-  //   空串 = 跟随全局 settings（D1/D2 的"全局默认 + 每文件夹覆盖"）。
-  //   ⚠ `expand` 与全局同款：**写而不读**（D29 删除方向概念后无消费方，KI-197）。
+  // 每文件夹可覆盖项（设计-v6 §7.1：appearance 只剩 `grid`，FD-06）。
+  //   空串 = 跟随全局 settings.grid（D2 的"全局默认 + 每文件夹覆盖"）。
+  //   ⚠ 旧的 `appearance.expand` 已随 D60 删除（读侧忽略 + 记日志）。
   std::wstring grid;
-  std::wstring expand;
   // 数据源（设计-v6 §7.1）：owned = 程序管理的隐藏目录；mirror = 镜像真实文件夹（D3 = v1 不做切换）
   std::wstring sourceMode = L"owned";
   std::wstring sourcePath;
