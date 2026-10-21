@@ -56,8 +56,10 @@ class FolderWindow {
   bool visible() const { return show_; }
 
   // 位置持久化（positions 映射 + lastMonitor）
-  void SavePosition(ConfigStore* store) const;
-  void RestorePosition(const ConfigStore& store);
+  //   B6：改吃 `FolderConfig*`（多文件夹后每个窗口绑定自己的那一份配置；
+  //   再传整份 ConfigStore 会让两个窗口互相覆盖位置）。
+  void SavePosition(FolderConfig* folder) const;
+  void RestorePosition(const FolderConfig& folder);
 
   // ---- B4 切片 3：网格 / 条目 / 展开收起 ----
   void SetIconResolver(IconResolver r) { iconResolver_ = std::move(r); }
@@ -635,6 +637,32 @@ class FolderWindow {
   // 上一条撤销的提示文案（§7.9.1 要求"目标已不在"时必须明说；探针按它断言）
   const std::wstring& lastUndoMessage() const { return lastUndoMessage_; }
 
+  // ---- B6：面板级右键菜单（设计-v6 §3 冻结 **7 项**）----
+  //   与条目菜单分开：「展开/收起」「新建程序文件夹」「重命名」「排序方式」「打开数据文件夹」
+  //   「设置」「退出」。其中只有**展开/收起与排序**是本窗口自己能做的，
+  //   其余要落盘/开系统目录/开窗口 ⇒ 交给 main 的 panelMenu_ 钩子（依赖方向仍单向）。
+  enum PanelMenuItem : int {
+    kPanelMenuNone = -1,
+    kPanelMenuToggle = 201,   // 展开/收起
+    kPanelMenuNewFolder,      // 新建程序文件夹
+    kPanelMenuRenameFolder,   // 重命名
+    kPanelMenuSortByName,     // 排序方式 → 按名称
+    kPanelMenuSortByAdded,    // 排序方式 → 按添加顺序
+    kPanelMenuOpenData,       // 打开数据文件夹
+    kPanelMenuSettings,       // 设置（B6b 的面板）
+    kPanelMenuExit,           // 退出
+  };
+  static const std::vector<std::wstring>& PanelMenuLabels();   // 顶层 7 项，顺序即菜单顺序
+  void SetPanelMenuHook(std::function<void(int)> f) { panelMenu_ = std::move(f); }
+  int ShowPanelMenu();   // 弹出并返回所选 id（排序子项直接返回 kPanelMenuSortBy*）
+  // 执行面板菜单动作。返回 false = 该 id 不被本窗口接受（由调用方决定是否报错）
+  bool InvokePanelMenuItem(int id);
+  void InjectPanelMenuChoiceForTest(int id) { injectedPanelChoice_ = id; }
+  // 排序（产品与夹具同一条路径）：按名称升序 / 按**进入本窗口时**的添加顺序
+  void SortModel(bool byName);
+  // 最近一次面板菜单动作（供 main 分派；测试断言用）
+  int lastPanelMenuAction() const { return lastPanelMenuAction_; }
+
   // 内部拖动排序（M3b）：mouse-capture + 落点动画，不走 OLE（设计-v6 §7.9）
   //   Begin/Cancel/Commit 三个入口让探针能驱动"按下→拖过 →松手"而不用注入真实输入。
   bool BeginInternalDrag(int cell);
@@ -694,6 +722,12 @@ class FolderWindow {
   DragOutFinishedFn dragOutFinished_;
   LaunchFn launch_;
   int lastLaunchedGlobal_ = -1;
+
+  // B6：面板菜单（钩子 + 夹具注入 + 添加顺序快照）
+  std::function<void(int)> panelMenu_;
+  int injectedPanelChoice_ = -2;   // -2 = 未注入（走真实菜单）
+  int lastPanelMenuAction_ = kPanelMenuNone;
+  std::vector<std::wstring> addedOrder_;   // 「排序方式 → 按添加顺序」用的原始顺序（路径快照）
 
   struct InternalDrag {
     bool active = false;

@@ -1385,8 +1385,8 @@ void FolderWindow::TileStepForTest(int* px) const {
   if (px) *px = TileStepPx();   // 0 = 未采用（引擎走回退），不是"格边长为 0"
 }
 
-void FolderWindow::SavePosition(ConfigStore* store) const {
-  if (!store) return;
+void FolderWindow::SavePosition(FolderConfig* folder) const {
+  if (!folder) return;
   POINT pos{};
   bool have = false;
   if (hasLastPos_) {
@@ -1401,30 +1401,30 @@ void FolderWindow::SavePosition(ConfigStore* store) const {
   }
   if (!have) return;
 
-  store->cfg.lastMonitor = mf::MonitorDeviceName(hwnd_ ? hwnd_ : GetDesktopWindow());
+  folder->lastMonitor = mf::MonitorDeviceName(hwnd_ ? hwnd_ : GetDesktopWindow());
   bool found = false;
-  for (auto& [mon, p] : store->cfg.positions) {
-    if (mon == store->cfg.lastMonitor) {
+  for (auto& [mon, p] : folder->positions) {
+    if (mon == folder->lastMonitor) {
       p = Position{pos.x, pos.y};
       found = true;
       break;
     }
   }
   if (!found) {
-    store->cfg.positions.emplace_back(store->cfg.lastMonitor, Position{pos.x, pos.y});
+    folder->positions.emplace_back(folder->lastMonitor, Position{pos.x, pos.y});
   }
 }
 
-void FolderWindow::RestorePosition(const ConfigStore& store) {
+void FolderWindow::RestorePosition(const FolderConfig& folder) {
   if (!hwnd_) return;
-  auto it = store.cfg.positions.end();
-  for (auto i = store.cfg.positions.begin(); i != store.cfg.positions.end(); ++i) {
-    if (i->first == store.cfg.lastMonitor) { it = i; break; }
+  auto it = folder.positions.end();
+  for (auto i = folder.positions.begin(); i != folder.positions.end(); ++i) {
+    if (i->first == folder.lastMonitor) { it = i; break; }
   }
-  if (it == store.cfg.positions.end() && !store.cfg.positions.empty()) {
-    it = store.cfg.positions.begin();
+  if (it == folder.positions.end() && !folder.positions.empty()) {
+    it = folder.positions.begin();
   }
-  if (it == store.cfg.positions.end()) return;
+  if (it == folder.positions.end()) return;
 
   // B4j：吸附步长按真实格口边长（与 Create/拖动同一口径）
   const int px = CollapsedPx();
@@ -1477,6 +1477,12 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       ClientToScreen(hwnd_, &pt);
       int cell = -1;
       const HitPart part = HitTestPart(pt, &cell);
+      if (part == HitPart::Panel) {
+        // B6：面板空白处（展开态）→ 面板菜单 7 项（设计-v6 §3）
+        const int id = ShowPanelMenu();
+        if (id != kPanelMenuNone) InvokePanelMenuItem(id);
+        return 0;
+      }
       if (part != HitPart::Cell && part != HitPart::IconTile) return 0;
       const int id = ShowItemMenu(part == HitPart::Cell ? cell : -1);
       if (id != kMenuNone) InvokeMenuItem(part == HitPart::Cell ? cell : -1, id);

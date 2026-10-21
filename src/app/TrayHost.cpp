@@ -5,6 +5,14 @@
 
 namespace mf {
 
+const std::vector<std::wstring>& TrayHost::MenuLabels() {
+  // B6 冻结清单（设计-v6 §7.10 / D6；v3 起补"关于"，FD-20）
+  static const std::vector<std::wstring> kLabels = {
+      L"显示全部", L"隐藏全部", L"新建文件夹", L"设置", L"关于", L"退出",
+  };
+  return kLabels;
+}
+
 bool TrayHost::Create(HWND hwnd, UINT callbackMsg, HICON icon, std::wstring_view tip) {
   nid_ = {};
   nid_.cbSize = sizeof(nid_);
@@ -49,10 +57,15 @@ void TrayHost::ShowMenu(POINT pt, std::function<void(UINT)> onCommand) {
   if (!created_) return;
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
-  AppendMenuW(menu, MF_STRING, kMenuShowAll, L"显示全部");
-  AppendMenuW(menu, MF_STRING, kMenuHideAll, L"隐藏全部");
+  AppendMenuW(menu, MF_STRING, kMenuShowAll, MenuLabels()[0].c_str());
+  AppendMenuW(menu, MF_STRING, kMenuHideAll, MenuLabels()[1].c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");
+  AppendMenuW(menu, MF_STRING, kMenuNewFolder, MenuLabels()[2].c_str());
+  AppendMenuW(menu, MF_STRING, kMenuSettings, MenuLabels()[3].c_str());
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kMenuAbout, MenuLabels()[4].c_str());
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kMenuExit, MenuLabels()[5].c_str());
 
   // 关键：必须先 SetForegroundWindow，否则菜单点击外面不消失（已知 Win32 陷阱）
   SetForegroundWindow(nid_.hWnd);

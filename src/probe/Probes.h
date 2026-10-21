@@ -59,4 +59,28 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak = false);
 //   且**逐条覆盖设计-v6 §7.9.1 的三条边界用例**（正常还原 / 目标已删还原 / 目标仍在按 effect 反做）。
 int RunTestUndo(const std::wstring& outDir, bool injectBreak = false);
 
+// ---- B6（持久化与多文件夹 · M3c）----
+// --test-config=<目录>：**配置契约自证**（KI-032 / KI-038 / KI-039 的验收落点）
+//   ① settings 十字段的默认值 / 非法值回落（原值入日志）；
+//   ② folders[] 多文件夹往返 + positions/items 不串味；
+//   ③ schema 1→2 迁移：先备份 `.bak-v1`、monitor/x/y → positions、appearance.theme → settings.theme、
+//      非首个文件夹的 theme 丢弃；迁移后 Save 写回 schema 2；
+//   ④ 三类对抗输入（坏 schema / 缺字段 / 空 folders）都有**定义好的**行为；
+//   ⑤ 原子写留下 `.bak`（上一版本），且不残留 `.tmp`。
+//   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-config-break`）= 门禁 0。
+int RunTestConfig(const std::wstring& outDir, bool injectBreak = false);
+
+// --test-app=<目录>：app 层的可判定部分（A13 + 菜单冻结 + 自启开关）
+//   热键解析/格式化/注册/冲突、自启值写入与清除（独立值名，不动真实自启项）、
+//   托盘 6 项与面板 7 项的项数/项序、新建文件夹的 id/name 分配、网格文本解析。
+int RunTestApp(const std::wstring& outDir, bool injectBreak = false);
+
+// --test-crash=<目录>：A5「强杀 10 次后零丢失」。
+//   父进程反复启动 `--save-loop` 子进程并在随机时刻 TerminateProcess，
+//   每次之后 Load 配置：必须解析成功、字段完整、无 `.tmp` 残留。
+int RunTestCrash(const std::wstring& outDir, bool injectBreak = false);
+
+// --save-loop=<目录>：A5 的子进程模式（无限原子写，等父进程强杀）。
+int RunSaveLoop(const std::wstring& dir);
+
 }  // namespace mf

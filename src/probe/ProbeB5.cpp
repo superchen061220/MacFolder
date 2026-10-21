@@ -153,7 +153,9 @@ bool ReadPersistedOrder(const ConfigStore& store, std::vector<std::wstring>* out
   if (!re.Load(&err)) return false;
   if (out) {
     out->clear();
-    for (const auto& it : re.cfg.items) out->push_back(it.path);
+    if (!re.cfg.folders.empty()) {
+      for (const auto& it : re.cfg.folders[0].items) out->push_back(it.path);
+    }
   }
   return true;
 }
@@ -194,7 +196,8 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
   // ---- 配置 + 窗口 ----
   ConfigStore store;
   store.path = cfgPath;
-  store.cfg.id = L"g-01";
+  // B6：配置顶层变成 AppConfig ⇒ 条目挂在 folders[0] 上（这里固定只用一个文件夹）
+  store.EnsurePrimaryFolder().id = L"g-01";
   FolderWindow w;
   const HINSTANCE hInst = GetModuleHandleW(nullptr);
   if (!w.Create(hInst, 400, 300)) {
@@ -206,7 +209,7 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
   // 落盘钩子：与产品 main.cpp 同一条路径（model → ToConfig → SaveAtomic）
   std::wstring werr;
   w.SetPersistHook([&store, &werr](const std::vector<b5::Item>& items) {
-    b5::ToConfig(items, &store.cfg);
+    b5::ToConfig(items, &store.EnsurePrimaryFolder());
     if (!store.SaveAtomic(&werr)) Log::Error(L"B5 落盘失败: " + werr);
   });
 
@@ -516,7 +519,7 @@ int RunTestUndo(const std::wstring& outDir, bool injectBreak) {
   Quiesce(&w);
   std::wstring werr;
   w.SetPersistHook([&store, &werr](const std::vector<b5::Item>& items) {
-    b5::ToConfig(items, &store.cfg);
+    b5::ToConfig(items, &store.EnsurePrimaryFolder());
     if (!store.SaveAtomic(&werr)) Log::Error(L"B5 落盘失败: " + werr);
   });
 

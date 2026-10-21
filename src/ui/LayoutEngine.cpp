@@ -11,7 +11,22 @@
 #include <algorithm>
 #include <cmath>
 
+#include "common/Log.h"
+
 namespace mf {
+
+GridSpec GridFromText(const std::wstring& text, GridSpec fallback) {
+  // 只认冻结的三种容量（D2）：3x3 / 4x4 / 5x4
+  if (text == L"3x3") return GridSpec{3, 3};
+  if (text == L"4x4") return GridSpec{4, 4};
+  if (text == L"5x4") return GridSpec{5, 4};
+  if (!text.empty()) {
+    Log::Warn(L"LayoutEngine: 网格容量 \"" + text + L"\" 非法 → 回落 " +
+              std::to_wstring(fallback.cols) + L"x" + std::to_wstring(fallback.rows));
+  }
+  return fallback;
+}
+
 namespace {
 
 double Scale(double dip, UINT dpi) { return dip * (double)dpi / 96.0; }

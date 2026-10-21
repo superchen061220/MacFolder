@@ -2899,6 +2899,13 @@ int RunTestWidget(const std::wstring& outDir) {
       widget.SetExpanded(true);
       int validFrames = 0, fracFrames = 0;
       for (int guard = 0; guard < 300 && widget.animating(); ++guard) {
+        // ⚠ 2026-10-21（B6 回归实测）：**必须给一个最小节拍**。
+        //   本段验的是"渲染器收到的视口是小数"，而动画进度由**真实时钟**推进；
+        //   探针窗口不显示（没有 vsync 等待，见 TickAnimation 尾部的 DwmFlush）时，
+        //   紧循环一帧只要几十微秒 ⇒ 300 帧只推进个位数毫秒 ⇒ 视口几乎恒为整数，
+        //   断言会**间歇性**红（实测 10 次里 2 次：46/295 与 0/300，后者连动画都没跑完）。
+        //   加 1ms 节拍后与"真实帧间隔"同量级，断言本身一字未改。
+        ::Sleep(1);
         widget.TickAnimation();
         const mf::FloatRect vf = widget.rendererForTest().viewportFForTest();
         if (!vf.valid()) continue;

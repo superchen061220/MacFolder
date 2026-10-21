@@ -1,10 +1,13 @@
 #include "config/ConfigStore.h"
 
+#include "common/Hotkey.h"
 #include "common/Json.h"
 #include "common/Log.h"
 #include "common/Util.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <knownfolders.h>
 #include <shlobj_core.h>
 
@@ -61,39 +64,379 @@ bool JsonToPos(const mf::json::Value& v, Position* out) {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// B6：settings 的取值校验（设计-v6 §7.1.1 纪律 3）
+//   非法值**回落默认**并把原值写进日志 —— 不静默、不抛、不半接受。
+// ---------------------------------------------------------------------------
+std::wstring DescribeJson(const mf::json::Value* v) {
+  if (!v) return L"<缺失>";
+  switch (v->type()) {
+    case mf::json::Value::Type::Null: return L"null";
+    case mf::json::Value::Type::Bool: return v->AsBool() ? L"true" : L"false";
+    case mf::json::Value::Type::Number: {
+      wchar_t buf[48]{};
+      swprintf_s(buf, L"%.10g", v->AsNumber());
+      return buf;
+    }
+    case mf::json::Value::Type::String: return L"\"" + mf::json::ToWide(v->AsString()) + L"\"";
+    case mf::json::Value::Type::Array: return L"<array>";
+    case mf::json::Value::Type::Object: return L"<object>";
+  }
+  return L"<?>";
+}
+
+std::wstring PickEnum(const mf::json::Value* obj, const char* key, const std::wstring& def,
+                      std::initializer_list<const wchar_t*> allowed) {
+  if (!obj || !obj->IsObject()) return def;
+  const auto* v = obj->Find(key);
+  if (!v) return def;
+  if (v->IsString()) {
+    const std::wstring s = mf::json::ToWide(v->AsString());
+    for (const wchar_t* a : allowed) {
+      if (s == a) return s;
+    }
+    mf::Log::Warn(L"ConfigStore: settings." + mf::json::ToWide(key) + L" 非法值 " + DescribeJson(v) +
+                  L" → 回落 \"" + def + L"\"（原值已记录，未被静默丢弃）");
+    return def;
+  }
+  mf::Log::Warn(L"ConfigStore: settings." + mf::json::ToWide(key) + L" 类型错误 " + DescribeJson(v) +
+                L" → 回落 \"" + def + L"\"");
+  return def;
+}
+
+bool PickBool(const mf::json::Value* obj, const char* key, bool def) {
+  if (!obj || !obj->IsObject()) return def;
+  const auto* v = obj->Find(key);
+  if (!v) return def;
+  if (v->IsBool()) return v->AsBool();
+  mf::Log::Warn(L"ConfigStore: settings." + mf::json::ToWide(key) + L" 类型错误 " + DescribeJson(v) +
+                L" → 回落 " + (def ? L"true" : L"false"));
+  return def;
+}
+
+double PickUnit(const mf::json::Value* obj, const char* key, double def) {
+  if (!obj || !obj->IsObject()) return def;
+  const auto* v = obj->Find(key);
+  if (!v) return def;
+  if (!v->IsNumber()) {
+    mf::Log::Warn(L"ConfigStore: settings." + mf::json::ToWide(key) + L" 类型错误 " + DescribeJson(v) +
+                  L" → 回落 " + std::to_wstring(def));
+    return def;
+  }
+  const double n = v->AsNumber();
+  if (!(n == n) || n < 0.0 || n > 1.0) {   // NaN / 越界
+    mf::Log::Warn(L"ConfigStore: settings." + mf::json::ToWide(key) + L" 越界 " + DescribeJson(v) +
+                  L"（合法域 0–1）→ 回落 " + std::to_wstring(def));
+    return def;
+  }
+  return n;
+}
+
+std::wstring PickHotkey(const mf::json::Value* obj, const std::wstring& def) {
+  if (!obj || !obj->IsObject()) return def;
+  const auto* v = obj->Find("hotkey");
+  if (!v) return def;
+  if (v->IsString()) {
+    const std::wstring s = mf::json::ToWide(v->AsString());
+    // 字符串 → 与 App 注册走**同一份**解析（common/Hotkey），不在这里另写一套格式规则
+    const HotkeySpec spec = ParseHotkey(s);
+    if (spec.ok) return FormatHotkey(spec);
+    mf::Log::Warn(L"ConfigStore: settings.hotkey 非法 " + DescribeJson(v) +
+                  L" → 回落 \"" + def + L"\"（注册侧会用默认键位并提示改键）");
+    return def;
+  }
+  mf::Log::Warn(L"ConfigStore: settings.hotkey 类型错误 " + DescribeJson(v) + L" → 回落 \"" + def + L"\"");
+  return def;
+}
+
+Settings ParseSettings(const mf::json::Value* obj) {
+  Settings s;
+  s.theme = PickEnum(obj, "theme", s.theme, {L"dark", L"light", L"auto"});
+  s.glassStrength = PickUnit(obj, "glassStrength", s.glassStrength);
+  s.expand = PickEnum(obj, "expand", s.expand, {L"down", L"right"});
+  s.grid = PickEnum(obj, "grid", s.grid, {L"3x3", L"4x4", L"5x4"});
+  s.collapseAfterLaunch = PickBool(obj, "collapseAfterLaunch", s.collapseAfterLaunch);
+  s.hotkey = PickHotkey(obj, s.hotkey);
+  // 写而不读（F20 / F13 / F10 缓议预留）：能存能回读，但 B6 不消费。
+  s.coexistWarn = PickBool(obj, "coexistWarn", s.coexistWarn);
+  s.portable = PickBool(obj, "portable", s.portable);
+  s.onboardingDone = PickBool(obj, "onboardingDone", s.onboardingDone);
+  s.autostart = PickBool(obj, "autostart", s.autostart);
+  return s;
+}
+
+mf::json::Value SettingsToJson(const Settings& s) {
+  mf::json::Object o;
+  o["theme"] = mf::json::Value(mf::json::ToUtf8(s.theme));
+  o["glassStrength"] = mf::json::Value(s.glassStrength);
+  o["expand"] = mf::json::Value(mf::json::ToUtf8(s.expand));
+  o["grid"] = mf::json::Value(mf::json::ToUtf8(s.grid));
+  o["collapseAfterLaunch"] = mf::json::Value(s.collapseAfterLaunch);
+  o["hotkey"] = mf::json::Value(mf::json::ToUtf8(s.hotkey));
+  o["coexistWarn"] = mf::json::Value(s.coexistWarn);
+  o["portable"] = mf::json::Value(s.portable);
+  o["onboardingDone"] = mf::json::Value(s.onboardingDone);
+  o["autostart"] = mf::json::Value(s.autostart);
+  return mf::json::Value(std::move(o));
+}
+
+// ---------------------------------------------------------------------------
+// 文件夹解析（schema 2 与 v1 共用同一套字段读取；v1 的 monitor/x/y 在这里被提升）
+// ---------------------------------------------------------------------------
+void ParseItems(const mf::json::Value* its, FolderConfig* out) {
+  out->items.clear();
+  out->hasItems = false;
+  if (!its) return;
+  if (!its->IsArray()) {
+    mf::Log::Warn(L"ConfigStore: items 不是数组，按「未配置」处理");
+    return;
+  }
+  out->hasItems = true;
+  const auto& arr = its->AsArray();
+  for (size_t i = 0; i < arr.size(); ++i) {
+    const auto& e = arr[i];
+    if (!e.IsObject()) {
+      mf::Log::Warn(L"ConfigStore: items[" + std::to_wstring(i) + L"] 不是对象，已跳过");
+      continue;
+    }
+    ConfigItem ci;
+    if (const auto* p = e.Find("path"); p && p->IsString()) ci.path = mf::json::ToWide(p->AsString());
+    if (ci.path.empty()) {
+      mf::Log::Warn(L"ConfigStore: items[" + std::to_wstring(i) + L"] 缺 path，已跳过");
+      continue;
+    }
+    if (const auto* o = e.Find("order"); o && o->IsNumber())
+      ci.order = (int)o->AsInt((long long)i);
+    else
+      ci.order = (int)i;
+    if (const auto* d = e.Find("display"); d && d->IsString()) ci.display = mf::json::ToWide(d->AsString());
+    if (const auto* ic = e.Find("icon"); ic && ic->IsString()) ci.icon = mf::json::ToWide(ic->AsString());
+    out->items.push_back(std::move(ci));
+  }
+  NormalizeItems(out);
+}
+
+bool ParseFolder(const mf::json::Value& f, FolderConfig* out, bool v1) {
+  if (!f.IsObject()) return false;
+  if (const auto* id = f.Find("id"); id && id->IsString()) out->id = mf::json::ToWide(id->AsString());
+  if (const auto* nm = f.Find("name"); nm && nm->IsString()) out->name = mf::json::ToWide(nm->AsString());
+  if (const auto* lb = f.Find("label"); lb && lb->IsString())
+    out->label = mf::json::ToWide(lb->AsString());
+  if (const auto* lm = f.Find("lastMonitor"); lm && lm->IsString())
+    out->lastMonitor = mf::json::ToWide(lm->AsString());
+
+  out->positions.clear();
+  if (const auto* ps = f.Find("positions"); ps && ps->IsObject()) {
+    for (auto& [k, v] : ps->AsObject()) {
+      Position p;
+      if (JsonToPos(v, &p)) out->positions.emplace_back(mf::json::ToWide(k), p);
+    }
+  }
+  // v1 的 `monitor` + `x` + `y`：升为 positions[monitor]，并置 lastMonitor（设计-v6 §7.1 迁移表）
+  if (out->positions.empty()) {
+    const auto* mon = f.Find("monitor");
+    const auto* x = f.Find("x");
+    const auto* y = f.Find("y");
+    if (mon && mon->IsString() && x && x->IsNumber() && y && y->IsNumber()) {
+      bool cx = false, cy = false;
+      Position p{ClampCoord(x->AsNumber(), &cx), ClampCoord(y->AsNumber(), &cy)};
+      const std::wstring m = mf::json::ToWide(mon->AsString());
+      out->positions.emplace_back(m, p);
+      if (out->lastMonitor.empty()) out->lastMonitor = m;
+      if (v1) {
+        mf::Log::Info(L"ConfigStore: v1 迁移 —— monitor/x/y → positions[\"" + m + L"\"]");
+      }
+    }
+  }
+
+  // appearance：v1 有 theme（要丢弃并记日志），v2 只剩 grid/expand
+  if (const auto* ap = f.Find("appearance"); ap && ap->IsObject()) {
+    if (const auto* g = ap->Find("grid"); g && g->IsString())
+      out->grid = mf::json::ToWide(g->AsString());
+    if (const auto* ex = ap->Find("expand"); ex && ex->IsString())
+      out->expand = mf::json::ToWide(ex->AsString());
+  }
+  (void)v1;   // theme 的提升要"取第一个文件夹"，在 FirstV1Theme() 里统一做（见 Load）
+  // 宽容：老文件/手写文件把 grid/expand 直接放在文件夹层（B5 之前的样例里出现过）
+  if (out->grid.empty()) {
+    if (const auto* g = f.Find("grid"); g && g->IsString()) out->grid = mf::json::ToWide(g->AsString());
+  }
+  if (out->expand.empty()) {
+    if (const auto* ex = f.Find("expand"); ex && ex->IsString())
+      out->expand = mf::json::ToWide(ex->AsString());
+  }
+
+  if (const auto* src = f.Find("source"); src && src->IsObject()) {
+    if (const auto* m = src->Find("mode"); m && m->IsString())
+      out->sourceMode = mf::json::ToWide(m->AsString());
+    if (const auto* p = src->Find("path"); p && p->IsString())
+      out->sourcePath = mf::json::ToWide(p->AsString());
+  }
+  ParseItems(f.Find("items"), out);
+  return true;
+}
+
+// v1 的每文件夹 theme 只有第一个是"权威"的（其余丢弃并记日志）
+std::wstring FirstV1Theme(const mf::json::Value& root, size_t* dropped) {
+  const mf::json::Value* arr = nullptr;
+  const mf::json::Value* single = nullptr;
+  if (const auto* fs = root.Find("folders"); fs && fs->IsArray()) arr = fs;
+  if (const auto* f = root.Find("folder"); f && f->IsObject()) single = f;
+  std::wstring theme;
+  if (arr) {
+    for (size_t i = 0; i < arr->AsArray().size(); ++i) {
+      const auto& f = arr->AsArray()[i];
+      const auto* ap = f.Find("appearance");
+      const auto* th = ap ? ap->Find("theme") : nullptr;
+      if (th && th->IsString()) {
+        if (theme.empty()) theme = mf::json::ToWide(th->AsString());
+        else ++(*dropped);
+      }
+    }
+  } else if (single) {
+    const auto* ap = single->Find("appearance");
+    const auto* th = ap ? ap->Find("theme") : nullptr;
+    if (th && th->IsString()) theme = mf::json::ToWide(th->AsString());
+  }
+  return theme;
+}
+
 }  // namespace
 
-// ---- B5：条目规范化（纯函数）----
-//   为什么需要它：`items[].order` 是磁盘上的**权威顺序**，而数组本身也可能被手改过。
-//   两种顺序一旦不一致，"顺序落盘正确"就无从判定。这里统一成唯一表示：
-//     · 稳定排序（std::stable_sort）—— order 相同的条目保持原相对次序，不引入抖动；
-//     · 重编号为 0..n-1，消除空洞（用户手工删掉中间一项后 order 会出现 3,4,5 这类洞）。
-void NormalizeItems(MiniConfig* cfg) {
-  if (!cfg) return;
-  std::stable_sort(cfg->items.begin(), cfg->items.end(),
+// ---- 规范化（纯函数）----
+void NormalizeItems(FolderConfig* folder) {
+  if (!folder) return;
+  std::stable_sort(folder->items.begin(), folder->items.end(),
                    [](const ConfigItem& a, const ConfigItem& b) { return a.order < b.order; });
-  for (size_t i = 0; i < cfg->items.size(); ++i) cfg->items[i].order = (int)i;
+  for (size_t i = 0; i < folder->items.size(); ++i) folder->items[i].order = (int)i;
+}
+
+std::wstring NextFolderId(const AppConfig& app) {
+  // g-01, g-02 …：取已有 id 里最大的数字 + 1；非 g-NN 形态的 id 不参与编号
+  int maxN = 0;
+  for (const auto& f : app.folders) {
+    if (f.id.size() > 2 && f.id[0] == L'g' && f.id[1] == L'-') {
+      const int n = _wtoi(f.id.c_str() + 2);
+      if (n > maxN) maxN = n;
+    }
+  }
+  wchar_t buf[16]{};
+  swprintf_s(buf, L"g-%02d", maxN + 1);
+  return buf;
+}
+
+std::wstring NextFolderName(const AppConfig& app) {
+  if (app.folders.empty()) return L"程序文件夹";
+  // 新建的第二个起叫「新建文件夹 2」…（1 不写数字，与资源管理器一致）
+  int n = (int)app.folders.size() + 1;
+  std::wstring candidate = L"新建文件夹" + std::to_wstring(n);
+  // 防重名（允许用户把某个文件夹就叫这个名字）
+  for (int guard = 0; guard < 1000; ++guard) {
+    bool taken = false;
+    for (const auto& f : app.folders) {
+      if (f.name == candidate) { taken = true; break; }
+    }
+    if (!taken) break;
+    ++n;
+    candidate = L"新建文件夹" + std::to_wstring(n);
+  }
+  return candidate;
+}
+
+void NormalizeAppConfig(AppConfig* app) {
+  if (!app) return;
+  if (app->folders.empty()) {
+    // 首次运行 / "空 folders" 对抗输入都收敛到这一条：补一个默认文件夹。
+    //   为什么要补而不是报错：用户删光 folders 后程序仍要能启动（不能黑屏），
+    //   而"零文件夹"在 UI 上没有任何入口可补救。
+    FolderConfig f;
+    f.id = L"g-01";
+    f.name = L"程序文件夹";
+    f.label = L"文件夹";
+    app->folders.push_back(std::move(f));
+    mf::Log::Warn(L"ConfigStore: folders 为空 → 补默认文件夹 g-01");
+  }
+  // id / name 补空、id 去重（重复 id 会让两个窗口共用同一份位置与条目）
+  for (size_t i = 0; i < app->folders.size(); ++i) {
+    FolderConfig& f = app->folders[i];
+    if (f.id.empty()) {
+      AppConfig prefix = *app;
+      prefix.folders.assign(app->folders.begin(), app->folders.begin() + (long)i);
+      f.id = NextFolderId(prefix);
+      mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] 缺 id → 补 " + f.id);
+    }
+    if (f.name.empty()) {
+      f.name = (i == 0) ? L"程序文件夹" : L"新建文件夹 " + std::to_wstring(i + 1);
+      mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] 缺 name → 补 " + f.name);
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (app->folders[j].id == f.id) {
+        AppConfig prefix = *app;
+        prefix.folders.assign(app->folders.begin(), app->folders.begin() + (long)i);
+        const std::wstring old = f.id;
+        f.id = NextFolderId(prefix);
+        mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] id 重复(" + old +
+                      L") → 改为 " + f.id);
+        break;
+      }
+    }
+  }
 }
 
 std::wstring ConfigStore::DefaultRoot() { return AppDataRoot(); }
 
+FolderConfig* ConfigStore::FindFolder(const std::wstring& id) {
+  for (auto& f : cfg.folders) {
+    if (f.id == id) return &f;
+  }
+  return nullptr;
+}
+
+FolderConfig& ConfigStore::EnsurePrimaryFolder() {
+  NormalizeAppConfig(&cfg);
+  return cfg.folders.front();
+}
+
 bool ConfigStore::Load(std::wstring* err) {
+  // 成功路径必须把上次的失败信息清掉 —— 否则调用方（和门禁的 detail 列）会读到
+  // 一条**已经过期的错误**，把"这次成功"读成"这次失败的原因"（B6 门禁实测踩到）。
+  if (err) err->clear();
   // B5：只在调用方**没有**指定路径时才回落到默认位置。
-  //   改前这里无条件覆盖 `path` —— 夹具设了 path 也会被悄悄换成真实 %APPDATA%，
-  //   于是"独立工作目录里的往返测试"实际打到了用户配置上（B5 夹具第一次跑就踩到）。
   if (path.empty()) path = DefaultRoot() + L"\\folders.json";
+
+  // B6：清理**崩溃遗留**的临时文件（folders.json.tmp.<pid>）。
+  //   为什么能做：单实例互斥保证不会有第二个写者；这些文件只可能来自上一次被强杀的进程。
+  //   不清的后果：每次崩溃在数据目录留一个几十 KB 的垃圾，长期看会被误认为"配置文件"。
+  {
+    std::wstring dir = path;
+    const size_t slash = dir.find_last_of(L"\\/");
+    dir = (slash == std::wstring::npos) ? L"." : dir.substr(0, slash);
+    WIN32_FIND_DATAW fd{};
+    HANDLE hf = FindFirstFileW((dir + L"\\folders.json.tmp.*").c_str(), &fd);
+    if (hf != INVALID_HANDLE_VALUE) {
+      do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+          const std::wstring stale = dir + L"\\" + fd.cFileName;
+          if (DeleteFileW(stale.c_str())) {
+            mf::Log::Warn(L"ConfigStore: 清理崩溃遗留的临时文件 " + stale);
+          }
+        }
+      } while (FindNextFileW(hf, &fd));
+      FindClose(hf);
+    }
+  }
+
   std::wstring text;
   ReadResult rr = ReadFileText(&text);
   if (rr == ReadResult::Missing) {
-    // 文件不存在 → 默认配置（首次运行）
     mf::Log::Info(L"ConfigStore: 无配置文件，用默认（首次运行）");
+    cfg = AppConfig{};
+    NormalizeAppConfig(&cfg);
     return true;
   }
   if (rr == ReadResult::Unreadable) {
-    // ⚠ B1 复检实测：原先"读不到"与"不存在"都返回 true + 空文本，于是
-    //   · >1MiB 的配置、被独占锁住的配置、读权限被拒的配置
-    //   都会被**当成首次运行**，接着用默认值覆盖用户配置 —— 静默数据丢失。
-    //   现在明确区分：不可读 = 失败（调用方走"用默认继续但**不要覆盖落盘**"的路径）。
+    // ⚠ B1 复检实测：原先"读不到"与"不存在"都返回 true + 空文本，于是 >1MiB / 被锁 / 无权限
+    //   的配置都会被**当成首次运行**，接着用默认值覆盖用户配置 —— 静默数据丢失。
     if (err) *err = mf::LastErrorText();
     mf::Log::Error(std::wstring(L"ConfigStore: 配置文件存在但无法读取（不视为首次运行）: ") +
                    mf::LastErrorText());
@@ -123,75 +466,96 @@ bool ConfigStore::Load(std::wstring* err) {
     return false;
   }
 
-  // schema 字段：缺失/类型错都按 2 处理（B1 只认 2）
+  int schema = 2;
   if (const auto* sc = root.Find("schema"); sc && sc->IsNumber()) {
-    cfg.schema = (int)sc->AsInt();
+    schema = (int)sc->AsInt(2);
   } else {
-    cfg.schema = 2;
+    mf::Log::Warn(L"ConfigStore: 缺 schema 字段 → 按 2 处理");
   }
-  const auto* f = root.Find("folder");
-  if (!f || !f->IsObject()) {
-    if (err) *err = L"missing 'folder' object";
+  if (schema > 2) {
+    // 高版本配置：**不得**用本版本覆盖（降级写入会丢掉新字段），明确失败
+    if (err) *err = L"配置 schema=" + std::to_wstring(schema) + L" 高于本程序支持的 2";
+    mf::Log::Error(L"ConfigStore: 配置 schema 高于本程序支持版本，拒绝载入（不覆盖）");
     return false;
   }
-  if (const auto* id = f->Find("id"); id && id->IsString()) cfg.id = mf::json::ToWide(id->AsString());
-  if (const auto* nm = f->Find("name"); nm && nm->IsString()) cfg.name = mf::json::ToWide(nm->AsString());
-  // B4k：label 字段（缺失 = 保持默认「文件夹」；显式空串 = 关闭标签）
-  if (const auto* lb = f->Find("label"); lb && lb->IsString())
-    cfg.label = mf::json::ToWide(lb->AsString());
-  if (const auto* lm = f->Find("lastMonitor"); lm && lm->IsString())
-    cfg.lastMonitor = mf::json::ToWide(lm->AsString());
 
-  cfg.positions.clear();
-  if (const auto* ps = f->Find("positions"); ps && ps->IsObject()) {
-    for (auto& [k, v] : ps->AsObject()) {
-      Position p;
-      if (JsonToPos(v, &p)) cfg.positions.emplace_back(mf::json::ToWide(k), p);
+  migratedFromV1_ = false;
+  migrationBackupPath_.clear();
+
+  const mf::json::Value* foldersV = root.Find("folders");
+  const mf::json::Value* singleV = root.Find("folder");
+
+  // schema 0/1 或"没有 folders[] 但有 folder{}"都走同一套读法：
+  //   字段级差异（monitor/x/y、appearance.theme）在 ParseFolder/MigrateV1 内部处理。
+  const bool v1 = (schema < 2) || (!foldersV && singleV);
+  if (schema < 2) {
+    // 迁移必须**先备份再写**（设计-v6 §7.1 实现纪律）。备份放在解析成功之后、任何写盘之前。
+    const std::wstring bak = path + L".bak-v1";
+    // 备份失败 = 不迁移（宁可不升级，也不能在没有退路的情况下改用户配置）
+    if (!CopyFileW(path.c_str(), bak.c_str(), TRUE)) {
+      const std::wstring e = mf::LastErrorText();
+      if (err) *err = L"v1 迁移备份失败: " + e;
+      mf::Log::Error(L"ConfigStore: v1 迁移备份失败，拒绝迁移: " + e);
+      return false;
     }
+    migrationBackupPath_ = bak;
+    migratedFromV1_ = true;
+    mf::Log::Info(L"ConfigStore: 检测到 schema=" + std::to_wstring(schema) + L"，开始 1→2 迁移（备份 " + bak + L"）");
   }
 
-  // ---- B5：items[] ----
-  //   · 字段缺失 ⇒ hasItems=false（沿用代码内置条目，纯 B1 配置照旧可用）；
-  //   · 字段存在但**不是数组** ⇒ 记 Warn、按"未配置"处理（不静默把一串垃圾当条目）；
-  //   · 数组里的元素缺 `path` 或 path 为空 ⇒ **丢弃该元素并记 Warn**（空路径条目没有任何意义，
-  //     且会让"移除引用"删到数据根上去）；
-  //   · `order` 缺失/类型错 ⇒ 用它在数组里的下标（数组顺序就是用户的意图）。
-  cfg.items.clear();
-  cfg.hasItems = false;
-  if (const auto* its = f->Find("items")) {
-    if (!its->IsArray()) {
-      mf::Log::Warn(L"ConfigStore: items 不是数组，按「未配置」处理");
-    } else {
-      cfg.hasItems = true;
-      const auto& arr = its->AsArray();
-      for (size_t i = 0; i < arr.size(); ++i) {
-        const auto& e = arr[i];
-        if (!e.IsObject()) {
-          mf::Log::Warn(L"ConfigStore: items[" + std::to_wstring(i) + L"] 不是对象，已跳过");
-          continue;
-        }
-        ConfigItem ci;
-        if (const auto* p = e.Find("path"); p && p->IsString()) ci.path = mf::json::ToWide(p->AsString());
-        if (ci.path.empty()) {
-          mf::Log::Warn(L"ConfigStore: items[" + std::to_wstring(i) + L"] 缺 path，已跳过");
-          continue;
-        }
-        if (const auto* o = e.Find("order"); o && o->IsNumber())
-          ci.order = (int)o->AsInt((long long)i);
-        else
-          ci.order = (int)i;
-        if (const auto* d = e.Find("display"); d && d->IsString()) ci.display = mf::json::ToWide(d->AsString());
-        if (const auto* ic = e.Find("icon"); ic && ic->IsString()) ci.icon = mf::json::ToWide(ic->AsString());
-        cfg.items.push_back(std::move(ci));
+  AppConfig app;
+  app.schema = 2;
+
+  if (foldersV && foldersV->IsArray()) {
+    const auto& arr = foldersV->AsArray();
+    for (size_t i = 0; i < arr.size(); ++i) {
+      FolderConfig f;
+      if (!ParseFolder(arr[i], &f, v1)) {
+        mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] 不是对象，已跳过");
+        continue;
       }
-      NormalizeItems(&cfg);
+      app.folders.push_back(std::move(f));
+    }
+  } else if (singleV && singleV->IsObject()) {
+    // B5 落盘形态（`"folder": {...}`）：升级到 B6 后**必须**还能读，
+    //   否则用户的位置与条目会在第一次启动新版本时整体丢失。
+    FolderConfig f;
+    if (ParseFolder(*singleV, &f, v1)) {
+      app.folders.push_back(std::move(f));
+      mf::Log::Warn(L"ConfigStore: 读到旧版单文件夹形态 \"folder\" → 已提升为 folders[0]");
+    }
+  } else {
+    mf::Log::Warn(L"ConfigStore: 缺 folders/folder（对抗输入）→ 用默认文件夹");
+  }
+
+  // settings：v1 迁移时 theme 取第一个文件夹的 appearance.theme（其余丢弃并记日志）
+  const mf::json::Value* sv = root.Find("settings");
+  app.settings = ParseSettings(sv);
+  if (v1) {
+    size_t dropped = 0;
+    const std::wstring t = FirstV1Theme(root, &dropped);
+    if (!t.empty()) {
+      if (t == L"dark" || t == L"light" || t == L"auto") {
+        app.settings.theme = t;
+        mf::Log::Info(L"ConfigStore: v1 迁移 —— settings.theme = \"" + t + L"\"");
+      } else {
+        mf::Log::Warn(L"ConfigStore: v1 迁移 —— appearance.theme 非法值 \"" + t + L"\" → 回落 auto");
+      }
+    }
+    if (dropped > 0) {
+      mf::Log::Info(L"ConfigStore: v1 迁移 —— 丢弃 " + std::to_wstring(dropped) +
+                    L" 个非首个文件夹的 appearance.theme（D7：主题只认全局）");
     }
   }
 
-  mf::Log::Info(std::wstring(L"ConfigStore: 已载入 ") + std::to_wstring(cfg.positions.size()) +
-                L" 个显示器位置" +
-                (cfg.hasItems ? (L"，" + std::to_wstring(cfg.items.size()) + L" 个条目")
-                              : std::wstring(L"，未配置条目（用内置默认）")));
+  NormalizeAppConfig(&app);
+  cfg = std::move(app);
+  migratedFromV1_ = v1 && (schema < 2);
+
+  mf::Log::Info(std::wstring(L"ConfigStore: 已载入 ") + std::to_wstring(cfg.folders.size()) +
+                L" 个文件夹；schema=" + std::to_wstring(cfg.schema) +
+                L"；settings.theme=" + cfg.settings.theme + L"，hotkey=" + cfg.settings.hotkey +
+                L"，autostart=" + (cfg.settings.autostart ? L"true" : L"false"));
   return true;
 }
 
@@ -233,66 +597,68 @@ ConfigStore::ReadResult ConfigStore::ReadFileText(std::wstring* out) const {
   return ReadResult::Ok;
 }
 
-// ---- B5：配置 → JSON 文本（Save / SaveAtomic 的**唯一实现**）----
-//   改前 Save 与 SaveAtomic 各抄一份同样的组装代码；B5 要往里加 items[]，
-//   若继续两处各加一份，就是 KI-105/113 同族的"两处口径各算一遍"。
-//   现在抽成这一个函数，两边都调它。
+// ---- 配置 → JSON 文本（Save / SaveAtomic 的**唯一实现**）----
 namespace {
-std::string ConfigToJsonText(const MiniConfig& cfg) {
-  mf::json::Object positions;
-  for (const auto& [mon, p] : cfg.positions) {
-    positions[mf::json::ToUtf8(mon)] = PosToJson(p);
-  }
-  mf::json::Object folder;
-  folder["id"] = mf::json::Value(mf::json::ToUtf8(cfg.id));
-  folder["name"] = mf::json::Value(mf::json::ToUtf8(cfg.name));
-  folder["label"] = mf::json::Value(mf::json::ToUtf8(cfg.label));   // B4k
-  folder["lastMonitor"] = mf::json::Value(mf::json::ToUtf8(cfg.lastMonitor));
-  folder["positions"] = mf::json::Value(std::move(positions));
+std::string ConfigToJsonText(const AppConfig& cfg) {
+  mf::json::Array folders;
+  folders.reserve(cfg.folders.size());
+  for (const auto& f : cfg.folders) {
+    mf::json::Object positions;
+    for (const auto& [mon, p] : f.positions) positions[mf::json::ToUtf8(mon)] = PosToJson(p);
 
-  // B5：items[] —— **只在 hasItems 时写出**。
-  //   为什么不是无条件写：老配置（纯 B1 形态、没有 items）若被我们无脑补一个空数组，
-  //   就等于把"未配置（用内置默认条目）"静默改写成"配置为空"，用户重启后桌面上的
-  //   程序文件夹会突然变空 —— 一次纯位置保存就能造成这种数据丢失。
-  if (cfg.hasItems) {
-    mf::json::Array arr;
-    arr.reserve(cfg.items.size());
-    for (const auto& it : cfg.items) {
-      mf::json::Object e;
-      e["path"] = mf::json::Value(mf::json::ToUtf8(it.path));
-      e["order"] = mf::json::Value(it.order);
-      e["display"] = mf::json::Value(mf::json::ToUtf8(it.display));
-      e["icon"] = mf::json::Value(mf::json::ToUtf8(it.icon));
-      arr.push_back(mf::json::Value(std::move(e)));
+    mf::json::Object appearance;
+    if (!f.grid.empty()) appearance["grid"] = mf::json::Value(mf::json::ToUtf8(f.grid));
+    if (!f.expand.empty()) appearance["expand"] = mf::json::Value(mf::json::ToUtf8(f.expand));
+
+    mf::json::Object source;
+    source["mode"] = mf::json::Value(mf::json::ToUtf8(f.sourceMode));
+    source["path"] = mf::json::Value(mf::json::ToUtf8(f.sourcePath));
+
+    mf::json::Object fo;
+    fo["id"] = mf::json::Value(mf::json::ToUtf8(f.id));
+    fo["name"] = mf::json::Value(mf::json::ToUtf8(f.name));
+    fo["label"] = mf::json::Value(mf::json::ToUtf8(f.label));
+    fo["lastMonitor"] = mf::json::Value(mf::json::ToUtf8(f.lastMonitor));
+    fo["positions"] = mf::json::Value(std::move(positions));
+    fo["appearance"] = mf::json::Value(std::move(appearance));
+    fo["source"] = mf::json::Value(std::move(source));
+
+    // items[] —— **只在 hasItems 时写出**（"未配置 ≠ 空配置"，见头文件取舍 2）
+    if (f.hasItems) {
+      mf::json::Array arr;
+      arr.reserve(f.items.size());
+      for (const auto& it : f.items) {
+        mf::json::Object e;
+        e["path"] = mf::json::Value(mf::json::ToUtf8(it.path));
+        e["order"] = mf::json::Value(it.order);
+        e["display"] = mf::json::Value(mf::json::ToUtf8(it.display));
+        e["icon"] = mf::json::Value(mf::json::ToUtf8(it.icon));
+        arr.push_back(mf::json::Value(std::move(e)));
+      }
+      fo["items"] = mf::json::Value(std::move(arr));
     }
-    folder["items"] = mf::json::Value(std::move(arr));
+    folders.push_back(mf::json::Value(std::move(fo)));
   }
 
   mf::json::Object root;
-  root["schema"] = mf::json::Value((double)cfg.schema);
-  root["folder"] = mf::json::Value(std::move(folder));
+  root["schema"] = mf::json::Value(2);
+  root["settings"] = SettingsToJson(cfg.settings);
+  root["folders"] = mf::json::Value(std::move(folders));
   return mf::json::Value(std::move(root)).Dump(true);
 }
 }  // namespace
 
 bool ConfigStore::Save(std::wstring* err) const {
   const std::string text = ConfigToJsonText(cfg);
-  // 确保目录存在
-  SHCreateDirectoryExW(nullptr, DefaultRoot().c_str(), nullptr);
-  return WriteFileAtomic(path, text, err);
+  const std::wstring target = path.empty() ? (DefaultRoot() + L"\\folders.json") : path;
+  return WriteFileAtomic(target, text, err);
 }
 
 bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string& utf8,
                                   std::wstring* err) const {
-  // ⚠⚠ B1 复检（2026-10-12）实测修复 —— 这是附录 C.2 红线⑤的直接违反项：
-  //   原实现 `Save()` 用 **CREATE_ALWAYS 直接截断目标文件**，而 `SaveAtomic()` 只是
-  //   `return Save(err)`。头文件注释却写着「原子写：临时文件 + ReplaceFile；保留 .bak」，
-  //   函数注释也声称「同目录临时文件 + MoveFileEx 替换，已经比裸写安全」——
-  //   **两句都是假的**：既没有临时文件，也没有 MoveFileEx，更没有 .bak。
-  //   后果：写一半时进程被杀 / 断电 ⇒ folders.json 被截断损坏 ⇒ 下次启动
-  //   位置丢失（正是设计-v4 §2 A5 要防的场景）。
-  //   现按红线⑤实现真正的原子写：同目录临时文件 → 写全 + FlushFileBuffers →
-  //   MoveFileEx(MOVEFILE_REPLACE_EXISTING|WRITE_THROUGH) 原子替换。
+  // 附录 C.2 红线⑤：真正的原子写 —— 同目录临时文件 → 写全 + FlushFileBuffers → 原子替换。
+  //   B6 起替换用 **ReplaceFileW**（它同时把旧版本留成 `folders.json.bak`，设计-v6 §7.1）；
+  //   目标不存在时回落 MoveFileEx（此时没有"旧版本"可备份）。
   if (target.empty()) {
     if (err) *err = L"目标路径为空（Save 前需先 Load 以确定路径）";
     return false;
@@ -301,6 +667,9 @@ bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string&
   std::wstring dir = target;
   size_t slash = dir.find_last_of(L"\\/");
   dir = (slash == std::wstring::npos) ? L"." : dir.substr(0, slash);
+  // 夹具会指向独立目录：目录不存在时先建（否则 CreateFile 直接失败，报错指向不明）
+  SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+
   wchar_t tmpName[MAX_PATH]{};
   _snwprintf_s(tmpName, _TRUNCATE, L"%s\\folders.json.tmp.%lu", dir.c_str(), GetCurrentProcessId());
   const std::wstring tmp = tmpName;
@@ -321,7 +690,16 @@ bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string&
     return false;
   }
 
-  // 原子替换：MOVEFILE_WRITE_THROUGH 确保替换本身落盘
+  const std::wstring bak = target + L".bak";
+  if (mf::FileExists(target)) {
+    if (ReplaceFileW(target.c_str(), tmp.c_str(), bak.c_str(), REPLACEFILE_IGNORE_MERGE_ERRORS,
+                     nullptr, nullptr)) {
+      return true;
+    }
+    // ReplaceFileW 失败（例如 .bak 被占用）：退到 MoveFileEx —— **丢备份但不丢数据**。
+    //   这里必须记录：静默退化会让"应有 .bak"的验收变成假绿。
+    mf::Log::Warn(std::wstring(L"ConfigStore: ReplaceFileW 失败（本次无 .bak）: ") + mf::LastErrorText());
+  }
   if (!MoveFileExW(tmp.c_str(), target.c_str(),
                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     std::wstring e = mf::LastErrorText();
@@ -332,13 +710,6 @@ bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string&
   return true;
 }
 
-bool ConfigStore::SaveAtomic(std::wstring* err) const {
-  // 现在是真原子写了（见 WriteFileAtomic 的说明）。
-  // ⚠ Save() 也走这条路，但它要先确定路径 —— 用局部变量，不在 const 方法里改成员。
-  std::wstring target = path.empty() ? (DefaultRoot() + L"\\folders.json") : path;
-  // B5：与 Save() 共用**同一个** JSON 组装实现（此前两份是各抄一份）
-  const std::string text = ConfigToJsonText(cfg);
-  return WriteFileAtomic(target, text, err);
-}
+bool ConfigStore::SaveAtomic(std::wstring* err) const { return Save(err); }
 
 }  // namespace mf

@@ -26,6 +26,11 @@ class Log {
   static void Shutdown();
 
   static void Write(LogLevel lvl, std::wstring_view msg);
+
+  // B6：当前日志文件全路径（只写控制台/未打开时为空）。
+  //   存在的理由：§7.1.1 纪律 3 要求"非法值回落**并记录原值**"，
+  //   门禁要能断言"原值真的进了日志"，而不是只断言内存里回落了。
+  static std::wstring CurrentPath();
   static void Debug(std::wstring_view msg) { Write(LogLevel::Debug, msg); }
   static void Info(std::wstring_view msg) { Write(LogLevel::Info, msg); }
   static void Warn(std::wstring_view msg) { Write(LogLevel::Warn, msg); }

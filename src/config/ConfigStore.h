@@ -1,11 +1,19 @@
 #pragma once
 // MacFolder · config/ConfigStore.h
-// B1 范围（刻意收窄）：只写「位置最小配置」—— schema 2 的 positions 映射 + lastMonitor。
-// **B5 扩围（2026-10-17）**：补 `items[]` 的读写（A2/A11/A14/A15 的"落盘正确"都挂在它上面，
-//   见 B5 卡「落盘顺序」与设计-v6 §7.1）。**刻意仍然不做**、留给 B6 的：
-//   · `settings` 全字段（KI-038）· `schema 1→2` 迁移（KI-032）· 多文件夹 `folders[]`。
+// 口径演进：
+//   B1  只写「位置最小配置」（schema 2 的 positions 映射 + lastMonitor）。
+//   B5  补 `items[]`（A2/A11/A14/A15 的"落盘正确"挂在它上面）。
+//   **B6（2026-10-21）补齐全量**：`settings` 十字段（设计-v6 §7.1.1 唯一口径）+ 多文件夹
+//        `folders[]` + `schema 1→2` 迁移（KI-032）+ 原子写保留 `folders.json.bak`。
+//
+// 两处**刻意的取舍**（施工期踩过/审计过的坑，不要"顺手改回去"）：
+//   1. 兼容 B5 写出的 `"folder": {...}` 单数形态：B5 已实际落盘过这种文件，
+//      若不兼容，升级到 B6 后用户的位置与条目会**整体丢失**（静默）。读侧容忍、写侧只写 `folders[]`。
+//   2. `hasItems` 语义不变：`items` 字段缺失 ⇒ "未配置（用内置默认条目）"；
+//      只有**显式写过** items 才按配置为准。否则一次纯位置保存就能把面板条目清空。
 
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
@@ -17,7 +25,7 @@ struct Position {
   int y = 0;
 };
 
-// B5：一个条目。字段对齐设计-v6 §7.1 的 `items[]` 元素：
+// 一个条目。字段对齐设计-v6 §7.1 的 `items[]` 元素：
 //   { "path": "…", "order": 0, "display": "", "icon": "" }
 //   注：磁盘上 **`order` 是权威顺序**（A11「顺序落盘正确」按它判），`items` 数组顺序只用于
 //   稳定输出；两者在 Save 时由 `NormalizeItems()` 强制一致（order = 0..n-1，数组按 order 排）。
@@ -28,44 +36,97 @@ struct ConfigItem {
   std::wstring icon;      // 覆盖图标路径（空 = 从 path 取）
 };
 
-// B1 的配置模型：单文件夹 + 每显示器位置（+ B5 的条目表）
-struct MiniConfig {
-  int schema = 2;
+// ---------------------------------------------------------------------------
+// B6：全局 settings（**10 字段，设计-v6 §7.1.1 是唯一口径**）
+// ---------------------------------------------------------------------------
+// ⚠ "写而不读"标注（设计-v6 §7.1.1 纪律 2 / §7.11 纪律 3）——**禁止**把"字段能存"读成"已生效"：
+//   · theme          → 待 **B7b**（主题渲染）
+//   · glassStrength  → 待 **B7a-2**（材质链）；单位 0–1，UI 滑块 0–100 的换算只在 UI 层
+//   · coexistWarn    → 随 **F20 缓议**预留
+//   · portable       → 随 **F13 缓议**预留（B6 不切数据根，见 DataRoot()）
+//   · onboardingDone → 随 **F10 缓议**预留
+// 真正在 B6 起生效的：expand / grid（新建文件夹默认值）/ collapseAfterLaunch / hotkey / autostart。
+struct Settings {
+  std::wstring theme = L"auto";              // dark | light | auto
+  double glassStrength = 0.5;                // 0–1 归一化
+  std::wstring expand = L"down";             // down | right
+  std::wstring grid = L"3x3";                // 3x3 | 4x4 | 5x4（仅新建文件夹默认值）
+  bool collapseAfterLaunch = false;          // D20：默认不收起
+  std::wstring hotkey = L"Ctrl+Alt+Space";   // D15
+  bool coexistWarn = true;                   // 写而不读（F20 缓议）
+  bool portable = false;                     // 写而不读（F13 缓议）
+  bool onboardingDone = false;               // 写而不读（F10 缓议）
+  bool autostart = false;                    // D4：默认关，开启需用户单独同意
+};
+
+// 一个文件夹（原 B1/B5 的 MiniConfig —— 那实际上是"单文件夹"配置。
+//   B6 起它只是 AppConfig 的一个元素，**不再持有 schema 字段**）。
+struct FolderConfig {
   std::wstring id = L"g-01";
   std::wstring name = L"程序文件夹";
   // B4k（D23）：收起态块底部标签（用户可自定义；空 = 不显示标签）。
-  //   默认「文件夹」——与用户截图观感一致（块下有名字）。--label=xxx 可覆盖。
   std::wstring label = L"文件夹";
-  std::wstring lastMonitor;                       // \\.\DISPLAY1
-  std::vector<std::pair<std::wstring, Position>> positions;  // (monitor-id, pos)
-  // B5：条目表。**空 vector = 未配置**（沿用 B1 的代码内置条目，见 main.cpp）；
-  //   一旦配置里出现过 items（哪怕是显式的空数组），`hasItems = true` 表示"以配置为准"。
+  std::wstring lastMonitor;                                  // \\.\DISPLAY1
+  std::vector<std::pair<std::wstring, Position>> positions;   // (monitor-id, pos)
+  // 每文件夹可覆盖项（设计-v6 §7.1：appearance 只剩 grid / expand，FD-06）。
+  //   空串 = 跟随全局 settings（D1/D2 的"全局默认 + 每文件夹覆盖"）。
+  std::wstring grid;
+  std::wstring expand;
+  // 数据源（设计-v6 §7.1）：owned = 程序管理的隐藏目录；mirror = 镜像真实文件夹（D3 = v1 不做切换）
+  std::wstring sourceMode = L"owned";
+  std::wstring sourcePath;
+  // **空 vector = 未配置**（沿用代码内置条目，见 main.cpp）；hasItems = true 表示"以配置为准"。
   std::vector<ConfigItem> items;
   bool hasItems = false;
 };
 
-// B5：把 items 规范化到"order = 0..n-1、数组按 order 升序、order 相同时保持原相对次序"。
-//   纯函数（无 IO），供 Save 与测试共用 —— 断言与产品走**同一份实现**（KI-102 纪律）。
-void NormalizeItems(MiniConfig* cfg);
+// 顶层配置（schema 2）
+struct AppConfig {
+  int schema = 2;
+  Settings settings;
+  std::vector<FolderConfig> folders;
+};
+
+// 把 items 规范化到"order = 0..n-1、数组按 order 升序、order 相同时保持原相对次序"。
+//   纯函数（无 IO），供 Save 与测试共用 —— 断言与产品走**同一份**实现（KI-102 纪律）。
+void NormalizeItems(FolderConfig* folder);
+
+// B6：配置级规范化（纯函数）——
+//   · `folders` 为空 ⇒ 补一个默认文件夹（g-01）：
+//       首次运行 / 对抗性输入 "空 folders" 都靠这一处收敛（KI-032 门禁 0 的第三类）；
+//   · id 为空 ⇒ 按序号补 `g-NN`；id 重复 ⇒ 后者改号（避免多文件夹互相覆盖位置）；
+//   · name 为空 ⇒ 补 `程序文件夹 N`。
+void NormalizeAppConfig(AppConfig* app);
+
+// 新建文件夹的 id / 名字（纯函数；产品与夹具共用同一实现）
+std::wstring NextFolderId(const AppConfig& app);
+std::wstring NextFolderName(const AppConfig& app);
 
 class ConfigStore {
  public:
-  // 数据根：%APPDATA%\MacFolder\（D8）；portable 归 B6
+  // 数据根：%APPDATA%\MacFolder\（D8）
+  //   ⚠ `settings.portable` 在 B6 **只落盘不生效**（F13 缓议）：数据根仍恒为 %APPDATA%。
+  //     要做便携模式必须同时改这里与 exe 同目录解析，属另立批次。
   static std::wstring DefaultRoot();
 
-  // 读：文件不存在 → 返回默认（不算错误）；JSON 坏 → 返回 false 并在 err 里给位置
-  //   B5 起：若调用方已**显式**设置过 `path`，Load 尊重它（夹具要能指向独立工作目录）；
-  //   未设置时仍回落到 %APPDATA%\MacFolder\folders.json（B1 语义不变）。
+  // 读：文件不存在 → 返回默认（不算错误）；JSON 坏 → 返回 false 并在 err 里给位置。
+  //   若调用方已**显式**设置过 `path`，Load 尊重它（夹具要能指向独立工作目录）。
+  //   schema 1 → 2 迁移在 Load 内完成（先复制 `folders.json.bak-v1`），迁移后**不自动写盘**：
+  //   写盘所有权留在调用方（main 在 allowSave 时才 SaveAtomic）。
   bool Load(std::wstring* err = nullptr);
   bool Save(std::wstring* err = nullptr) const;
-
-  // 原子写：同目录临时文件 → 写全 + FlushFileBuffers → MoveFileEx 原子替换。
-  //   （B1 复检修正：原实现名为 Atomic、实为 CREATE_ALWAYS 直接截断目标文件，
-  //     写一半时进程被杀/断电会损坏 folders.json —— 违反附录 C.2 红线⑤，
-  //     也是设计-v4 §2 A5「强杀进程后位置零丢失」要防的场景。）
   bool SaveAtomic(std::wstring* err = nullptr) const;
 
-  MiniConfig cfg;
+  // B6：本次 Load 是否发生了 1→2 迁移（KI-032 的证据项）
+  bool migratedFromV1() const { return migratedFromV1_; }
+  // 迁移前的备份路径（未迁移时为空）
+  std::wstring migrationBackupPath() const { return migrationBackupPath_; }
+
+  FolderConfig* FindFolder(const std::wstring& id);
+  // 空配置补默认文件夹（内部走 NormalizeAppConfig）
+  FolderConfig& EnsurePrimaryFolder();
+
+  AppConfig cfg;
   std::wstring path;  // 完整文件路径
 
  private:
@@ -77,9 +138,12 @@ class ConfigStore {
   // 不叫 ReadFile：那是 Win32 API 名，会与 ::ReadFile 冲突（B1 实测踩过）
   ReadResult ReadFileText(std::wstring* out) const;
 
-  // 真正的"临时文件 + MoveFileEx 原子替换"实现（附录 C.2 红线⑤）
+  // 真正的"临时文件 + 原子替换"实现（附录 C.2 红线⑤）
   bool WriteFileAtomic(const std::wstring& target, const std::string& utf8,
                        std::wstring* err) const;
+
+  bool migratedFromV1_ = false;
+  std::wstring migrationBackupPath_;
 };
 
 }  // namespace mf

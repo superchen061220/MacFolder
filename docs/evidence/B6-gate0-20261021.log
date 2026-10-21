@@ -1,0 +1,24 @@
+# B6 门禁 0（负向证明：故意破坏期望/数据，必须报红且 exit=2）
+# 时间: 2026-10-21 15:50
+# 说明：exit 取 exe 自身退出码（PIPESTATUS[0]），不是管道末端的 grep
+
+=== --test-config-break
+2026-10-21 15:50:10.573 [INF] test-config 开始，输出目录: C:/Users/19155/Desktop/MacFolder/build/gate0-out（破坏模式）
+2026-10-21 15:50:10.687 [INF] [b6] FAIL S1 settings 十字段缺省值 theme=auto glass=0.500 expand=down grid=3x3 collapse=0 hotkey=Ctrl+Alt+Space coexist=1 portable=0 onboard=0 autostart=0
+2026-10-21 15:50:11.750 [INF] test-config 结束: checks=47 fail=1
+exit=2
+
+=== --test-app-break
+2026-10-21 15:50:12.042 [INF] test-app 开始，输出目录: C:/Users/19155/Desktop/MacFolder/build/gate0-out（破坏模式）
+2026-10-21 15:50:12.537 [INF] [b6] FAIL KI-039 破坏模式：托盘第 6 项应为 "退出" 
+2026-10-21 15:50:12.731 [INF] test-app 结束: checks=36 fail=1
+exit=2
+
+=== --test-crash-break
+2026-10-21 15:50:12.985 [INF] test-crash 开始，输出目录: C:/Users/19155/Desktop/MacFolder/build/gate0-out（破坏模式）
+2026-10-21 15:50:13.995 [WRN] [b6] 破坏模式：已把配置截断成半截
+2026-10-21 15:50:14.023 [INF] [b6] FAIL A5 第 10 次强杀后可解析且字段完整 line 17 col 19: expected ',' or '}'
+2026-10-21 15:50:14.038 [INF] [b6] FAIL A5 10 次全部存活 9/10
+2026-10-21 15:50:14.087 [INF] test-crash 结束: checks=12 fail=2
+exit=2
+

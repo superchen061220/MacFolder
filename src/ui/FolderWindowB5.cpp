@@ -81,6 +81,11 @@ bool LooksExecutable(const std::wstring& path) {
 void FolderWindow::SetModel(std::vector<b5::Item> items, const std::wstring& ownedRoot) {
   model_ = std::move(items);
   ownedRoot_ = ownedRoot;
+  // B6：「排序方式 → 按添加顺序」要有"添加顺序"可回退。这里记一份**路径快照**，
+  //   不依赖 item 的其它字段（重命名不该打乱它）。
+  addedOrder_.clear();
+  addedOrder_.reserve(model_.size());
+  for (const auto& m : model_) addedOrder_.push_back(m.path);
   b5::RefreshMissing(&model_);   // A7：目标已丢失的条目标灰显
   RebuildRenderItemsFromModel();
   RelayoutAndRedraw();
@@ -844,6 +849,131 @@ void FolderWindow::simulateDragOutCopyForTest(int cell, const std::wstring& dest
   undo_.Push(std::move(ur));
   Log::Info(L"B5 拖出完成（复制语义，夹具）：条目保留；提示= " +
             b5::DragOutToast(b5::DropEffect::Copy, destPath));
+}
+
+// ===========================================================================
+// B6：面板级右键菜单（设计-v6 §3 冻结 7 项）
+//   与条目菜单刻意分开：条目菜单的 id 是 1..6，面板菜单用 201+，
+//   避免"同一个 id 在两个菜单里含义不同"这类静默误判。
+// ===========================================================================
+const std::vector<std::wstring>& FolderWindow::PanelMenuLabels() {
+  // 项与项序 = 设计-v6 §3 冻结清单（"排序方式"在真实菜单里是子菜单，这里记顶层文案）
+  static const std::vector<std::wstring> kLabels = {
+      L"展开/收起", L"新建程序文件夹", L"重命名", L"排序方式", L"打开数据文件夹", L"设置", L"退出",
+  };
+  return kLabels;
+}
+
+int FolderWindow::ShowPanelMenu() {
+  if (injectedPanelChoice_ != -2) {   // 夹具注入：不弹真实菜单
+    const int id = injectedPanelChoice_;
+    injectedPanelChoice_ = -2;
+    return id;
+  }
+  if (!hwnd_) return kPanelMenuNone;
+
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return kPanelMenuNone;
+  HMENU sort = CreatePopupMenu();
+  if (sort) {
+    AppendMenuW(sort, MF_STRING, kPanelMenuSortByName, L"按名称");
+    AppendMenuW(sort, MF_STRING, kPanelMenuSortByAdded, L"按添加顺序");
+  }
+
+  const auto& labels = PanelMenuLabels();
+  AppendMenuW(menu, MF_STRING, kPanelMenuToggle, labels[0].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuNewFolder, labels[1].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuRenameFolder, labels[2].c_str());
+  if (sort) {
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)sort, labels[3].c_str());
+  } else {
+    AppendMenuW(menu, MF_STRING, kPanelMenuSortByName, labels[3].c_str());
+  }
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kPanelMenuOpenData, labels[4].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuSettings, labels[5].c_str());
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kPanelMenuExit, labels[6].c_str());
+
+  POINT pt{};
+  GetCursorPos(&pt);
+  const int cmd = (int)TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN,
+                                       pt.x, pt.y, hwnd_, nullptr);
+  // 子菜单句柄随父菜单销毁；不要单独 DestroyMenu（会二次释放）
+  DestroyMenu(menu);
+  Log::Info(L"B6 面板菜单：选择 id=" + std::to_wstring(cmd));
+  return cmd == 0 ? kPanelMenuNone : cmd;
+}
+
+void FolderWindow::SortModel(bool byName) {
+  if (model_.empty()) return;
+
+  // 记撤销：排序也是一次重排（A14 的"逐步还原"不能因为换了个入口就断链）
+  b5::ReorderRecord rec;
+  for (size_t i = 0; i < model_.size(); ++i) {
+    b5::ItemSnapshot s;
+    s.item = model_[i];
+    s.index = (int)i;
+    rec.before.push_back(s);
+  }
+
+  if (byName) {
+    std::stable_sort(model_.begin(), model_.end(), [](const b5::Item& a, const b5::Item& b) {
+      std::wstring an = b5::DisplayNameFor(a);
+      std::wstring bn = b5::DisplayNameFor(b);
+      for (auto& c : an) c = (wchar_t)towlower(c);
+      for (auto& c : bn) c = (wchar_t)towlower(c);
+      return an < bn;
+    });
+  } else {
+    // 按添加顺序 = 进入窗口时的路径快照；后加入的条目（不在快照里）稳定排在末尾
+    auto rank = [this](const std::wstring& path) {
+      for (size_t i = 0; i < addedOrder_.size(); ++i) {
+        if (addedOrder_[i] == path) return (int)i;
+      }
+      return (int)addedOrder_.size() + 1000;
+    };
+    std::stable_sort(model_.begin(), model_.end(), [&rank](const b5::Item& a, const b5::Item& b) {
+      return rank(a.path) < rank(b.path);
+    });
+  }
+
+  b5::UndoRecord ur;
+  ur.kind = b5::UndoKind::Reorder;
+  ur.reorder = std::move(rec);
+  ur.label = byName ? L"按名称排序" : L"按添加顺序排序";
+  undo_.Push(std::move(ur));
+
+  ApplyModelAndPersist(ur.label);
+}
+
+bool FolderWindow::InvokePanelMenuItem(int id) {
+  lastPanelMenuAction_ = id;
+  switch (id) {
+    case kPanelMenuToggle:
+      ToggleExpand();
+      return true;
+    case kPanelMenuSortByName:
+      SortModel(true);
+      return true;
+    case kPanelMenuSortByAdded:
+      SortModel(false);
+      return true;
+    case kPanelMenuNewFolder:
+    case kPanelMenuRenameFolder:
+    case kPanelMenuOpenData:
+    case kPanelMenuSettings:
+    case kPanelMenuExit:
+      // 需要配置/系统目录/另一个窗口 ⇒ 交给 main（这里只负责"选中了哪一项"）
+      if (panelMenu_) {
+        panelMenu_(id);
+        return true;
+      }
+      Log::Warn(L"B6 面板菜单：未安装面板菜单钩子，动作 " + std::to_wstring(id) + L" 无人处理");
+      return false;
+    default:
+      return false;
+  }
 }
 
 }  // namespace mf

@@ -1,0 +1,156 @@
+#include "common/Hotkey.h"
+
+#include <vector>
+
+namespace mf {
+namespace {
+
+std::wstring Trim(std::wstring_view s) {
+  size_t b = 0, e = s.size();
+  while (b < e && (s[b] == L' ' || s[b] == L'\t')) ++b;
+  while (e > b && (s[e - 1] == L' ' || s[e - 1] == L'\t')) --e;
+  return std::wstring(s.substr(b, e - b));
+}
+
+std::wstring Lower(std::wstring_view s) {
+  std::wstring out(s);
+  for (auto& c : out) c = (wchar_t)towlower(c);
+  return out;
+}
+
+// 主键名表（规范化后大写，与 keyName 一致）
+struct KeyRow {
+  const wchar_t* name;
+  UINT vk;
+};
+const KeyRow kKeys[] = {
+    {L"SPACE", VK_SPACE},       {L"TAB", VK_TAB},
+    {L"ESC", VK_ESCAPE},        {L"ESCAPE", VK_ESCAPE},
+    {L"ENTER", VK_RETURN},      {L"RETURN", VK_RETURN},
+    {L"BACKSPACE", VK_BACK},    {L"DELETE", VK_DELETE},
+    {L"INSERT", VK_INSERT},     {L"HOME", VK_HOME},
+    {L"END", VK_END},           {L"PAGEUP", VK_PRIOR},
+    {L"PAGEDOWN", VK_NEXT},     {L"UP", VK_UP},
+    {L"DOWN", VK_DOWN},         {L"LEFT", VK_LEFT},
+    {L"RIGHT", VK_RIGHT},       {L"PRINTSCREEN", VK_SNAPSHOT},
+    {L"PAUSE", VK_PAUSE},       {L"←", VK_LEFT},
+    {L"→", VK_RIGHT},           {L"↑", VK_UP},
+    {L"↓", VK_DOWN},
+};
+
+bool KeyFromName(const std::wstring& raw, UINT* vk, std::wstring* canon) {
+  const std::wstring up = Lower(raw);
+  std::wstring upper;
+  upper.reserve(up.size());
+  for (wchar_t c : up) upper.push_back((wchar_t)towupper(c));
+
+  for (const auto& k : kKeys) {
+    if (upper == k.name) {
+      *vk = k.vk;
+      *canon = upper;
+      return true;
+    }
+  }
+  // F1–F24
+  if (upper.size() >= 2 && upper[0] == L'F') {
+    const int n = _wtoi(upper.c_str() + 1);
+    if (n >= 1 && n <= 24) {
+      *vk = (UINT)(VK_F1 + n - 1);
+      *canon = L"F" + std::to_wstring(n);
+      return true;
+    }
+  }
+  // A–Z / 0–9（单字符）
+  if (upper.size() == 1) {
+    const wchar_t c = upper[0];
+    if (c >= L'A' && c <= L'Z') {
+      *vk = (UINT)c;
+      *canon = upper;
+      return true;
+    }
+    if (c >= L'0' && c <= L'9') {
+      *vk = (UINT)c;
+      *canon = upper;
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+HotkeySpec ParseHotkey(std::wstring_view text) {
+  HotkeySpec out;
+  const std::wstring whole = Trim(text);
+  if (whole.empty()) return out;
+
+  std::vector<std::wstring> parts;
+  size_t start = 0;
+  while (true) {
+    const size_t p = whole.find(L'+', start);
+    parts.push_back(Trim(whole.substr(start, p == std::wstring::npos ? std::wstring::npos : p - start)));
+    if (p == std::wstring::npos) break;
+    start = p + 1;
+  }
+  if (parts.size() < 2) return out;   // 裸键拒绝
+
+  std::wstring canonKey;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    const std::wstring low = Lower(parts[i]);
+    const bool isLast = (i + 1 == parts.size());
+    if (low == L"ctrl" || low == L"control") {
+      if (isLast) return out;
+      out.mods |= MOD_CONTROL;
+    } else if (low == L"alt") {
+      if (isLast) return out;
+      out.mods |= MOD_ALT;
+    } else if (low == L"shift") {
+      if (isLast) return out;
+      out.mods |= MOD_SHIFT;
+    } else if (low == L"win") {
+      if (isLast) return out;
+      out.mods |= MOD_WIN;
+    } else {
+      if (!isLast) return out;   // 主键必须在最后
+      if (!KeyFromName(parts[i], &out.vk, &canonKey)) return out;
+    }
+  }
+  if (out.mods == 0 || out.vk == 0) return out;
+  // MOD_NOREPEAT：按住不连发（一次按下只呼出/隐藏一次）
+  out.mods |= MOD_NOREPEAT;
+  out.ok = true;
+  return out;
+}
+
+std::wstring FormatHotkey(const HotkeySpec& spec) {
+  if (!spec.ok) return L"";
+  std::wstring out;
+  auto add = [&out](const wchar_t* s) {
+    if (!out.empty()) out += L"+";
+    out += s;
+  };
+  if (spec.mods & MOD_CONTROL) add(L"Ctrl");
+  if (spec.mods & MOD_ALT) add(L"Alt");
+  if (spec.mods & MOD_SHIFT) add(L"Shift");
+  if (spec.mods & MOD_WIN) add(L"Win");
+
+  const UINT vk = spec.vk;
+  std::wstring key;
+  if (vk >= VK_F1 && vk <= VK_F24) {
+    key = L"F" + std::to_wstring(vk - VK_F1 + 1);
+  } else if ((vk >= L'A' && vk <= L'Z') || (vk >= L'0' && vk <= L'9')) {
+    key.assign(1, (wchar_t)vk);
+  } else {
+    for (const auto& k : kKeys) {
+      if (k.vk == vk) {
+        key = k.name;
+        break;
+      }
+    }
+  }
+  if (key.empty()) return L"";
+  add(key.c_str());
+  return out;
+}
+
+}  // namespace mf

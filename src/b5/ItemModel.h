@@ -66,9 +66,9 @@ std::vector<Item> BuildItems(const std::vector<std::wstring>& paths);
 // ---- 配置互转 ----
 // 读：配置里的 items（按 order 已排好）→ 运行期条目。
 //   注意 ownedCopy / origin 由 ownedRoot 前缀推断（磁盘格式里不冗余存这两项）。
-std::vector<Item> FromConfig(const MiniConfig& cfg, const std::wstring& ownedRoot);
+std::vector<Item> FromConfig(const FolderConfig& cfg, const std::wstring& ownedRoot);
 // 写：运行期条目 → 配置（order = 0..n-1）。
-void ToConfig(const std::vector<Item>& items, MiniConfig* cfg);
+void ToConfig(const std::vector<Item>& items, FolderConfig* cfg);
 
 // 判断 path 是否位于 ownedRoot 之下（大小写不敏感、且必须是组件边界，防 "C:\ownedX" 误判）
 bool IsUnderRoot(const std::wstring& path, const std::wstring& root);

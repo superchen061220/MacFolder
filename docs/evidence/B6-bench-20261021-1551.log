@@ -1,0 +1,67 @@
+# 证据: B6-bench
+命令: pwsh -NoProfile -File tools/bench.ps1 -Seconds 20 -Tag B6
+环境: PowerShell 7.6.7 / Microsoft Windows 11 专业工作站版 Insider Preview
+时间: 2026-10-21 15:51
+--- 原始输出开始 ---
+## 帧时（A3 初测）
+test-widget exit=0
+widget 自证: checks=260 fail=0
+  OK   帧时统计已采集
+  OK   超预算帧比例 < 20%（开发机负载放宽）  over=0/27
+
+## CPU / 工作集（A4 初测，3 文件夹 × 30 项，采样 20s × 2 工况）
+夹具: C:\Users\19155\AppData\Local\Temp\mf-bench-fix-53d2c844\folders.json（3 文件夹 × 30 项）
+
+### 工况: 收起态
+  t=1ms ws=42.36MB cpuMs=406.2
+  t=1026ms ws=42.36MB cpuMs=406.2
+  t=2043ms ws=42.36MB cpuMs=406.2
+  t=3057ms ws=42.36MB cpuMs=406.2
+  t=4071ms ws=42.36MB cpuMs=406.2
+  t=5085ms ws=42.36MB cpuMs=406.2
+  t=6101ms ws=42.36MB cpuMs=406.2
+  t=7117ms ws=42.36MB cpuMs=406.2
+  t=8127ms ws=42.36MB cpuMs=406.2
+  t=9146ms ws=42.36MB cpuMs=406.2
+  t=10160ms ws=42.36MB cpuMs=406.2
+  t=11172ms ws=42.36MB cpuMs=406.2
+  t=12182ms ws=42.36MB cpuMs=406.2
+  t=13190ms ws=42.36MB cpuMs=406.2
+  t=14208ms ws=42.36MB cpuMs=406.2
+  t=15224ms ws=42.36MB cpuMs=406.2
+  t=16235ms ws=42.36MB cpuMs=406.2
+  t=17251ms ws=42.36MB cpuMs=406.2
+  t=18263ms ws=42.36MB cpuMs=406.2
+  t=19278ms ws=42.36MB cpuMs=406.2
+  汇总[收起态]: 采样 20.3s · CPU 均值 0% · 工作集峰值 42.36 MB
+  A4[收起态]: CPU 在预算内（<0.5%）
+  注意[收起态]: 工作集超过 A4 预算 40MB
+
+### 工况: 展开态
+  t=0ms ws=45.09MB cpuMs=468.8
+  t=1019ms ws=45.09MB cpuMs=468.8
+  t=2030ms ws=45.09MB cpuMs=468.8
+  t=3040ms ws=45.09MB cpuMs=468.8
+  t=4054ms ws=45.09MB cpuMs=468.8
+  t=5073ms ws=45.09MB cpuMs=468.8
+  t=6081ms ws=45.09MB cpuMs=468.8
+  t=7094ms ws=45.09MB cpuMs=468.8
+  t=8111ms ws=45.09MB cpuMs=468.8
+  t=9130ms ws=45.09MB cpuMs=468.8
+  t=10135ms ws=45.09MB cpuMs=468.8
+  t=11141ms ws=45.09MB cpuMs=468.8
+  t=12153ms ws=45.09MB cpuMs=468.8
+  t=13164ms ws=45.09MB cpuMs=468.8
+  t=14180ms ws=45.09MB cpuMs=468.8
+  t=15196ms ws=45.09MB cpuMs=468.8
+  t=16212ms ws=45.09MB cpuMs=468.8
+  t=17231ms ws=45.09MB cpuMs=468.8
+  t=18250ms ws=45.09MB cpuMs=468.8
+  t=19261ms ws=45.09MB cpuMs=468.8
+  汇总[展开态]: 采样 20.3s · CPU 均值 0% · 工作集峰值 45.09 MB
+  A4[展开态]: CPU 在预算内（<0.5%）
+  注意[展开态]: 工作集超过 A4 预算 40MB
+--- 原始输出结束 ---
+结论: pass（采样完成；A3/A4 的**结论**以干净环境复测为准，本脚本只负责把数采回来）
+允许差异区域: CPU / 工作集随机器负载变化，不设跨机器一致的期望值
+已知限制: 帧时数据来自 test-widget 自证（动画期间）；常驻进程的空转 CPU 受本机负载影响

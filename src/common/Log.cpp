@@ -13,6 +13,7 @@ namespace {
 std::mutex g_mu;
 FILE* g_file = nullptr;
 bool g_ownFile = false;
+std::wstring g_path;   // 当前日志文件全路径（B6 门禁断言"原值已记录"要用）
 
 const wchar_t* LevelTag(LogLevel lvl) {
   switch (lvl) {
@@ -144,6 +145,12 @@ void Log::EnsureFile() {
   }
   g_file = _wfsopen(path.c_str(), L"ab", _SH_DENYWR);
   g_ownFile = (g_file != nullptr);
+  g_path = g_ownFile ? path : std::wstring();
+}
+
+std::wstring Log::CurrentPath() {
+  std::lock_guard lk(g_mu);
+  return g_path;
 }
 
 std::wstring Widen(std::string_view s) {

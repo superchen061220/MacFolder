@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 # bench.ps1 —— B4 产出的性能采样夹具（批次计划 B4 卡片：`tools/bench.ps1`）
 # 用法：pwsh -NoProfile -File tools/bench.ps1 [-Seconds 5] [-Tag b4]
 # 退出码：0 = 采样完成；2 = 目标进程没起来（无法采样）
@@ -62,18 +62,64 @@ if (Test-Path -LiteralPath $wrep) {
 }
 Remove-Item $o, $e2 -Force -ErrorAction SilentlyContinue
 
-# ---------- ② CPU / 工作集（A4 初测）：常驻进程采样 ----------
+# ---------- ② CPU / 工作集（A4 初测）：**3 文件夹 × 30 项**，分收起态/展开态 ----------
+# B6 增补：A4 原文要求 3 文件夹 × 30 项，且 v5 起必须分两种工况写证据（R6-08/KI-038）。
+#   为什么用 --config 指向临时夹具：不能拿用户真实配置做采样（数量与内容都不可控）。
 Emit ''
-Emit "## CPU / 工作集（A4 初测，采样 ${Seconds}s）"
-$o2 = Join-Path $env:TEMP ('mf-bench-app-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
-$app = Start-Process -FilePath $exe -PassThru -RedirectStandardOutput $o2
-Start-Sleep -Milliseconds 1200     # 等首绘与托盘就绪
-if ($app.HasExited) {
-  Emit 'FAIL 常驻进程启动即退出（可能已有实例占用单实例互斥）'
-} else {
-  $samples = @()
+Emit "## CPU / 工作集（A4 初测，3 文件夹 × 30 项，采样 ${Seconds}s × 2 工况）"
+
+$fixtureDir = Join-Path $env:TEMP ('mf-bench-fix-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $fixtureDir -Force | Out-Null
+$fixture = Join-Path $fixtureDir 'folders.json'
+
+# 30 个**真实存在**的条目（图标解析走产品同一条路径；不用不存在的路径，否则测的是失败分支）
+$sys = Join-Path $env:WINDIR 'System32'
+$pool = @(Get-ChildItem -LiteralPath $sys -Filter *.exe -ErrorAction SilentlyContinue |
+          Sort-Object Name | Select-Object -First 30 -ExpandProperty FullName)
+if ($pool.Count -lt 30) {
+  Emit ("WARN 系统目录里只找到 {0} 个 exe，夹具条目数会不足 30" -f $pool.Count)
+}
+$folders = @()
+for ($f = 0; $f -lt 3; $f++) {
+  $items = @()
+  for ($i = 0; $i -lt $pool.Count; $i++) {
+    $items += [ordered]@{ path = $pool[$i]; order = $i; display = ""; icon = "" }
+  }
+  $folders += [ordered]@{
+    id = ("g-0{0}" -f ($f + 1))
+    name = ("采样文件夹 {0}" -f ($f + 1))
+    label = ("采样 {0}" -f ($f + 1))
+    lastMonitor = '\\.\DISPLAY1'
+    positions = @{ '\\.\DISPLAY1' = @{ x = (200 + $f * 220); y = 260 } }
+    appearance = @{ grid = '5x4'; expand = 'down' }
+    source = @{ mode = 'owned'; path = '' }
+    items = $items
+  }
+}
+$cfgObj = [ordered]@{
+  schema = 2
+  settings = [ordered]@{
+    theme = 'auto'; glassStrength = 0.5; expand = 'down'; grid = '5x4'
+    collapseAfterLaunch = $false; hotkey = 'Ctrl+Alt+Space'; coexistWarn = $true
+    portable = $false; onboardingDone = $false; autostart = $false
+  }
+  folders = $folders
+}
+[IO.File]::WriteAllText($fixture, ($cfgObj | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+Emit ("夹具: {0}（3 文件夹 × {1} 项）" -f $fixture, $pool.Count)
+
+function Sample-Condition([string]$name, [string[]]$extraArgs) {
+  Emit ''
+  Emit ("### 工况: {0}" -f $name)
+  $o = Join-Path $env:TEMP ('mf-bench-' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.txt')
+  $argList = @(('--config=' + $fixture)) + $extraArgs
+  $app = Start-Process -FilePath $exe -ArgumentList $argList -PassThru -RedirectStandardOutput $o
+  # 90 个条目要提图标，首绘比单文件夹慢；给 4s 预热，避免把启动成本算进"空闲"
+  Start-Sleep -Seconds 4
+  if ($app.HasExited) { Emit 'FAIL 常驻进程启动即退出（单实例互斥或配置载入失败）'; Remove-Item $o -Force -ErrorAction SilentlyContinue; return }
   $cpu1 = (Get-Process -Id $app.Id).TotalProcessorTime
   $t1 = Get-Date
+  $samples = @()
   for ($i = 0; $i -lt $Seconds; $i++) {
     $pr = Get-Process -Id $app.Id -ErrorAction SilentlyContinue
     if (-not $pr) { break }
@@ -85,21 +131,23 @@ if ($app.HasExited) {
     Start-Sleep -Milliseconds 1000
   }
   $cpu2 = (Get-Process -Id $app.Id -ErrorAction SilentlyContinue).TotalProcessorTime
-  $t2 = Get-Date
-  $wall = ($t2 - $t1).TotalSeconds
+  $wall = ((Get-Date) - $t1).TotalSeconds
   $cpuPct = if ($wall -gt 0) { [math]::Round((($cpu2 - $cpu1).TotalMilliseconds / 1000.0) / $wall * 100.0, 2) } else { -1 }
   Emit ('  ' + (($samples | ForEach-Object { "t={0}ms ws={1}MB cpuMs={2}" -f $_.t, $_.ws, $_.cpu }) -join "`r`n  "))
   $maxWs = ($samples | Measure-Object ws -Maximum).Maximum
-  Emit ("  汇总: 采样 {0}s · CPU 均值 {1}% · 工作集峰值 {2} MB" -f $wall, $cpuPct, $maxWs)
-  # A4 初测阈值只作**提示**，不当门禁：本机是开发机，负载不可控
-  if ($cpuPct -ge 0 -and $cpuPct -gt 0.5) { Emit '  注意: CPU 超过 A4 预算 0.5%（开发机负载可致；结论需在干净环境复测）' }
-  if ($maxWs -gt 40) { Emit '  注意: 工作集超过 A4 预算 40MB' }
-  # 关闭（不注入输入：用 CloseMainWindow 走正常退出路径）
-  if (-not $app.HasExited) { $app.CloseMainWindow() | Out-Null; Start-Sleep -Milliseconds 800 }
+  Emit ("  汇总[{0}]: 采样 {1:N1}s · CPU 均值 {2}% · 工作集峰值 {3} MB" -f $name, $wall, $cpuPct, $maxWs)
+  if ($cpuPct -ge 0 -and $cpuPct -gt 0.5) { Emit ("  注意[{0}]: CPU 超过 A4 预算 0.5%（开发机负载可致；结论需在干净环境复测）" -f $name) }
+  else { Emit ("  A4[{0}]: CPU 在预算内（<0.5%）" -f $name) }
+  if ($maxWs -gt 40) { Emit ("  注意[{0}]: 工作集超过 A4 预算 40MB" -f $name) }
+  else { Emit ("  A4[{0}]: 工作集在预算内（<40MB）" -f $name) }
   if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
-  Emit ("  进程已退出: {0}" -f $app.HasExited)
+  Start-Sleep -Milliseconds 600
+  Remove-Item $o -Force -ErrorAction SilentlyContinue
 }
-Remove-Item $o2 -Force -ErrorAction SilentlyContinue
+
+Sample-Condition '收起态' @()
+Sample-Condition '展开态' @('--expand-all')
+Remove-Item $fixtureDir -Recurse -Force -ErrorAction SilentlyContinue
 
 Emit '--- 原始输出结束 ---'
 Emit '结论: pass（采样完成；A3/A4 的**结论**以干净环境复测为准，本脚本只负责把数采回来）'

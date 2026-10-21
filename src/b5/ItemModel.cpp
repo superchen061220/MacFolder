@@ -115,7 +115,7 @@ bool IsUnderRoot(const std::wstring& path, const std::wstring& root) {
   return p.compare(0, r.size(), r) == 0;
 }
 
-std::vector<Item> FromConfig(const MiniConfig& cfg, const std::wstring& ownedRoot) {
+std::vector<Item> FromConfig(const FolderConfig& cfg, const std::wstring& ownedRoot) {
   std::vector<Item> out;
   out.reserve(cfg.items.size());
   for (const auto& c : cfg.items) {
@@ -131,7 +131,7 @@ std::vector<Item> FromConfig(const MiniConfig& cfg, const std::wstring& ownedRoo
   return out;
 }
 
-void ToConfig(const std::vector<Item>& items, MiniConfig* cfg) {
+void ToConfig(const std::vector<Item>& items, FolderConfig* cfg) {
   if (!cfg) return;
   cfg->items.clear();
   cfg->items.reserve(items.size());

@@ -1,22 +1,35 @@
 // MacFolder · src/main.cpp
-// B1 入口：
-//   ① 解析命令行（--probe-* 走探针，跑完即退；否则进托盘常驻）
-//   ② 初始化日志 / DPI / 单实例 / 配置 / 托盘 / 挂件窗口
+// 入口：
+//   ① 解析命令行（--probe-* / --test-* 走探针，跑完即退；否则进托盘常驻）
+//   ② 初始化日志 / DPI / 单实例 / 配置 / 多文件夹挂件 / 托盘 / 热键 / 自启
 //   ③ 消息循环
 //
-// 探针全部是「程序内 API 驱动」，不注入真实键鼠（设计-v4 附录 C）。
+// **B6（2026-10-21）**：从"单文件夹 + 托盘两项"变成
+//   · 多文件夹（`folders[]` 每个一条 FolderWindow，位置/条目各自落盘）
+//   · 托盘 6 项（显示全部 / 隐藏全部 / 新建文件夹 / 设置 / 关于 / 退出）
+//   · 命名管道指令真正落地（show/hide/toggle/newfolder/settings/about/quit）
+//   · F1 全局热键（RegisterHotKey，**不是钩子**；冲突时提示改键，不静默失败）
+//   · 开机自启（HKCU Run，默认关；只有 settings.autostart=true 才写）
+//   · 面板右键 7 项里的"新建程序文件夹 / 重命名 / 排序方式 / 打开数据文件夹 / 设置 / 退出"
+//
+// 探针全部是「程序内 API 驱动」，不注入真实键鼠（设计-v6 附录 C）。
 
 #include <windows.h>
 
 #include <shellapi.h>
+#include <shlobj.h>
 
+#include <memory>
 #include <string>
+#include <vector>
 
+#include "app/Autostart.h"
 #include "app/SingleInstance.h"
 #include "app/TrayHost.h"
 #include "common/CmdLine.h"
 #include "common/Com.h"
 #include "common/Dpi.h"
+#include "common/Hotkey.h"
 #include "common/Log.h"
 #include "common/Util.h"
 #include "config/ConfigStore.h"
@@ -24,48 +37,193 @@
 #include "shell/IconService.h"
 #include "shell/LaunchService.h"
 #include "ui/FolderWindow.h"
+#include "ui/LayoutEngine.h"
 
 #pragma comment(lib, "shell32.lib")
 
-constexpr UINT WM_TRAY = WM_APP + 1;
+namespace {
 
-mf::FolderWindow* g_widget = nullptr;
-mf::TrayHost* g_tray = nullptr;
-bool g_running = true;
+constexpr UINT WM_TRAY = WM_APP + 1;
+// 管道线程/其它窗口 → UI 线程的指令投递（**不要**在工作线程里直接碰 UI）
+constexpr UINT WM_APP_CMD = WM_APP + 12;
+
+// 管道指令（与 SingleInstance 的文本协议一一对应）
+enum class AppCmd : int {
+  None = 0,
+  Show,
+  Hide,
+  Toggle,
+  NewFolder,
+  Settings,
+  About,
+  Quit,
+};
+
+// 进程级状态：托盘窗口过程是静态函数，需要一个稳定的入口。
+struct AppState {
+  mf::ConfigStore store;
+  bool allowSave = true;
+  std::vector<std::unique_ptr<mf::FolderWindow>> widgets;   // 与 store.cfg.folders **同序**
+  std::unique_ptr<mf::IconService> icons;
+  mf::TrayHost tray;
+  HWND trayWnd = nullptr;
+  bool hotkeyRegistered = false;
+  bool trialMode = false;
+};
+
+AppState* g_app = nullptr;
 
 std::wstring LogDirForApp() {
   // 日志与配置同根（%APPDATA%\MacFolder\），便于排障时对齐
   return mf::ConfigStore::DefaultRoot();
 }
 
-void HandleTrayCommand(UINT cmd) {
-  switch (cmd) {
-    case mf::TrayHost::kMenuExit:
-      mf::Log::Info(L"托盘: 退出");
-      g_running = false;
-      PostQuitMessage(0);
-      break;
-    case mf::TrayHost::kMenuShowAll:
-    case mf::TrayHost::kMenuHideAll:
-      mf::Log::Info(L"托盘: 显示/隐藏（B1 占位，多文件夹管理归 B6）");
-      break;
-    default:
-      break;
+mf::FolderConfig* FolderAt(AppState* app, size_t i) {
+  if (!app || i >= app->store.cfg.folders.size()) return nullptr;
+  return &app->store.cfg.folders[i];
+}
+
+bool Persist(AppState* app, const wchar_t* why) {
+  if (!app) return false;
+  if (!app->allowSave) {
+    mf::Log::Warn(std::wstring(L"配置未载入 → 跳过落盘（保护原文件）: ") + why);
+    return false;
+  }
+  std::wstring err;
+  if (!app->store.SaveAtomic(&err)) {
+    mf::Log::Error(std::wstring(L"落盘失败(") + why + L"): " + err);
+    return false;
+  }
+  return true;
+}
+
+AppCmd ParseAppCmd(const std::wstring& raw) {
+  std::wstring s;
+  for (wchar_t c : raw) {
+    if (c == L'\0') break;   // 管道按字节收，尾部可能有填充
+    s.push_back((wchar_t)towlower(c));
+  }
+  // 去空白
+  const size_t b = s.find_first_not_of(L" \t\r\n");
+  if (b == std::wstring::npos) return AppCmd::None;
+  const size_t e = s.find_last_not_of(L" \t\r\n");
+  s = s.substr(b, e - b + 1);
+
+  if (s == L"show") return AppCmd::Show;
+  if (s == L"hide") return AppCmd::Hide;
+  if (s == L"toggle") return AppCmd::Toggle;
+  if (s == L"newfolder" || s == L"new-folder") return AppCmd::NewFolder;
+  if (s == L"settings") return AppCmd::Settings;
+  if (s == L"about") return AppCmd::About;
+  if (s == L"quit" || s == L"exit") return AppCmd::Quit;
+  return AppCmd::None;
+}
+
+void SetAllVisible(AppState* app, bool show) {
+  if (!app) return;
+  for (auto& w : app->widgets) {
+    if (!w) continue;
+    // 收起态窗口 = 桌面上的图标块；隐藏 = 整个窗口不显示（不是"收起"）
+    ShowWindow(w->hwnd(), show ? SW_SHOWNOACTIVATE : SW_HIDE);
+    mf::Log::Info(std::wstring(L"显示/隐藏: ") + (show ? L"显示" : L"隐藏") + L" 一个挂件窗口");
   }
 }
 
-LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+bool AnyVisible(AppState* app) {
+  if (!app) return false;
+  for (auto& w : app->widgets) {
+    if (w && IsWindowVisible(w->hwnd())) return true;
+  }
+  return false;
+}
+
+void ShowAbout(HWND owner) {
+  const std::wstring text =
+      L"MacFolder 程序文件夹\n"
+      L"版本 0.1.0（B6 构建）\n\n"
+      L"许可证：MIT（全文见安装目录 LICENSE）\n"
+      L"第三方依赖：产品端零依赖；third_party/liquid-glass 仅用于设计样板，\n"
+      L"不参与编译、不随产品分发。\n\n"
+      L"数据目录：%APPDATA%\\MacFolder\\\n"
+      L"权利主体：MacFolder <macfolder@local>";
+  MessageBoxW(owner, text.c_str(), L"关于 MacFolder", MB_OK | MB_ICONINFORMATION);
+}
+
+void OpenDataDir(HWND owner) {
+  const std::wstring dir = mf::ConfigStore::DefaultRoot();
+  // 目录可能还不存在（首次运行且未落盘）：先建
+  SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+  SHELLEXECUTEINFOW ei{};
+  ei.cbSize = sizeof(ei);
+  ei.fMask = SEE_MASK_FLAG_NO_UI;
+  ei.lpVerb = L"open";
+  ei.lpFile = dir.c_str();
+  ei.nShow = SW_SHOWNORMAL;
+  if (!ShellExecuteExW(&ei)) {
+    mf::Log::Error(L"打开数据文件夹失败: " + mf::LastErrorText() + L"  " + dir);
+    MessageBoxW(owner, (L"打不开数据文件夹：\n" + dir).c_str(), L"MacFolder", MB_OK | MB_ICONWARNING);
+  } else {
+    mf::Log::Info(L"已打开数据文件夹: " + dir);
+  }
+}
+
+// ---- 重命名文件夹：自绘不了输入框，用最小的模态窗口（EDIT + 确定/取消）----
+struct PromptState {
+  std::wstring text;
+  bool done = false;
+  bool ok = false;
+  HWND edit = nullptr;
+};
+
+LRESULT CALLBACK PromptProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  auto* st = reinterpret_cast<PromptState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   switch (msg) {
-    case WM_TRAY: {
-      if (LOWORD(lp) == WM_RBUTTONUP && g_tray) {
-        POINT pt{};
-        GetCursorPos(&pt);   // 读光标位置不算注入输入（附录 C 禁的是 SendInput 一类）
-        g_tray->ShowMenu(pt, HandleTrayCommand);
+    case WM_NCCREATE: {
+      auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      return TRUE;
+    }
+    case WM_CREATE: {
+      st = reinterpret_cast<PromptState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+      if (!st) return -1;
+      const HFONT font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+      st->edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st->text.c_str(),
+                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 14, 14, 320,
+                                 26, hwnd, (HMENU)100, nullptr, nullptr);
+      SendMessageW(st->edit, WM_SETFONT, (WPARAM)font, TRUE);
+      SendMessageW(st->edit, EM_SETSEL, 0, -1);
+      HWND okBtn = CreateWindowExW(0, L"BUTTON", L"确定",
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 190, 52,
+                                   70, 26, hwnd, (HMENU)IDOK, nullptr, nullptr);
+      HWND cancelBtn = CreateWindowExW(0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                       266, 52, 70, 26, hwnd, (HMENU)IDCANCEL, nullptr, nullptr);
+      SendMessageW(okBtn, WM_SETFONT, (WPARAM)font, TRUE);
+      SendMessageW(cancelBtn, WM_SETFONT, (WPARAM)font, TRUE);
+      SetFocus(st->edit);
+      return 0;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(wp);
+      if (id == IDOK && st) {
+        wchar_t buf[256]{};
+        GetWindowTextW(st->edit, buf, 256);
+        st->text = buf;
+        st->ok = true;
+        st->done = true;
+        return 0;
+      }
+      if (id == IDCANCEL && st) {
+        st->ok = false;
+        st->done = true;
+        return 0;
       }
       return 0;
     }
-    case WM_DESTROY:
-      PostQuitMessage(0);
+    case WM_CLOSE:
+      if (st) {
+        st->ok = false;
+        st->done = true;
+      }
       return 0;
     default:
       break;
@@ -73,80 +231,88 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
-           bool hasLabelArg = false, bool animOff = false) {
+bool PromptText(HWND owner, const std::wstring& title, const std::wstring& hint,
+                const std::wstring& initial, std::wstring* out) {
+  static bool registered = false;
   HINSTANCE hInst = GetModuleHandleW(nullptr);
-
-  // 单实例：第二个实例把指令转给首实例后自己退出
-  if (mf::SingleInstance::Acquire() == mf::SingleInstance::Role::Secondary) {
-    mf::Log::Info(L"已是运行中的实例 → 转发指令并退出");
-    mf::SingleInstance::SendToPrimary(L"show");
-    return 0;
+  if (!registered) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = PromptProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"MacFolder.Prompt";
+    if (!RegisterClassExW(&wc)) return false;
+    registered = true;
   }
 
-  // 配置（B1：只有 positions 最小配置）
-  mf::ConfigStore store;
-  std::wstring err;
-  // ⚠ B1 复检（2026-10-12）：Load 失败时**不得**在退出时把默认配置写回去 ——
-  //   否则"配置文件读取失败（占用/权限/超限/损坏）"会被一次 Save 变成"用户配置被默认值覆盖"。
-  //   只有在确认文件不存在（首次运行）或解析确认成功时才允许落盘。
-  bool allowSave = true;
-  if (!store.Load(&err)) {
-    mf::Log::Error(L"配置载入失败，用默认继续（**本次不落盘**，避免覆盖原配置）: " + err);
-    store = mf::ConfigStore{};
-    allowSave = false;
-  }
-
-  // 挂件窗口（先创建，再恢复到存档位置）
-  // B1 实测教训：RestorePosition 内部依赖 hwnd_，必须在 Create 之后调用；
-  //   之前把它放在 Create 之前，导致"恢复位置"整条路径静默失效（且退出时存成 0,0）。
-  mf::FolderWindow widget;
+  PromptState st;
+  st.text = initial;
   RECT work = mf::WorkAreaForPoint(POINT{0, 0});
-  int x = work.left + 200;
-  int y = work.top + 200;
-  if (!widget.Create(hInst, x, y)) {
-    mf::Log::Error(L"挂件窗口创建失败");
-    return 1;
+  const int w = 366, h = 122;
+  const int x = work.left + (work.right - work.left - w) / 2;
+  const int y = work.top + (work.bottom - work.top - h) / 2;
+
+  HWND hwnd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"MacFolder.Prompt", title.c_str(),
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, owner, nullptr, hInst,
+                              &st);
+  if (!hwnd) return false;
+  // 说明文字（窗口客户区顶部已经放了 EDIT，说明放在标题里会太长 ⇒ 用静态文本压在 EDIT 上方？）
+  //   这里刻意不加额外控件：标题 = 提示（hint 由调用方拼进 title），避免布局再算一遍。
+  (void)hint;
+
+  EnableWindow(owner, FALSE);
+  ShowWindow(hwnd, SW_SHOW);
+  UpdateWindow(hwnd);
+
+  MSG msg{};
+  while (!st.done && GetMessageW(&msg, nullptr, 0, 0)) {
+    if (!IsDialogMessageW(hwnd, &msg)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
   }
-  if (!store.cfg.positions.empty()) {
-    widget.RestorePosition(store);
+  EnableWindow(owner, TRUE);
+  DestroyWindow(hwnd);
+  SetForegroundWindow(owner);
+
+  if (st.ok && out) *out = st.text;
+  return st.ok;
+}
+
+// 建一条挂件窗口并接上全部钩子（B6：每个文件夹一份）
+bool CreateWidget(AppState* app, size_t index, int x, int y) {
+  if (!app) return false;
+  mf::FolderConfig* fc = FolderAt(app, index);
+  if (!fc) return false;
+
+  HINSTANCE hInst = GetModuleHandleW(nullptr);
+  auto widget = std::make_unique<mf::FolderWindow>();
+  if (!widget->Create(hInst, x, y)) {
+    mf::Log::Error(L"挂件窗口创建失败（文件夹 " + fc->id + L"）");
+    return false;
   }
-  g_widget = &widget;
+  if (!fc->positions.empty()) widget->RestorePosition(*fc);
 
-  // ---- 动画开关（2026-10-15 口径变更）----
-  // 默认**自己播动画**，与 Windows「动画效果」总开关**解耦**
-  //   （见 ui/Animator.cpp `animationsEnabled()` 的长注释：本动画完全自研，不依赖系统动画设施）。
-  //   · 默认：播放。
-  //   · `--no-anim`：显式关闭（无障碍偏好：嫌晃眼的人用这个，而不是被系统设置隐式决定）。
-  //   · `--force-anim`：兼容保留（与默认等价，老命令/脚本不失效）。
-  if (animOff) {
-    widget.SetForceAnimations(false);
-    mf::Log::Info(L"RunApp: --no-anim 生效（显式关闭展开/收起动画）");
-  }
+  // 图标解析（全部文件夹共用一个 IconService）
+  UINT dpi = mf::DpiForWindow(widget->hwnd());
+  const int dim = mf::DipToPx(48, dpi) * 2;
+  mf::IconService* icons = app->icons.get();
+  widget->SetIconResolver([icons, dim](const std::wstring& path) -> std::wstring {
+    if (!icons) return std::wstring();
+    mf::IconResult r = icons->GetPng(path, dim);
+    return r.ok ? r.pngPath : std::wstring();
+  });
 
-  // （2026-10-15 D29：原 `--expand=down|right` 已删除 —— 面板不再"朝某一侧展开"，
-  //   改为**以块中心为中心对称放大**，方向概念整体作废。）
-
-  // B4 切片 3 + **B5**：给挂件喂条目与图标。
-  //   B5 起数据源 = 配置的 items[]；配置里**没有** items 时才用内置的演示条目（B1/B4 沿用）。
-  //   图标解析走产品自己的 IconService —— 按当前 DPI 传 dim（KI-070：不传会在 200% 下模糊）。
-  {
-    using mf::FolderWindow;
-    mf::IconService icons(mf::ConfigStore::DefaultRoot() + L"\\icons");
-    UINT dpi = mf::DpiForWindow(widget.hwnd());
-    const int dim = mf::DipToPx(48, dpi) * 2;   // 48 DIP 显示尺寸 ×2 取图（抗缩放）
-    widget.SetIconResolver([&icons, dim](const std::wstring& path) -> std::wstring {
-      mf::IconResult r = icons.GetPng(path, dim);
-      return r.ok ? r.pngPath : std::wstring();
-    });
-
-    // ---- B5：条目来源 ----
-    const std::wstring ownedRoot = FolderWindow::DefaultOwnedRoot(store.cfg.id);
-    std::vector<mf::b5::Item> model;
-    if (store.cfg.hasItems) {
-      model = mf::b5::FromConfig(store.cfg, ownedRoot);
-      mf::Log::Info(L"B5: 条目来自配置（" + std::to_wstring(model.size()) + L" 项）");
-    } else {
+  const std::wstring ownedRoot = mf::FolderWindow::DefaultOwnedRoot(fc->id);
+  std::vector<mf::b5::Item> model;
+  if (fc->hasItems) {
+    model = mf::b5::FromConfig(*fc, ownedRoot);
+    mf::Log::Info(L"B6: 文件夹 " + fc->id + L" 条目来自配置（" + std::to_wstring(model.size()) + L" 项）");
+  } else {
+    // 配置里没有 items ⇒ 用内置演示条目（B1/B4 沿用；**只在主文件夹**，新建文件夹保持空）
+    if (index == 0) {
       struct Src { const wchar_t* name; const wchar_t* path; };
       const Src srcs[] = {
           {L"记事本",     L"C:\\Windows\\System32\\notepad.exe"},
@@ -166,118 +332,421 @@ int RunApp(bool trialMode = false, const std::wstring& labelArg = L"",
         it.display = s.name;
         model.push_back(std::move(it));
       }
-      mf::Log::Info(L"B5: 配置里没有 items，使用内置演示条目（" + std::to_wstring(model.size()) + L" 项）");
+      mf::Log::Info(L"B6: 主文件夹没有 items → 使用内置演示条目");
     }
-    widget.SetModel(std::move(model), ownedRoot);
+  }
+  widget->SetModel(std::move(model), ownedRoot);
 
-    // ---- B5：落盘钩子（**每一条写动作的唯一出口**，见 FolderWindowB5.cpp 纪律①）----
-    //   为什么在这里弯一层：FolderWindow 不该认识 ConfigStore；配置写盘的所有权留在 main。
-    //   ⚠ 顺序要紧：它必须在 `--label` 那次 SaveAtomic **之前**装好。否则 label 落盘时
-    //     store.cfg.items 还是空的（hasItems=false），一旦被写成 items:[]，
-    //     用户面板上的条目就会在下次启动时整体消失（B5 的"未配置 ≠ 空配置"防的就是这个）。
-    widget.SetPersistHook([&store, &err](const std::vector<mf::b5::Item>& items) {
-      mf::b5::ToConfig(items, &store.cfg);
-      if (!store.SaveAtomic(&err)) mf::Log::Error(L"B5 条目落盘失败: " + err);
-    });
-    if (store.cfg.hasItems) {
-      // 配置里本来就有条目 ⇒ 先把 canonical 形态（order 已规范化）同步给 store，
-      // 这样即便本次运行**不做任何操作**，只会写位置/标签的 Save 也不会把条目表丢掉。
-      mf::b5::ToConfig(widget.model(), &store.cfg);
+  // 落盘钩子：**按索引**捕获（folders 扩容会让指针失效，索引不会）
+  widget->SetPersistHook([app, index](const std::vector<mf::b5::Item>& items) {
+    if (mf::FolderConfig* f = FolderAt(app, index)) {
+      mf::b5::ToConfig(items, f);
+      Persist(app, L"条目变更");
     }
+  });
+  if (fc->hasItems) mf::b5::ToConfig(widget->model(), fc);   // canonical 化
 
+  // 启动钩子（键盘 1-9 / Enter / 菜单共用）。B6：顺带消费 collapseAfterLaunch（D20）
+  widget->SetLaunchHook([app, index](const mf::b5::Item& it, bool admin) {
+    const mf::LaunchResult r = mf::LaunchService::Launch(it.path, L"", L"", admin);
+    if (!r.ok) {
+      mf::Log::Error(L"启动失败: " + it.path + L"  " + r.failureHint);
+      return false;
+    }
+    if (app->store.cfg.settings.collapseAfterLaunch && index < app->widgets.size()) {
+      app->widgets[index]->SetExpanded(false);
+      mf::Log::Info(L"settings.collapseAfterLaunch=true → 启动成功后收起面板");
+    }
+    return true;
+  });
 
-    // ---- B5：注册 OLE 拖放（必须在窗口已创建、且线程是 STA 之后）----
-    {
-      std::wstring derr;
-      if (!widget.RegisterDropTarget(&derr)) {
-        mf::Log::Error(L"B5: 拖放注册失败（拖入/拖出不可用）: " + derr);
+  // 面板菜单钩子（B6）：需要配置/系统目录/退出 ⇒ 回到 main 处理
+  widget->SetPanelMenuHook([app, index](int id) {
+    switch (id) {
+      case mf::FolderWindow::kPanelMenuNewFolder: {
+        // 先落位置再建新文件夹（新窗口位置依赖当前窗口锚点）
+        if (mf::FolderConfig* f = FolderAt(app, index)) app->widgets[index]->SavePosition(f);
+        mf::FolderConfig nf;
+        nf.id = mf::NextFolderId(app->store.cfg);
+        nf.name = mf::NextFolderName(app->store.cfg);
+        nf.label = nf.name;
+        nf.grid = app->store.cfg.settings.grid;   // D2：新建文件夹默认容量
+        app->store.cfg.folders.push_back(std::move(nf));
+        Persist(app, L"新建文件夹");
+        RECT r = app->widgets[index]->rect();
+        CreateWidget(app, app->store.cfg.folders.size() - 1, r.left + 80, r.top + 80);
+        mf::Log::Info(L"新建程序文件夹: " + app->store.cfg.folders.back().name);
+        break;
       }
-    }
-
-    // ---- B5：启动钩子（键盘 1-9 / Enter / 菜单"以管理员运行"共用）----
-    //   走 B2′ 的 LaunchService（ShellExecuteEx + 失败文案），不注入输入（附录 C）。
-    widget.SetLaunchHook([](const mf::b5::Item& it, bool admin) {
-      const mf::LaunchResult r = mf::LaunchService::Launch(it.path, L"", L"", admin);
-      if (!r.ok) mf::Log::Error(L"启动失败: " + it.path + L"  " + r.failureHint);
-      return r.ok;
-    });
-
-    widget.SetGrid(mf::GridSpec{3, 3});
-    // B4k（D23）：收起态标签 —— 配置 label 字段（默认「文件夹」）；--label=xxx 一键改名并落盘。
-    //   改名为什么写盘：用户用 --label 就是要持久改名，"改了但重启就丢"等于没改；
-    //   仅当显式传了 --label 才写（普通启动不落盘，维持 B1 的"启动不写配置"纪律）。
-    if (hasLabelArg) {
-      widget.SetLabel(labelArg);
-      store.cfg.label = labelArg;
-      if (allowSave) {
-        if (!store.SaveAtomic(&err)) mf::Log::Error(L"label 落盘失败: " + err);
+      case mf::FolderWindow::kPanelMenuRenameFolder: {
+        mf::FolderConfig* f = FolderAt(app, index);
+        if (!f) break;
+        std::wstring name;
+        if (PromptText(app->trayWnd, L"重命名文件夹（只改配置里的名字，不动磁盘目录）",
+                       L"名称", f->name, &name)) {
+          if (name.empty()) {
+            mf::Log::Warn(L"重命名文件夹：空名被拒绝");
+          } else {
+            // 设计-v6 §7.1：`name` 变更**不动** positions 键（键是设备名，与文件夹名无关）
+            f->name = name;
+            f->label = name;
+            if (index < app->widgets.size()) app->widgets[index]->SetLabel(name);
+            Persist(app, L"重命名文件夹");
+            mf::Log::Info(L"重命名文件夹 → " + name);
+          }
+        }
+        break;
       }
-      mf::Log::Info(L"--label 已生效并落盘: \"" + labelArg + L"\"");
-    } else {
-      widget.SetLabel(store.cfg.label);
+      case mf::FolderWindow::kPanelMenuOpenData:
+        OpenDataDir(app->trayWnd);
+        break;
+      case mf::FolderWindow::kPanelMenuSettings:
+        MessageBoxW(app->trayWnd,
+                    L"设置面板随 B6b 交付（下一批）。\n\n"
+                    L"当前可直接编辑：\n%APPDATA%\\MacFolder\\folders.json 的 settings 段。\n"
+                    L"改完重启生效（热键与自启在启动时读取）。",
+                    L"MacFolder 设置", MB_OK | MB_ICONINFORMATION);
+        break;
+      case mf::FolderWindow::kPanelMenuExit:
+        PostQuitMessage(0);
+        break;
+      default:
+        break;
     }
-    widget.RelayoutAndRedraw();
+  });
 
-    // --trial（B4 停等点试用模式）：**默认展开**，并把操作说明写进日志/stdout。
-    //   刻意做成开关而不是改默认行为：设计 §3 的常态是"收起"，常驻语义不能被试用改掉。
-    if (trialMode) {
-      widget.SetExpanded(true);
-      mf::Log::Info(L"—— 试用模式（B4 + B5）——");
-      mf::Log::Info(L"· 单击图标块：展开 / 收起（展开 500ms 动画，D30 后）");
-      mf::Log::Info(L"· 把文件/快捷方式从桌面拖到面板或图标上：加入并落盘（.exe 不复制实体）");
-      mf::Log::Info(L"· 面板内按住条目拖到别处：排序（松手即落盘）");
-      mf::Log::Info(L"· 把条目从面板拖出去：复制到桌面/资源管理器（系统文件只允许复制）");
-      mf::Log::Info(L"· 右键条目：重命名 / 移除引用 / 打开所在目录 / 复制路径 / 以管理员运行 / 属性");
-      mf::Log::Info(L"· Ctrl+Z：撤销上一步（排序 / 重命名 / 移除引用 / 拖出）");
-      mf::Log::Info(L"· Esc：收起；PageUp/PageDown 或 ←/→：翻页；1-9 / Enter：启动条目");
-      mf::Log::Info(L"· 托盘右键 → 退出；日志在 %APPDATA%\\MacFolder\\MacFolder-*.log");
+  // 拖放注册（必须在窗口已创建、线程是 STA 之后）
+  {
+    std::wstring derr;
+    if (!widget->RegisterDropTarget(&derr)) {
+      mf::Log::Error(L"B5: 拖放注册失败（拖入/拖出不可用）: " + derr);
     }
   }
 
-  // 托盘（用一个隐藏消息窗口承载回调）
+  // 网格：每文件夹可覆盖，空则跟随全局 settings.grid（D1/D2）
+  const std::wstring gridText = fc->grid.empty() ? app->store.cfg.settings.grid : fc->grid;
+  widget->SetGrid(mf::GridFromText(gridText));
+
+  widget->SetLabel(fc->label);
+  widget->RelayoutAndRedraw();
+  // 用**索引对齐**而不是 push_back：某个文件夹建窗口失败时，后续索引不能整体前移
+  //   （钩子按索引抓 FolderConfig，移位会让两个文件夹互相写对方的条目）
+  if (app->widgets.size() <= index) app->widgets.resize(index + 1);
+  app->widgets[index] = std::move(widget);
+  return true;
+}
+
+void SaveAllPositions(AppState* app) {
+  if (!app) return;
+  for (size_t i = 0; i < app->widgets.size() && i < app->store.cfg.folders.size(); ++i) {
+    if (app->widgets[i]) app->widgets[i]->SavePosition(&app->store.cfg.folders[i]);
+  }
+}
+
+void AddFolderFromUi(AppState* app) {
+  if (!app) return;
+  SaveAllPositions(app);
+  mf::FolderConfig nf;
+  nf.id = mf::NextFolderId(app->store.cfg);
+  nf.name = mf::NextFolderName(app->store.cfg);
+  nf.label = nf.name;
+  nf.grid = app->store.cfg.settings.grid;
+  app->store.cfg.folders.push_back(std::move(nf));
+  Persist(app, L"新建文件夹");
+
+  RECT base{100, 100, 0, 0};
+  for (auto& w : app->widgets) {
+    if (w) { base = w->rect(); break; }
+  }
+  CreateWidget(app, app->store.cfg.folders.size() - 1, (int)base.left + 80, (int)base.top + 80);
+  mf::Log::Info(L"托盘/管道：新建文件夹 → " + app->store.cfg.folders.back().name);
+}
+
+// 启动时把 settings.autostart 与注册表对齐（默认关：只在**不一致**时才动注册表）
+void ApplyAutostart(const mf::ConfigStore& store) {
+  const bool want = store.cfg.settings.autostart;
+  const bool have = mf::Autostart::IsEnabled();
+  if (want == have) {
+    mf::Log::Info(std::wstring(L"自启: 已是预期状态（") + (want ? L"开" : L"关") + L"）");
+    return;
+  }
+  std::wstring err;
+  if (!mf::Autostart::SetEnabled(want, &err)) {
+    mf::Log::Error(L"自启: 应用失败 " + err);
+  } else {
+    mf::Log::Info(std::wstring(L"自启: 按 settings.autostart=") + (want ? L"true" : L"false") +
+                  L" 已同步注册表（HKCU Run）");
+  }
+}
+
+void RegisterGlobalHotkey(AppState* app) {
+  if (!app || !app->trayWnd) return;
+  const std::wstring text = app->store.cfg.settings.hotkey;
+  mf::HotkeySpec spec = mf::ParseHotkey(text);
+  if (!spec.ok) {
+    // 配置侧已校验过；到这里还不合法说明是"校验后又被改坏"的极端情况
+    mf::Log::Warn(L"热键: settings.hotkey=\"" + text + L"\" 无法解析 → 用默认键位");
+    spec = mf::ParseHotkey(mf::kDefaultHotkey);
+  }
+  if (!spec.ok) {
+    mf::Log::Error(L"热键: 连默认键位都解析失败（不该发生）");
+    return;
+  }
+  if (RegisterHotKey(app->trayWnd, 1, spec.mods, spec.vk)) {
+    app->hotkeyRegistered = true;
+    mf::Log::Info(L"热键: 已注册 " + mf::FormatHotkey(spec) + L"（RegisterHotKey，非钩子）");
+    return;
+  }
+  // 冲突：**不静默失败**（设计-v6 §7.10）
+  const std::wstring msg = L"全局热键 " + mf::FormatHotkey(spec) +
+                           L" 被其它程序占用。请改 %APPDATA%\\MacFolder\\folders.json 里的 "
+                           L"settings.hotkey（设置面板随 B6b 交付）。";
+  mf::Log::Error(L"热键: 注册失败（被占用）: " + mf::FormatHotkey(spec));
+  if (app->tray.created()) app->tray.ShowBalloon(L"热键冲突", msg);
+}
+
+void HandleAppCmd(AppState* app, AppCmd cmd) {
+  if (!app) return;
+  switch (cmd) {
+    case AppCmd::Show:
+      SetAllVisible(app, true);
+      break;
+    case AppCmd::Hide:
+      SetAllVisible(app, false);
+      break;
+    case AppCmd::Toggle:
+      SetAllVisible(app, !AnyVisible(app));
+      break;
+    case AppCmd::NewFolder:
+      AddFolderFromUi(app);
+      break;
+    case AppCmd::Settings:
+      MessageBoxW(app->trayWnd,
+                  L"设置面板随 B6b 交付（下一批）。\n当前可编辑 folders.json 的 settings 段。",
+                  L"MacFolder 设置", MB_OK | MB_ICONINFORMATION);
+      break;
+    case AppCmd::About:
+      ShowAbout(app->trayWnd);
+      break;
+    case AppCmd::Quit:
+      mf::Log::Info(L"退出（管道/托盘指令）");
+      PostQuitMessage(0);
+      break;
+    case AppCmd::None:
+    default:
+      mf::Log::Warn(L"收到未知指令");
+      break;
+  }
+}
+
+void HandleTrayCommand(UINT cmd) {
+  AppState* app = g_app;
+  if (!app) return;
+  switch (cmd) {
+    case mf::TrayHost::kMenuShowAll:
+      SetAllVisible(app, true);
+      break;
+    case mf::TrayHost::kMenuHideAll:
+      SetAllVisible(app, false);
+      break;
+    case mf::TrayHost::kMenuNewFolder:
+      AddFolderFromUi(app);
+      break;
+    case mf::TrayHost::kMenuSettings:
+      HandleAppCmd(app, AppCmd::Settings);
+      break;
+    case mf::TrayHost::kMenuAbout:
+      ShowAbout(app->trayWnd);
+      break;
+    case mf::TrayHost::kMenuExit:
+      mf::Log::Info(L"托盘: 退出");
+      PostQuitMessage(0);
+      break;
+    default:
+      break;
+  }
+}
+
+LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  AppState* app = g_app;
+  switch (msg) {
+    case WM_TRAY: {
+      if (LOWORD(lp) == WM_RBUTTONUP && app) {
+        POINT pt{};
+        GetCursorPos(&pt);   // 读光标位置不算注入输入（附录 C 禁的是 SendInput 一类）
+        app->tray.ShowMenu(pt, HandleTrayCommand);
+      }
+      return 0;
+    }
+    case WM_APP_CMD:
+      if (app) HandleAppCmd(app, (AppCmd)(int)wp);
+      return 0;
+    case WM_HOTKEY:
+      if (app) {
+        mf::Log::Info(L"热键: 收到 WM_HOTKEY → 切换显示/隐藏");
+        SetAllVisible(app, !AnyVisible(app));
+      }
+      return 0;
+    case WM_DESTROY:
+      PostQuitMessage(0);
+      return 0;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool animOff,
+           const std::wstring& autostartArg, const std::wstring& configPath, bool expandAll) {
+  HINSTANCE hInst = GetModuleHandleW(nullptr);
+
+  // 单实例：第二个实例把指令转给首实例后自己退出
+  if (mf::SingleInstance::Acquire() == mf::SingleInstance::Role::Secondary) {
+    mf::Log::Info(L"已是运行中的实例 → 转发指令并退出");
+    mf::SingleInstance::SendToPrimary(L"show");
+    return 0;
+  }
+
+  AppState app;
+  g_app = &app;
+  app.trialMode = trialMode;
+
+  // 配置（B6：settings + folders[]；schema 1→2 迁移在 Load 内完成）
+  //   --config=<路径>：夹具/诊断用（bench 要 3 文件夹 × 30 项，不能拿用户的真实配置做采样）
+  if (!configPath.empty()) app.store.path = configPath;
+  std::wstring err;
+  // ⚠ B1 复检：Load 失败时**不得**在退出时把默认配置写回去 ——
+  //   否则"配置文件读取失败（占用/权限/超限/损坏）"会被一次 Save 变成"用户配置被默认值覆盖"。
+  if (!app.store.Load(&err)) {
+    mf::Log::Error(L"配置载入失败，用默认继续（**本次不落盘**，避免覆盖原配置）: " + err);
+    app.store = mf::ConfigStore{};
+    app.store.cfg.settings = mf::Settings{};
+    mf::NormalizeAppConfig(&app.store.cfg);
+    app.allowSave = false;
+  }
+
+  // --autostart=on|off：唯一"用户显式同意"的入口（B6b 之前没有设置面板）
+  if (!autostartArg.empty()) {
+    const bool on = (autostartArg == L"on" || autostartArg == L"1" || autostartArg == L"true");
+    app.store.cfg.settings.autostart = on;
+    std::wstring aerr;
+    if (mf::Autostart::SetEnabled(on, &aerr)) {
+      mf::Log::Info(std::wstring(L"--autostart=") + (on ? L"on" : L"off") + L" 已写入 HKCU Run 并落盘");
+      Persist(&app, L"--autostart");
+    } else {
+      mf::Log::Error(L"--autostart 应用失败: " + aerr);
+    }
+  } else {
+    // 普通启动：使注册表与配置一致（默认关 —— 不一致时才动注册表）
+    ApplyAutostart(app.store);
+  }
+
+  // 迁移（KI-032）：备份已在 Load 里做好，这里把 schema 2 写回
+  if (app.store.migratedFromV1()) {
+    mf::Log::Info(L"schema 1→2 迁移：备份 " + app.store.migrationBackupPath() + L"，写回 schema 2");
+    Persist(&app, L"schema 迁移写回");
+  }
+
+  RECT work = mf::WorkAreaForPoint(POINT{0, 0});
+  app.icons = std::make_unique<mf::IconService>(mf::ConfigStore::DefaultRoot() + L"\\icons");
+
+  // ---- 多文件夹：每个 folders[] 一条挂件窗口 ----
+  for (size_t i = 0; i < app.store.cfg.folders.size(); ++i) {
+    const int x = work.left + 200 + (int)i * 80;
+    const int y = work.top + 200 + (int)i * 80;
+    if (!CreateWidget(&app, i, x, y)) {
+      mf::Log::Error(L"文件夹 " + app.store.cfg.folders[i].id + L" 的窗口没建起来（其余继续）");
+    }
+  }
+  bool anyWidget = false;
+  for (auto& w : app.widgets) anyWidget = anyWidget || (w != nullptr);
+  if (!anyWidget) {
+    mf::Log::Error(L"没有任何挂件窗口可用 → 退出");
+    return 1;
+  }
+
+  // ---- 动画开关（2026-10-15 口径）----
+  if (animOff) {
+    for (auto& w : app.widgets) if (w) w->SetForceAnimations(false);
+    mf::Log::Info(L"RunApp: --no-anim 生效（显式关闭展开/收起动画）");
+  }
+
+  // --expand-all：把全部面板展开（A4「展开态」采样要用；也是诊断多文件夹布局的开关）
+  if (expandAll) {
+    for (auto& w : app.widgets) {
+      if (w) w->SetExpanded(true);
+    }
+    mf::Log::Info(L"--expand-all 生效：全部面板展开（A4 展开态采样）");
+  }
+
+  // ---- B4k：--label 只改主文件夹（多文件夹改名走面板菜单）----
+  if (hasLabelArg) {
+    mf::FolderConfig* f0 = FolderAt(&app, 0);
+    if (f0 && !app.widgets.empty() && app.widgets[0]) {
+      f0->label = labelArg;
+      app.widgets[0]->SetLabel(labelArg);
+      Persist(&app, L"--label");
+      mf::Log::Info(L"--label 已生效并落盘: \"" + labelArg + L"\"");
+    }
+  }
+
+  // 托盘（隐藏消息窗口承载回调）
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
   wc.lpfnWndProc = TrayWndProc;
   wc.hInstance = hInst;
   wc.lpszClassName = L"MacFolder.TrayHost";
   RegisterClassExW(&wc);
-  HWND trayWnd = CreateWindowExW(0, L"MacFolder.TrayHost", L"MacFolder", 0, 0, 0, 0, 0,
-                                 nullptr, nullptr, hInst, nullptr);
+  app.trayWnd = CreateWindowExW(0, L"MacFolder.TrayHost", L"MacFolder", 0, 0, 0, 0, 0, nullptr,
+                                nullptr, hInst, nullptr);
+  app.tray.Create(app.trayWnd, WM_TRAY, nullptr, L"MacFolder 程序文件夹");
 
-  mf::TrayHost tray;
-  tray.Create(trayWnd, WM_TRAY, nullptr, L"MacFolder 程序文件夹");
-  g_tray = &tray;
+  // F1 全局热键（默认 Ctrl+Alt+Space；冲突时提示改键）
+  RegisterGlobalHotkey(&app);
 
+  // 单实例管道：指令**不在这里直接动 UI**，投给消息循环处理
   mf::SingleInstance::StartServer([](std::wstring cmd) {
     mf::Log::Info(L"收到管道指令: " + cmd);
-    // B1 只记录；"show"/"hide" 的具体行为归 B6（多文件夹管理）
+    if (!g_app || !g_app->trayWnd) return;
+    const AppCmd c = ParseAppCmd(cmd);
+    PostMessageW(g_app->trayWnd, WM_APP_CMD, (WPARAM)(int)c, 0);
   });
 
-  mf::Log::Info(L"MacFolder 已启动（B1 骨架），进入消息循环");
+  if (trialMode) {
+    mf::Log::Info(L"—— 试用模式（B6）——");
+    mf::Log::Info(L"· 托盘右键：显示全部 / 隐藏全部 / 新建文件夹 / 设置 / 关于 / 退出");
+    mf::Log::Info(L"· 面板空白处右键：展开/收起 · 新建程序文件夹 · 重命名 · 排序方式 · 打开数据文件夹 · 设置 · 退出");
+    mf::Log::Info(L"· Ctrl+Alt+Space：显示/隐藏全部（可在 folders.json 的 settings.hotkey 改）");
+    mf::Log::Info(L"· 多个文件夹 = 桌面上多个图标块，位置各自记忆");
+    mf::Log::Info(L"· 日志在 %APPDATA%\\MacFolder\\MacFolder-*.log");
+  }
+
+  mf::Log::Info(L"MacFolder 已启动（B6：多文件夹 " + std::to_wstring(app.widgets.size()) +
+                L" 个），进入消息循环");
+
   MSG msg{};
-  while (g_running && GetMessageW(&msg, nullptr, 0, 0)) {
+  while (GetMessageW(&msg, nullptr, 0, 0)) {
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
 
-  // 退出前落盘位置
-  if (allowSave) {
-    widget.SavePosition(&store);
-    if (!store.SaveAtomic(&err)) {
-      mf::Log::Error(L"位置落盘失败: " + err);
-    }
-  } else {
-    mf::Log::Warn(L"配置未能载入 → 跳过本次落盘（保护原文件不被默认值覆盖）");
-  }
-  // ⚠ 必须在返回前停掉并 join 管道线程：
-  //   B1 复检实测 —— 此前没有这一步，进程"正常关闭"实际以 0xC0000409 (STATUS_STACK_BUFFER_OVERRUN,
-  //   即 std::terminate 的 abort) 结束，而 b1-selftest 只看"进程是否退出"、从不看退出码，所以没被发现。
+  // 退出前落盘位置（每个文件夹各存自己的那一份）
+  SaveAllPositions(&app);
+  Persist(&app, L"退出保存位置");
+  // ⚠ 必须在返回前停掉并 join 管道线程（B1 复检：否则 std::terminate → 0xC0000409）
   mf::SingleInstance::StopServer();
-  tray.Remove();
-  widget.Destroy();
+  if (app.hotkeyRegistered) UnregisterHotKey(app.trayWnd, 1);
+  app.tray.Remove();
+  for (auto& w : app.widgets) {
+    if (w) w->Destroy();
+  }
+  app.widgets.clear();
   mf::Log::Info(L"MacFolder 退出");
+  g_app = nullptr;
   return 0;
 }
+
+}  // namespace
 
 int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int) {
   mf::LogConfig lc;
@@ -286,11 +755,9 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   mf::Log::Init(lc);
 
   // COM/OLE 必须在任何 WIC/Shell/D2D 调用之前初始化（实现与理由见 common/Com.h）。
-  // ⚠ 这里必须是 OleInitialize（不是 CoInitializeEx）：B5 拖放依赖 OLE，见 KI-186。
   mf::ComScope com;
   if (FAILED(com.hr)) {
-    mf::Log::Error(std::wstring(L"OleInitialize 失败（COM/OLE 不可用，WIC/Shell/拖放相关功能会失败）: ") +
-                   mf::HrText(com.hr));
+    mf::Log::Error(std::wstring(L"OleInitialize 失败（COM/OLE 不可用）: ") + mf::HrText(com.hr));
   }
 
   mf::CmdLine cl = mf::CmdLine::Parse(lpCmdLine ? lpCmdLine : L"");
@@ -328,36 +795,50 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   } else if (cl.Has(L"test-drop")) {
     rc = mf::RunTestDrop(cl.Get(L"test-drop", L"drop-out"), cl.Has(L"test-drop-break"));
   } else if (cl.Has(L"test-drop-break")) {
-    // 只给 break：同目录，且**故意把关卡弄红**（门禁 0 的"这套夹具真的会红吗"证明）
     rc = mf::RunTestDrop(cl.Get(L"test-drop-break", L"drop-break-out"), true);
   } else if (cl.Has(L"test-undo")) {
     rc = mf::RunTestUndo(cl.Get(L"test-undo", L"undo-out"), cl.Has(L"test-undo-break"));
   } else if (cl.Has(L"test-undo-break")) {
     rc = mf::RunTestUndo(cl.Get(L"test-undo-break", L"undo-break-out"), true);
+  } else if (cl.Has(L"test-config")) {
+    rc = mf::RunTestConfig(cl.Get(L"test-config", L"config-out"), cl.Has(L"test-config-break"));
+  } else if (cl.Has(L"test-config-break")) {
+    rc = mf::RunTestConfig(cl.Get(L"test-config-break", L"config-break-out"), true);
+  } else if (cl.Has(L"test-app")) {
+    rc = mf::RunTestApp(cl.Get(L"test-app", L"app-out"), cl.Has(L"test-app-break"));
+  } else if (cl.Has(L"test-app-break")) {
+    rc = mf::RunTestApp(cl.Get(L"test-app-break", L"app-break-out"), true);
+  } else if (cl.Has(L"test-crash")) {
+    rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
+  } else if (cl.Has(L"test-crash-break")) {
+    rc = mf::RunTestCrash(cl.Get(L"test-crash-break", L"crash-break-out"), true);
+  } else if (cl.Has(L"save-loop")) {
+    // A5 夹具的子进程：一直原子写，父进程会在随机时刻强杀它
+    rc = mf::RunSaveLoop(cl.Get(L"save-loop", L""));
   } else if (cl.Has(L"help")) {
-    mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′）：");
-    mf::Log::Info(L"  --probe-desktop-layer   桌面层 Z 序实验（A 组机器可判 / B 组人工）+ 共存进程记录");
-    mf::Log::Info(L"  --probe-duplication     DXGI 桌面复制 + WDA 自反馈 A/B 对照");
-    mf::Log::Info(L"  --probe-dwm-backdrop    DWM backdrop 在桌面层是否生效（A/B 对照）");
-    mf::Log::Info(L"  --probe-glass-chain     D2D 效果链三尺寸计时");
-    mf::Log::Info(L"  --probe-shots=<目录>     产出验收截图（收起态/被覆盖/托盘）");
-    mf::Log::Info(L"  --probe-icons=<目录>     20 异构条目图标导出 + 解析耗时表（B2′）");
-    mf::Log::Info(L"  --probe-shortcuts=<目录>  .lnk 解析表（B2′）");
-    mf::Log::Info(L"  --test-launch=<次数>     程序内 API 启动 N 次 + 残留核对（B2′）");
-    mf::Log::Info(L"  --test-layout=<目录>     几何/分页/DPI/边缘避让判定表（B4）；退出码 0=全过 2=有 FAIL");
-    mf::Log::Info(L"  --test-layout-break     与上者同跑，但**故意把期望值改错**（门禁 0：证明判定表会红）");
-    mf::Log::Info(L"  --test-render=<目录>     渲染器像素自证：五状态落 PNG + 圆角/图标/文字/徽标断言（B4）");
-    mf::Log::Info(L"  --test-render-break     与上者同跑，但故意反向圆角期望（门禁 0：证明渲染断言会红）");
-    mf::Log::Info(L"  --test-widget=<目录>     真窗口集成自证：收起/展开/命中表四态/零重绘/翻页收窄（B4）");
-    mf::Log::Info(L"  --trial                 B4 停等点试用模式：默认展开 + 打印操作说明");
-    mf::Log::Info(L"  --label=<名字>           B4k：设置收起态底部标签并持久化（空 = 隐藏标签）");
-    mf::Log::Info(L"  --no-anim               显式关闭展开/收起动画（**默认是播放**，与系统「动画效果」无关）");
+    mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′ + B4 + B5 + B6）：");
+    mf::Log::Info(L"  --probe-desktop-layer / --probe-duplication / --probe-dwm-backdrop / --probe-glass-chain");
+    mf::Log::Info(L"  --probe-shots / --probe-icons / --probe-shortcuts / --test-launch");
+    mf::Log::Info(L"  --test-layout / --test-render / --test-widget / --test-drop / --test-undo");
+    mf::Log::Info(L"  --test-config=<目录>     B6：settings 十字段 + folders[] + schema 1→2 迁移（含对抗输入）");
+    mf::Log::Info(L"  --test-config-break     同上，故意把期望改错（门禁 0）");
+    mf::Log::Info(L"  --test-app=<目录>        B6：热键解析/注册冲突 · 自启开关 · 托盘 6 项 · 面板 7 项 · 文件夹命名");
+    mf::Log::Info(L"  --test-app-break        同上，门禁 0");
+    mf::Log::Info(L"  --test-crash=<目录>      A5：强杀子进程 10 次，配置零损坏");
+    mf::Log::Info(L"  --test-crash-break      同上，门禁 0");
+    mf::Log::Info(L"  --save-loop=<目录>       A5 子进程模式（无限原子写，供强杀）");
+    mf::Log::Info(L"  --trial                 B6 试用模式：打印多文件夹/菜单/热键说明");
+    mf::Log::Info(L"  --label=<名字>          主文件夹的收起态标签（并持久化）");
+    mf::Log::Info(L"  --autostart=on|off      开机自启（HKCU Run；**默认关**，此参数即用户同意）");
+    mf::Log::Info(L"  --no-anim               显式关闭展开/收起动画");
+    mf::Log::Info(L"  --config=<路径>         夹具/诊断：指定配置文件（默认 %APPDATA%\\MacFolder\\folders.json）");
+    mf::Log::Info(L"  --expand-all            诊断：启动后把全部面板展开（A4 展开态采样）");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
-    mf::Log::Info(L"MacFolder B1 (schema 2 minimal) build 0.1.0");
+    mf::Log::Info(L"MacFolder B6 (schema 2 full) build 0.2.0");
   } else {
-    // B4k：--label 由 wWinMain 解析后传入（RunApp 拿不到 cl）
-    rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"));
+    rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"),
+                cl.Get(L"autostart", L""), cl.Get(L"config", L""), cl.Has(L"expand-all"));
   }
 
   mf::Log::Shutdown();
