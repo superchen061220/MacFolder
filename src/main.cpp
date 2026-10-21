@@ -820,7 +820,7 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --probe-desktop-layer / --probe-duplication / --probe-dwm-backdrop / --probe-glass-chain");
     mf::Log::Info(L"  --probe-shots / --probe-icons / --probe-shortcuts / --test-launch");
     mf::Log::Info(L"  --test-layout / --test-render / --test-widget / --test-drop / --test-undo");
-    mf::Log::Info(L"  --test-config=<目录>     B6：settings 十字段 + folders[] + schema 1→2 迁移（含对抗输入）");
+    mf::Log::Info(L"  --test-config=<目录>     B6：settings 全字段 + folders[] + schema 1→2 迁移（含对抗输入）");
     mf::Log::Info(L"  --test-config-break     同上，故意把期望改错（门禁 0）");
     mf::Log::Info(L"  --test-app=<目录>        B6：热键解析/注册冲突 · 自启开关 · 托盘 6 项 · 面板 7 项 · 文件夹命名");
     mf::Log::Info(L"  --test-app-break        同上，门禁 0");

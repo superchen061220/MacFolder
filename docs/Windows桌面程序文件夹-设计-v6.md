@@ -288,7 +288,9 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
   "settings": {                      // ← v3 新增全局设置（FD-13）；v4 补齐 5 字段（KI-038）
     "theme": "auto",                 //   深色 / 浅色 / 跟随系统（D7：只认全局）
     "glassStrength": 0.5,            //   折射强度，**0–1 归一化**（UI 滑块 0–100；换算只发生在 UI 层）
-    "expand": "down",                //   全局展开方向（每文件夹可覆盖，见下）
+    // ⚠ 原 `"expand": "down"`（展开方向）已于 2026-10-21 按 **D60** 删除：
+    //   D29 把"方向"概念整体删除（面板改为以块中心对称放大），该字段自那时起无消费方。
+    //   读侧仍**容忍**旧配置里的这个键（忽略 + 记日志），写侧不再输出。
     "grid": "3x3",                   //   v4 新增：**仅作新建文件夹的默认值**（D2）；不改变既有文件夹
     "collapseAfterLaunch": false,    //   v4 新增：启动成功后是否收起（**D20 = 默认不收起**）
     "hotkey": "Ctrl+Alt+Space",      //   F1 全局热键（D15）
@@ -306,7 +308,7 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
         "\\\\.\\DISPLAY2": { "x": 40,  "y": 200 }
       },
       "lastMonitor": "\\\\.\\DISPLAY1",   // 缺省/新显示器时回落到这一份
-      "appearance": { "grid": "3x3", "expand": "down" },  // ← v3 收敛：仅 grid/expand 可按文件夹覆盖（FD-06）
+      "appearance": { "grid": "3x3" },   // ← v3 收敛：仅 grid 可按文件夹覆盖（FD-06）；expand 已按 D60 删除
       "source": { "mode": "owned", "path": "C:\\Users\\19155\\Desktop\\.macfolder\\g-01" },
       "items": [
         { "path": "C:\\ProgramData\\...\\Steam.lnk", "order": 0, "display": "", "icon": "" }
@@ -326,7 +328,6 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
 |---|---|---|---|---|---|
 | `theme` | string | `"auto"` | `dark` \| `light` \| `auto` | **只认全局**（D7）；`folders[].appearance` 无此字段 | D7 |
 | `glassStrength` | number | `0.5` | **0–1 归一化** | 只认全局（D7） | UI-v4 §5 滑块 |
-| `expand` | string | `"down"` | `down` \| `right` | `folders[].appearance.expand` **可覆盖**（D1） | D1 |
 | `grid` | string | `"3x3"` | `3x3` \| `4x4` \| `5x4` | **仅作新建文件夹的默认值**；既有文件夹读 `appearance.grid` | D2 |
 | `collapseAfterLaunch` | bool | `false` | — | 只认全局（D20） | **D20** |
 | `hotkey` | string | `"Ctrl+Alt+Space"` | 修饰键+键名 | 只认全局 | D15 |
@@ -334,6 +335,12 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
 | `portable` | bool | `false` | — | 决定数据根路径；**F13 缓议 → B6 可写但不读取** | D14 |
 | `onboardingDone` | bool | `false` | — | 只认全局；**F10 缓议 → B6 可写但不读取** | F10 |
 | `autostart` | bool | `false` | — | 只认全局；写 HKCU Run 需用户单独同意 | D4 |
+
+> **D60（2026-10-21）：`expand` 已从本表删除**（原第 3 行，`down|right`，来源 D1）。
+> 原因：D29 于 2026-10-15 把"展开方向"整体删除（面板改为以块中心对称放大），
+> 该字段自此**没有任何消费方**；设置面板（§7.11）也从未有过这一行 ⇒ 只能手改 JSON，
+> 改了也不会生效（KI-197）。删除时**不做 schema 版本跳变**（它从未影响过行为）；
+> 读侧容忍旧键并记日志，写侧不再输出。
 
 > **生效时点（v5 新增 · KI-084）**：上表 10 个字段**全部**在 **B6b** 交付时即具备"面板可读写 + 落盘 + 重启保持"，
 > 但其中 **`theme` 与 `glassStrength` 两行在 B6b 时尚无消费方**（主题渲染归 **B7b**、材质链归 **B7a-2**），
@@ -356,7 +363,7 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
 > |---|---|---|
 > | 每文件夹 `monitor` + `x` + `y` → **`positions: { "<monitor-id>": {x,y} }` 映射** + `lastMonitor` | A12 要求"每个显示器独立记忆位置"，旧结构（单 `monitor` + 单 `x/y`）**无法表达两份坐标** | 旧的 `monitor/x/y` 升为 `positions[旧 monitor] = {x,y}`，并置 `lastMonitor = 旧 monitor`；旧字段删除 |
 > | 每文件夹 `appearance.{theme}` **删除** → 全局 `settings.theme` | decisions **D7 = v1 不做每文件夹独立外观**（全局一套）；旧 schema 的每文件夹 `theme` 与 D7 直接矛盾 | 取**第一个**文件夹的 `appearance.theme` 写入 `settings.theme`（缺省 `auto`）；其余文件夹的同名字段丢弃并在迁移日志中记录 |
-> | 每文件夹 `appearance.{grid, expand}` **保留** | D2（网格容量可配）与 D1（展开方向可配）**本来就是每文件夹语义**（每个文件夹容量不同是真实需求） | 不变 |
+> | 每文件夹 `appearance.{grid, expand}` **保留** | D2（网格容量可配）与 D1（展开方向可配）**本来就是每文件夹语义**（每个文件夹容量不同是真实需求） | 不变（**注：`expand` 后于 D60 从 schema 删除；v1 迁移到 v2 时仍按本表读取，但读到时忽略并记日志**） |
 > | **新增全局 `settings` 对象** | 目标 5「重启后外观保持不变」此前**无落盘路径**（主题/强度改了没处存） | 新对象，缺省值见上；旧配置无此对象时按缺省填充 |
 > | `schema` 版本号 `1 → 2` | 迁移表需要版本判据 | 见 §7.1"迁移" |
 >
@@ -370,7 +377,7 @@ WM_LBUTTONUP → InputRouter 命中测试 → LaunchService.Launch(item)
   - **数据根路径（D8 + D14，FD-13 的落点）**：默认 `%APPDATA%\MacFolder\`；`settings.portable = true` 时数据根改为 **exe 同目录**（便携模式）。两者共用同一份 schema，只有根路径不同（ConfigStore 需要一个"根路径解析"入口，B6 落盘）。
 - **原子写**：写 `folders.json.tmp` → `FlushFileBuffers` → `ReplaceFile`；保留 `folders.json.bak`（上一个版本）。
 - **迁移**：`schema` 版本号 + 单向升级函数表（当前表：`1 → 2`，见上方 v3 schema 变更）。
-- **全局设置与每文件夹设置的关系（唯一口径）**：`settings` 是**全局默认**；`folders[].appearance` 只允许**覆盖 `grid` 与 `expand`**。渲染时按"每文件夹值 ?? 全局值"取值；**`theme` 与 `glassStrength` 只认全局**（D7）。
+- **全局设置与每文件夹设置的关系（唯一口径）**：`settings` 是**全局默认**；`folders[].appearance` 只允许**覆盖 `grid`**（`expand` 已于 **D60** 删除）。渲染时按"每文件夹值 ?? 全局值"取值；**`theme` 与 `glassStrength` 只认全局**（D7）。
 
 ### 7.2 IconService
 
@@ -632,7 +639,7 @@ cmake --build build
 4. 要不要**开机自启**（默认关）？→ **D4 = 默认关，开启需单独同意**
 5. 界面图标下是否显示名称（Mac 显示名称；纯图标更简洁）？→ **D5 = 显示，2 行 + 末尾截断 + tooltip**
 6. 托盘 + 设置窗口需要多复杂（仅开关项 vs 完整设置面板）？→ **D6 = 中等三组 + 折射强度滑块；托盘 6 项**
-7. 是否需要**多套外观**（每个文件夹不同主题/容量）？→ **D7 = v1 不做每文件夹独立外观（仅 grid/expand 可覆盖，见 §7.1）**
+7. 是否需要**多套外观**（每个文件夹不同主题/容量）？→ **D7 = v1 不做每文件夹独立外观（仅 grid 可覆盖，见 §7.1；expand 已按 D60 删除）**
 8. 数据目录默认放在 `%APPDATA%\MacFolder\folders\`（隐藏、不占桌面），还是 `桌面\.macfolder\`（可见、方便直接丢文件）？→ **D8 = `%APPDATA%\MacFolder\`；D14 = 便携为可选开关**
 
 ---

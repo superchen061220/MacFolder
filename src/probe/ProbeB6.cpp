@@ -10,7 +10,7 @@
 //   A5  强杀 10 次后零丢失           → Crash 段（真实子进程 + TerminateProcess）
 //   A13 热键注册/冲突/改键提示        → App 段（RegisterHotKey 真实注册 + 同键二次注册必失败）
 //   KI-032 schema 1→2 迁移           → Config 段（v1 样例 + 三类对抗输入 + 备份/写回）
-//   KI-038 settings 十字段           → Config 段（默认值 / 往返 / 非法值回落 + 原值入日志）
+//   KI-038 settings 全字段           → Config 段（默认值 / 往返 / 非法值回落 + 原值入日志）
 //   KI-039 菜单清单冻结              → App 段（托盘 6 项 / 面板 7 项的项数与项序）
 //   D4   自启默认关                  → App 段（独立值名往返，不动真实自启项）
 //
@@ -166,7 +166,7 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
   const std::wstring dir = outDir.empty() ? L"config-out" : outDir;
   CreateDirectoryW(dir.c_str(), nullptr);
   Log::Info(L"test-config 开始，输出目录: " + dir + (injectBreak ? L"（破坏模式）" : L""));
-  g_table += L"# B6 test-config 判定表（KI-032 迁移 / KI-038 settings 十字段 / 原子写）\n";
+  g_table += L"# B6 test-config 判定表（KI-032 迁移 / KI-038 settings 全字段 / 原子写）\n";
   if (injectBreak) g_table += L"> 破坏模式：故意改错期望值，用于证明这套判定表会红\n";
 
   const std::wstring sandbox = MakeSandbox(L"config");
@@ -185,12 +185,12 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S1 Load 成功", ok, err);
     Settings d;   // 默认值（设计-v6 §7.1.1）
     if (injectBreak) d.theme = L"dark";   // 门禁 0：故意把默认主题写错
-    Check(L"S1 settings 十字段缺省值", SettingsEqual(s.cfg.settings, d), SettingsDump(s.cfg.settings));
+    Check(L"S1 settings 全字段缺省值", SettingsEqual(s.cfg.settings, d), SettingsDump(s.cfg.settings));
     Check(L"S1 folders 数量", s.cfg.folders.size() == 1,
           L"n=" + std::to_wstring(s.cfg.folders.size()));
   }
 
-  // ---- S2：十字段往返（非默认值）+ 多文件夹不串味 ----
+  // ---- S2：全字段往返（非默认值）+ 多文件夹不串味 ----
   {
     ConfigStore s;
     s.path = cfgPath;
@@ -225,7 +225,7 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     ConfigStore r;
     r.path = cfgPath;
     Check(L"S2 重新载入成功", r.Load(&err), err);
-    Check(L"S2 settings 十字段往返", SettingsEqual(r.cfg.settings, s.cfg.settings),
+    Check(L"S2 settings 全字段往返", SettingsEqual(r.cfg.settings, s.cfg.settings),
           SettingsDump(r.cfg.settings));
     Check(L"S2 多文件夹数量", r.cfg.folders.size() == 2,
           L"n=" + std::to_wstring(r.cfg.folders.size()));

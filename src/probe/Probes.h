@@ -61,7 +61,7 @@ int RunTestUndo(const std::wstring& outDir, bool injectBreak = false);
 
 // ---- B6（持久化与多文件夹 · M3c）----
 // --test-config=<目录>：**配置契约自证**（KI-032 / KI-038 / KI-039 的验收落点）
-//   ① settings 十字段的默认值 / 非法值回落（原值入日志）；
+//   ① settings 全字段的默认值 / 非法值回落（原值入日志）；
 //   ② folders[] 多文件夹往返 + positions/items 不串味；
 //   ③ schema 1→2 迁移：先备份 `.bak-v1`、monitor/x/y → positions、appearance.theme → settings.theme、
 //      非首个文件夹的 theme 丢弃；迁移后 Save 写回 schema 2；
