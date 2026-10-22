@@ -26,6 +26,8 @@
 | 玻璃体 | 深色 tint `.30/.16` + 白 `.07` | 同上；**额外冷黑压层从 .24 降到 .06**（保持浅色清透，不做控制中心深色） |
 | 色散 | R/B ±6% | 不变 |
 | 背景 | 只模糊面板内（抓帧包围盒） | **不变**；不压暗、不模糊面板外桌面 |
+| **收起态** | 独立的深色块 + 均匀白边 | **与展开态同一套**：预热背板 + `.30/.16` tint + 方向性边光 + squircle（KI-213 已修） |
+| **首次打开** | 展开时才订阅，首帧晚到 ~120ms | **收起态预热一次**（拿到首帧即退订）；展开直接复用（KI-212 已修） |
 
 > 参数字面值与实现：`src/ui/Renderer.cpp` 的 `AppleFolder` 分支 + `Material.cpp::BuildGlassFieldSmooth`；
 > 来源/许可证/哈希：`third_party/liquid-gl/PROVENANCE.md`。
@@ -45,9 +47,9 @@
 
 - `--test-material` **39/0**（社区模型带宽/方向/上限/预算；全链 p50 8.85ms）
 - `--test-render` **122/0**（受控 A/B + 社区模型）
-- `--test-widget` **260/0**（产品路径现在使用 `AppleFolder` + `BuildGlassFieldSmooth`）
+- `--test-widget` **260/0**（产品路径现在使用 `AppleFolder` + `BuildGlassFieldSmooth`；收起态同材质）
 - 十一支门禁全绿；`material-break` / `render-break` 均 exit=2。
-- 真机 `--dump-widget` 出图：面板为浅色清透玻璃，桌面不被压暗。
+- 真机 `--dump-widget` 出图：面板为浅色清透玻璃，桌面不被压暗；首开无"先灰后跳"（KI-212）。
 
 ## 4. 回退
 

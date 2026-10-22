@@ -1,5 +1,5 @@
-# iOS 文件夹玻璃（D62）· 门禁（2026-10-22 14:22）
-产品路径：FolderWindow 使用 AppleFolder + BuildGlassFieldSmooth；RenderInput 默认仍 Default（探针可复现旧路径）。
+# iOS 文件夹玻璃 + 启动/材质一致性 · 门禁（2026-10-22 14:35）
+产品：FolderWindow 使用 AppleFolder + BuildGlassFieldSmooth；收起态预热背板；KI-212/213 已修。
 
 layout     exit=0
 render     exit=0

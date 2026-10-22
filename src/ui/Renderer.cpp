@@ -1645,6 +1645,59 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float tileWpx = (float)(iconRect.right - iconRect.left);
     const float collapsedRadius = tileWpx / 4.0f;
     const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, collapsedRadius);
+    const bool appleTile = (in.glassStyle == RenderInput::GlassStyle::AppleFolder);
+    ComPtr<ID2D1PathGeometry> tilePath;
+    if (appleTile && impl_->d2d) {
+      tilePath = MakeSquirclePath(impl_->d2d.Get(), tile.rect, collapsedRadius);
+    }
+    auto fillTile = [&](ID2D1Brush* b) {
+      if (tilePath) {
+        rt->FillGeometry(tilePath.Get(), b);
+      } else {
+        rt->FillRoundedRectangle(tile, b);
+      }
+    };
+    auto strokeTile = [&](ID2D1Brush* b, float w) {
+      if (tilePath) {
+        rt->DrawGeometry(tilePath.Get(), b, w);
+      } else {
+        rt->DrawRoundedRectangle(tile, b, w);
+      }
+    };
+    // 收起态也用同一张预热背板（屏幕对齐）：否则小窗是透明块、大窗是模糊玻璃 ⇒ 材质不统一。
+    //   只在静止收起态画（形变期由 fillXf 缩放，背板必须保持屏幕锚定，另见 B7a-2 B）。
+    if (!hasFill && in.backdrop.valid()) {
+      const BackdropInput& bd = in.backdrop;
+      ComPtr<ID2D1Bitmap> bmp;
+      const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+      if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)bd.w, (UINT32)bd.h), bd.bgra,
+                                     (UINT32)bd.stride, props, bmp.GetAddressOf()))) {
+        const D2D1_RECT_F dest =
+            RectF((float)(bd.screenRect.left - origin.left),
+                  (float)(bd.screenRect.top - origin.top),
+                  (float)(bd.screenRect.right - origin.left),
+                  (float)(bd.screenRect.bottom - origin.top));
+        const D2D1_RECT_F src = RectF(0.0f, 0.0f, (float)bd.w, (float)bd.h);
+        ComPtr<ID2D1RoundedRectangleGeometry> geo;
+        const bool hasClip =
+            tilePath ? true
+                     : (impl_->d2d && SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(
+                                               tile, geo.GetAddressOf())));
+        if (hasClip) {
+          ComPtr<ID2D1Layer> layer;
+          if (SUCCEEDED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
+            rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            ID2D1Geometry* clipGeo =
+                tilePath ? (ID2D1Geometry*)tilePath.Get() : (ID2D1Geometry*)geo.Get();
+            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo), layer.Get());
+            rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+            rt->PopLayer();
+            rt->SetTransform(fillXf);
+          }
+        }
+      }
+    }
     // ---- 2026-10-15：形变期的容器归属（KI-116 → KI-124 的完整经过）----
     // 病一（KI-116）：块容器（块∪标签的圆角矩形）与面板容器**矩形不同** ⇒ 放大帧里两条轮廓
     //   同时可见（"双层圆角描边"，6× 放大图可复核）。当时的修法是"形变期收起趟**什么都不画**"。
@@ -1660,9 +1713,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       {
         D2D1_GRADIENT_STOP stops[2]{};
         stops[0].position = 0.0f;
-        stops[0].color = Rgba(16, 17, 22, 0.24f);
+        stops[0].color = Rgba(16, 17, 22, 0.30f);
         stops[1].position = 1.0f;
-        stops[1].color = Rgba(16, 17, 22, 0.10f);
+        stops[1].color = Rgba(16, 17, 22, 0.16f);
         ComPtr<ID2D1GradientStopCollection> coll;
         if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
           ComPtr<ID2D1LinearGradientBrush> lg;
@@ -1670,14 +1723,35 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           lp.startPoint = D2D1::Point2F(tile.rect.left, tile.rect.top);
           lp.endPoint = D2D1::Point2F(tile.rect.right, tile.rect.bottom);
           if (SUCCEEDED(rt->CreateLinearGradientBrush(lp, coll.Get(), lg.GetAddressOf()))) {
-            rt->FillRoundedRectangle(tile, lg.Get());
+            fillTile(lg.Get());
           }
         }
       }
       brush->SetColor(Rgba(255, 255, 255, 0.07f));
-      rt->FillRoundedRectangle(tile, brush.Get());
-      brush->SetColor(Rgba(255, 255, 255, 0.34f));
-      rt->DrawRoundedRectangle(tile, brush.Get(), 1.0f);
+      fillTile(brush.Get());
+      if (appleTile) {
+        // 与面板同一条方向性边光（左上亮、右下弱），小窗/大窗材质统一
+        D2D1_GRADIENT_STOP rs[3]{};
+        rs[0].position = 0.0f;
+        rs[0].color = Rgba(255, 255, 255, 0.55f);
+        rs[1].position = 0.45f;
+        rs[1].color = Rgba(255, 255, 255, 0.20f);
+        rs[2].position = 1.0f;
+        rs[2].color = Rgba(255, 255, 255, 0.08f);
+        ComPtr<ID2D1GradientStopCollection> rc;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(rs, 3, rc.GetAddressOf()))) {
+          D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES rp{};
+          rp.startPoint = D2D1::Point2F(tile.rect.left, tile.rect.top);
+          rp.endPoint = D2D1::Point2F(tile.rect.right, tile.rect.bottom);
+          ComPtr<ID2D1LinearGradientBrush> rb;
+          if (SUCCEEDED(rt->CreateLinearGradientBrush(rp, rc.Get(), rb.GetAddressOf()))) {
+            strokeTile(rb.Get(), 1.25f);
+          }
+        }
+      } else {
+        brush->SetColor(Rgba(255, 255, 255, 0.34f));
+        strokeTile(brush.Get(), 1.0f);
+      }
       // 审计：收起态容器**实际画下去**的几何（局部 tile 经当前 fillXf 映射到 viewport）
       const float cx0 = tile.rect.left * fillXf._11 + tile.rect.top * fillXf._21 + fillXf._31;
       const float cy0 = tile.rect.left * fillXf._12 + tile.rect.top * fillXf._22 + fillXf._32;

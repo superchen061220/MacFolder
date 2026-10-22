@@ -15,7 +15,7 @@ OK   面板左上角透明（圆角生效）  角点 alpha=0
 OK   圆角内侧不透明（不是整块缺失）  (86,86) alpha=255
 OK   中心像素不透明且 alpha 合理  alpha=255
 OK   微预览区有真实内容（颜色数≥60 且 饱和像素≥20）  颜色数=1393 饱和=1778
-OK   12 项时 `9+` 角标出现（角标区比对照区亮）  角标区均值=70 对照区均值=36
+OK   12 项时 `9+` 角标出现（角标区比对照区亮）  角标区均值=71 对照区均值=36
 
 ## 3x3(9项)
 OK   画布尺寸 = 包围盒  实测=220x220 期望=220x220
@@ -150,9 +150,9 @@ OK   C 折射：面板中心逐字节不变（场为零）
 OK   C 折射：边缘带 >20% 像素被搬动  41%
 OK   C 折射：中心带无差异  0
 OK   C 折射：对照图渲染成功  
-OK   C Apple 试验：控制中心风格渲染成功  
+OK   C Apple 试验：iOS 文件夹玻璃渲染成功  
 OK   C Apple 试验：顶缘方向性高光（边缘比内侧亮）  rim=111 inner=63
-OK   C Apple 试验：玻璃体比默认更暗（更接近控制中心）  apple=85 default=89
+OK   C Apple 试验：玻璃体略暗于默认（浅色清透）  apple=85 default=89
 OK   C Apple 试验：对照 PNG 已写出  C:\Users\19155\Desktop\MacFolder\docs\evidence\B7a2C-parity-gates-20261022\render\B7a2C-parity-apple.png
 OK   C 社区模型：高对比背板渲染成功  
 OK   C 社区模型：对照图已写出  C:\Users\19155\Desktop\MacFolder\docs\evidence\B7a2C-parity-gates-20261022\render\B7a2C-community-refraction.png

@@ -398,8 +398,33 @@ void FolderWindow::RestartBackdropForGlass() {
   Log::Info(L"B7a-2: 折射强度 → " + std::to_wstring(glassStrength_) + L"（已重订阅背板）");
 }
 
-void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
+void FolderWindow::MaybePrewarmBackdrop() {
+  // 首次展开"先灰后跳"的根因：抓帧首帧要等帧泵 + 材质（实测 ~120ms），而展开动画立刻开始。
+  //   收起态先预热一次（订阅 → 首帧 → 立即退订），展开时直接复用；不常驻抓帧。
+  if (!capture_ || !hwnd_ || expanded_ || anim_.running()) return;
+  const RECT& pn = layout_.panel;
+  if (pn.right <= pn.left || pn.bottom <= pn.top) return;
+  // 面板几何变了（尺寸/位置）⇒ 旧预热作废，允许重试
+  if (prewarmPanelRect_.right > prewarmPanelRect_.left &&
+      (prewarmPanelRect_.left != pn.left || prewarmPanelRect_.top != pn.top ||
+       prewarmPanelRect_.right != pn.right || prewarmPanelRect_.bottom != pn.bottom)) {
+    prewarmTried_ = false;
+  }
+  if (backdropToken_ || backdropCur_ || prewarmTried_) return;
+
+  RECT travel = rect();
+  travel.left = std::min({travel.left, layout_.widget.left, pn.left});
+  travel.top = std::min({travel.top, layout_.widget.top, pn.top});
+  travel.right = std::max({travel.right, layout_.widget.right, pn.right});
+  travel.bottom = std::max({travel.bottom, layout_.widget.bottom, pn.bottom});
+  prewarmTried_ = true;
+  prewarmPanelRect_ = pn;
+  StartBackdropCapture(travel, true);
+}
+
+void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) {
   if (!capture_ || backdropToken_ || !hwnd_) return;
+  prewarmOnly_ = oneShot;
   RECT r = travelScreen;
   const int margin = DipToPx(18, dpi_);   // bezel 14 + 余量（位移一律向内采样，不需要更大）
   r.left -= margin;
@@ -481,6 +506,8 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
       &err);
   if (!backdropToken_) {
     Log::Warn(L"B7a-2: 背板订阅失败（材质退化为保底）: " + err);
+    prewarmOnly_ = false;
+    prewarmTried_ = false;
   } else {
     Log::Info(L"B7a-2: 背板订阅 " + std::to_wstring(r.right - r.left) + L"x" +
               std::to_wstring(r.bottom - r.top) + L" n=" + std::to_wstring(gp.refractiveIndex) +
@@ -1177,6 +1204,7 @@ void FolderWindow::RelayoutAndRedraw() {
   //   （窗口位置/DPI/面板尺寸都在上面变了；这里晚一步，收起判据就会对着旧几何）。
   RebuildPanelShape();
   UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
+  MaybePrewarmBackdrop();
 }
 
 void FolderWindow::BuildHitTable() {
@@ -1348,7 +1376,7 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
-  if (capture_ && (expanded_ || anim_.running())) {
+  if (capture_) {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
     backdropRect = backdropRect_;
@@ -1404,7 +1432,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
-  if (capture_ && (expanded_ || anim_.running())) {
+  if (capture_) {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
     backdropRect = backdropRect_;
@@ -1669,6 +1697,12 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case kBackdropMsg:
       // B7a-2：抓帧线程只放了缓冲，这里在 UI 线程重画（不跨线程碰 D2D/窗口）
       UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
+      if (prewarmOnly_) {
+        // 预热只取首帧：若此刻没有展开/动画则退订；若展开已开始，则把它转为正常订阅
+        //   （否则动画期间丢掉后续帧，背板会停在预热那一帧）。
+        prewarmOnly_ = false;
+        if (!expanded_ && !anim_.running()) StopBackdropCapture();
+      }
       return 0;
 
     // ---- B5：条目右键菜单（F2 / D16 冻结清单）----

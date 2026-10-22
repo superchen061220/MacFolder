@@ -444,8 +444,12 @@ class FolderWindow {
   uint64_t backdropSeq_ = 0;
   GlassParams backdropParams_{};
   double glassStrength_ = 0.5;   // settings.glassStrength（0–1）
-  void StartBackdropCapture(const RECT& travelScreen);
+  bool prewarmOnly_ = false;     // 启动预热：拿到首帧后背板即退订（不常驻抓帧）
+  bool prewarmTried_ = false;
+  RECT prewarmPanelRect_{};      // 预热时的面板几何；变了就允许再预热
+  void StartBackdropCapture(const RECT& travelScreen, bool oneShot = false);
   void StopBackdropCapture();
+  void MaybePrewarmBackdrop();      // 收起态预热一次背板，避免首次展开"先灰后跳"
   void RestartBackdropForGlass();   // 滑块去抖后重建（正展开时）
 
   Renderer renderer_;
@@ -685,7 +689,7 @@ class FolderWindow {
   MenuKind MenuKindForPoint(POINT ptScreen, int* cell = nullptr) const;
   void SetPanelMenuHook(std::function<void(int)> f) { panelMenu_ = std::move(f); }
   // B7a-2：抓帧服务（由 main 注入；为空 = 只走保底材质）
-  void SetCaptureService(CaptureService* c) { capture_ = c; }
+  void SetCaptureService(CaptureService* c) { capture_ = c; MaybePrewarmBackdrop(); }
   int ShowPanelMenu();   // 弹出并返回所选 id（排序子项直接返回 kPanelMenuSortBy*）
   // 执行面板菜单动作。返回 false = 该 id 不被本窗口接受（由调用方决定是否报错）
   bool InvokePanelMenuItem(int id);
