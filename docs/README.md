@@ -1,6 +1,6 @@
 # docs/ 索引 —— 哪份是现行、哪份是历史
 
-> **本文用途**：`docs/` 下平铺了 **17 份 `.md`（含本索引）**、`evidence/` 下 **14 个证据子目录 + 顶层 567 个文件**（计数为 2026-10-21 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
+> **本文用途**：`docs/` 下平铺了 **17 份 `.md`（含本索引）**、`evidence/` 下 **14 个证据子目录 + 顶层 570 个文件**（计数为 2026-10-21 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
 > **计数怎么复核**：`(Get-ChildItem docs -Filter *.md).Count` · `(Get-ChildItem docs\evidence -Directory).Count` · `(Get-ChildItem docs\evidence -File).Count`。
 > **维护规则**：**每次升版/新增文档时同步本文件**（与 [批次计划-v8 §F.1](MacFolder-工作流程与批次计划-v8.md) 的"改版新建文件"规则配套）。
 > **最后同步**：2026-10-21（**B7a-2 A 段轮**）：抓帧服务接进 App 生命周期；挂件窗/设置窗设 `WDA_EXCLUDEFROMCAPTURE`（**分层窗实测**：品红 9216→0）；保底材质 = 顶缘内高光 + 镜面渐变边（render **100/0**，+6 条断言；破坏模式 6 条报红）；capture **29/0**（+2 条分层窗）；十支全绿。**B/C 段未做**；新增 **KI-207**（D2D→CPU 口径待点头）/ **KI-208**（`--test-render-break` 非独立开关）。证据 `B7a2A-*`。勾选 **91/10**。
@@ -102,7 +102,7 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `D56-*` | **D56 · D55 复检整改轮（2026-10-16）**：`D56-build-warnings-*`（**门禁 #1 的 warning 计数**：全清重建 `0 warning / 0 error`，工具 `tools/recheck/verify-build-warnings.ps1`）· `D56-gate-proof-*`（**验收 + 门禁 0 双向证明**：控制组 236/90/68 → KI-179 破坏报红 → KI-177 破坏报红 5 条 → 收尾回绿；含"删除前后画面逐字节不变 11/11"对照） |
 | `KI186-*` | **KI-186 · 真实拖放修复（2026-10-18）**：`KI186-gate-proof-*`（**门禁 0 双向证明**：基线绿 → 退回 `CoInitializeEx` 后 OLE 前置断言报红 → 还原重建回绿；含 1621 失败首跑留痕 —— "还原用 Copy-Item 保留旧 mtime ⇒ 根本没重编译"，与 KI-170/171 同族）· `KI186-real-launch-*`（**真机启动**：`RegisterDragDrop 成功` + 修复前 3 次失败的对照）· 门禁逐轮 `ANIM-scale-gate-ki186{b,c,d}-*` |
 | `D59-*` | **D59 · 亚像素内容几何（2026-10-21）**：`D59-gate-proof-*`（**门禁 0 双向证明**：控制组 260/94/68 全绿 → 三处同时打断（断接线 / 几何取整 / 渲染器忽略 `viewportF`）⇒ **5 条指定断言报红** → 逐字节还原后回绿；含两处"半吊子尝试"的实测留痕） |
-| `B7a2B-*` | **B7a-2 B 段（2026-10-22）**：`B7a2B-regression-*`（十一支全绿）· `B7a2B-material-report-*`（13/0，三尺寸耗时）· `B7a2B-render-report-*`（106/0，含背板合成断言）· `B7a2B-material-gate0-*` + `B7a2B-material-break-*`（阈值改 0ms ⇒ 报红）· `B7a2B-feed-smoke-*`（订阅→帧泵→首帧背板） |
+| `B7a2B-*` | **B7a-2 B 段（2026-10-22）**：`B7a2B-regression-*`（十一支全绿；1253 轮含复检修复）· `B7a2B-material-report-*`（13/0，三尺寸耗时）· `B7a2B-render-report-*`（106/0，含背板合成断言）· `B7a2B-material-gate0-*` + `B7a2B-material-break-*`（阈值改 0ms ⇒ 报红）· `B7a2B-feed-smoke-*`（订阅→帧泵→首帧背板） |
 | `B7a2A-*` | **B7a-2 A 段（2026-10-21）**：`B7a2A-regression-*`（十支门禁全绿：render 100 / capture 29）· `B7a2A-capture-report-*`（含分层窗 WDA 9216→0）· `B7a2A-render-gate0-*` + `B7a2A-render-break-*`（顶缘高光断言破坏后 6 条报红） |
 | `B7a1-*` | **B7a-1 · 抓帧常驻化（2026-10-21）**：`B7a1-capture-report-*`（判定表 **27/0**：S1 成本拆分 / 限频上限 / 自反馈 A/B / `ACCESS_LOST` 重建 / 跨屏纯函数 / 空闲 CPU）· `B7a1-capture-long-*`（16.7s CPU/WS 采样，活跃 3.27% / 空闲 0.00%）· `B7a1-capture-gate0-*` + `B7a1-capture-break-*`（**门禁 0**：成本阈值改 0ms ⇒ 指定断言报红）· `B7a1-regression-*`（既有九支 + capture 全绿） |
 | `B6-*` / `B6b-*` | **B6 持久化与多文件夹（2026-10-21）**：`B6-gates-*`（八支门禁）· `B6-gate0-*`（三支 break 均 exit=2）· `B6-bench-*`（A4 两工况）· `B6-recheck-*`（独立复检的破坏覆盖）。**B6b 设置面板（2026-10-21）**：`B6b-gates-*`（九支门禁 + settings-break，全绿）· `B6b-test-settings-*`（判定表 57/0，含 2 条接线层断言）· `B6b-settings-{96,144}dpi.png`（面板自证图）· `B6b-gate0-dispatch-*`（删 `case kPanelMenuSettings` ⇒ 报红 → 还原 + 重编 ⇒ 回绿；含"Copy-Item 旧 mtime 漏编"的留痕）· `B6b-bench-*`（A4 复测）· `B6b-build-warnings-*`（门禁 #1：全清重建 0 warning / 0 error） |

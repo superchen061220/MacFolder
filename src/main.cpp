@@ -905,6 +905,8 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunTestCapture(cl.Get(L"test-capture", L"capture-out"), false);
   } else if (cl.Has(L"test-capture-break")) {
     rc = mf::RunTestCapture(cl.Get(L"test-capture-break", L"capture-break-out"), true);
+  } else if (cl.Has(L"dump-widget")) {
+    rc = mf::RunDumpWidget(cl.Get(L"dump-widget", L"dump-out"));
   } else if (cl.Has(L"test-material")) {
     rc = mf::RunTestMaterial(cl.Get(L"test-material", L"material-out"),
                              cl.Has(L"test-material-break"));

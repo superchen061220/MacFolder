@@ -603,7 +603,7 @@ void CaptureService::PumpDesktopOnce(const RECT& avoid) {
   ReleaseDC(nullptr, screen);
   ShowWindow(h, SW_SHOWNOACTIVATE);
   UpdateWindow(h);
-  Sleep(60);   // 让合成器把它送进一帧
+  Sleep(30);   // 让合成器把它送进一帧（尽量缩短可见闪窗）
   DestroyWindow(h);
   mf::Log::Info(L"CaptureService: 帧泵已制造一次桌面变化（订阅后首帧）");
 }

@@ -901,7 +901,6 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   const float radiusDipFinal = radiusDip;
 
   auto drawPanelContainer = [&](const D2D1::Matrix3x2F& xf) {
-    rt->SetTransform(xf);
     // ⚠ 半径单位：容器画在**窗口坐标**（Identity）时要用 px；
     //   经 fillXf（局部→窗口）时要用 DIP×scale。故这里按是否收敛分别处理。
     const float radiusPx = containerConverged ? radiusDipFinal : radiusDipFinal * scale;
@@ -914,41 +913,54 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(cr, radiusPx, radiusPx);
 
     // ---- B7a-2：玻璃背板（已 blur + saturation 的 BGRA）----
-    //   为什么先画：背板是"身后的像素"，tint / 高光都叠在它上面。
-    //   圆角裁剪用 layer + 圆角几何（D2D 1.0），否则四角会露出方形背板。
-    //   `layout.panel` 是**屏幕坐标**，`origin` 是本帧位图原点 ⇒ dest = screen - origin。
+    //   ⚠ 必须在 **Identity** 下画：背板是"屏幕上的真实像素"，窗口长大时应当**原地露出更多桌面**，
+    //     而不是跟着容器一起缩放（B7a-2 B 段复检发现：画在 xf 内会把壁纸整体拉大，观感是"背景在放大"）。
+    //   做法：把当前容器矩形经 xf 映射到窗口坐标 → 用它做圆角裁剪；背板本身按
+    //   `screen - origin` 原样落位（Identity），于是只有"裁剪窗口"在长大。
     if (in.backdrop.valid()) {
       const BackdropInput& bd = in.backdrop;
-      RECT inter{std::max<LONG>(in.layout.panel.left, bd.screenRect.left),
-                 std::max<LONG>(in.layout.panel.top, bd.screenRect.top),
-                 std::min<LONG>(in.layout.panel.right, bd.screenRect.right),
-                 std::min<LONG>(in.layout.panel.bottom, bd.screenRect.bottom)};
-      if (inter.right > inter.left && inter.bottom > inter.top) {
-        ComPtr<ID2D1Bitmap> bmp;
-        const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-        if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)bd.w, (UINT32)bd.h), bd.bgra,
-                                       (UINT32)bd.stride, props, bmp.GetAddressOf()))) {
-          const D2D1_RECT_F dest =
-              RectF((float)(inter.left - origin.left), (float)(inter.top - origin.top),
-                    (float)(inter.right - origin.left), (float)(inter.bottom - origin.top));
-          const D2D1_RECT_F src =
-              RectF((float)(inter.left - bd.screenRect.left),
-                    (float)(inter.top - bd.screenRect.top),
-                    (float)(inter.right - bd.screenRect.left),
-                    (float)(inter.bottom - bd.screenRect.top));
-          ComPtr<ID2D1RoundedRectangleGeometry> geo;
-          if (impl_->d2d && SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(panelRR, geo.GetAddressOf()))) {
-            ComPtr<ID2D1Layer> layer;
-            if (SUCCEEDED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
-              rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), geo.Get()), layer.Get());
-              rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
-              rt->PopLayer();
-            }
+      auto xfRect = [&](const D2D1_RECT_F& r) {
+        const float xs[4] = {r.left, r.right, r.left, r.right};
+        const float ys[4] = {r.top, r.top, r.bottom, r.bottom};
+        float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+        for (int i = 0; i < 4; ++i) {
+          const float x = xs[i] * xf._11 + ys[i] * xf._21 + xf._31;
+          const float y = xs[i] * xf._12 + ys[i] * xf._22 + xf._32;
+          minx = std::min(minx, x);
+          miny = std::min(miny, y);
+          maxx = std::max(maxx, x);
+          maxy = std::max(maxy, y);
+        }
+        return RectF(minx, miny, maxx, maxy);
+      };
+      const D2D1_RECT_F wr = xfRect(cr);
+      const float rs = 0.5f * (std::fabs(xf._11) + std::fabs(xf._22));
+      const D2D1_ROUNDED_RECT clipRR = D2D1::RoundedRect(wr, radiusPx * rs, radiusPx * rs);
+      ComPtr<ID2D1Bitmap> bmp;
+      const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+      if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)bd.w, (UINT32)bd.h), bd.bgra,
+                                     (UINT32)bd.stride, props, bmp.GetAddressOf()))) {
+        const D2D1_RECT_F dest =
+            RectF((float)(bd.screenRect.left - origin.left),
+                  (float)(bd.screenRect.top - origin.top),
+                  (float)(bd.screenRect.right - origin.left),
+                  (float)(bd.screenRect.bottom - origin.top));
+        const D2D1_RECT_F src = RectF(0.0f, 0.0f, (float)bd.w, (float)bd.h);
+        ComPtr<ID2D1RoundedRectangleGeometry> geo;
+        if (impl_->d2d &&
+            SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(clipRR, geo.GetAddressOf()))) {
+          ComPtr<ID2D1Layer> layer;
+          if (SUCCEEDED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
+            rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), geo.Get()), layer.Get());
+            rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+            rt->PopLayer();
           }
         }
       }
     }
+    rt->SetTransform(xf);
     {
       D2D1_GRADIENT_STOP stops[2]{};
       stops[0].position = 0.0f;

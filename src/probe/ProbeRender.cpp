@@ -633,6 +633,55 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       }
       Check(L"B7a-2 背板：画面差异 > 20% 像素", diff > (long long)(plain.w * plain.h / 5),
             L"差异=" + std::to_wstring(diff));
+
+      // ---- 形变期：背板必须**屏幕对齐**（不随容器缩放）----
+      //   做法：背板上画一条已知屏幕 x 的竖线 ⇒ 在中间进度渲染，竖线应落在
+      //   `屏幕x - viewport.left`；旧实现把背板画在 xf 内，会按容器比例内缩。
+      {
+        const RECT blk = lay.collapsedWidgetRect;
+        const RECT pnl = lay.panel;
+        RECT vp{blk.left + (pnl.left - blk.left) / 2, blk.top + (pnl.top - blk.top) / 2,
+                blk.right + (pnl.right - blk.right) / 2, blk.bottom + (pnl.bottom - blk.bottom) / 2};
+        if (vp.right <= vp.left || vp.bottom <= vp.top) vp = pnl;
+        const int stripeScreen = pnl.left + 60;
+        std::vector<uint8_t> stripe((size_t)pw * ph * 4, 0);
+        for (int y = 0; y < ph; ++y) {
+          for (int x = 0; x < pw; ++x) {
+            uint8_t* q = stripe.data() + ((size_t)y * pw + x) * 4;
+            const bool on = (pnl.left + x) >= stripeScreen && (pnl.left + x) < stripeScreen + 6;
+            q[0] = on ? 255 : 0;
+            q[1] = 0;
+            q[2] = on ? 255 : 0;
+            q[3] = 255;
+          }
+        }
+        RenderInput mid = base;
+        mid.expandProgress = 0.5;
+        mid.viewportOverride = vp;
+        mid.viewportF = mf::FloatRect{(float)vp.left, (float)vp.top, (float)vp.right,
+                                      (float)vp.bottom};
+        mid.morphBlockRect = blk;
+        mid.backdrop.bgra = stripe.data();
+        mid.backdrop.w = pw;
+        mid.backdrop.h = ph;
+        mid.backdrop.stride = pw * 4;
+        mid.backdrop.screenRect = pnl;
+        RenderSurface ms;
+        if (renderer.Render(mid, &ms)) {
+          const int row = (vp.top + vp.bottom) / 2 - vp.top;
+          int firstMagenta = -1;
+          for (int x = 0; x < ms.w; ++x) {
+            const uint8_t* q = ms.Px(x, row);
+            if (q[2] > 100 && q[0] > 100 && q[1] < 80) { firstMagenta = x; break; }
+          }
+          const int expect = stripeScreen - vp.left;
+          Check(L"B7a-2 背板：形变期屏幕对齐（竖线不随容器缩放）",
+                firstMagenta >= 0 && std::abs(firstMagenta - expect) <= 3,
+                L"实测x=" + std::to_wstring(firstMagenta) + L" 期望≈" + std::to_wstring(expect));
+        } else {
+          Check(L"B7a-2 背板：形变期渲染成功", false, L"");
+        }
+      }
     }
   }
 

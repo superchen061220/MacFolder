@@ -461,6 +461,42 @@ int RunTestCapture(const std::wstring& outDir, bool injectBreak) {
       DestroyWindow(layered);
     }
 
+    // ---- 子窗口（WDA 的 API 边界）----
+    //   实测：`SetWindowDisplayAffinity` 对**子窗口**返回 FALSE（API 只支持顶层窗口）；
+    //   而"分层窗口 SetParent 到普通宿主后是否仍被合成"在本夹具里是否定的（plain=0），
+    //   所以**不能**用这个夹具判定自反馈。产品侧的结论另见 known-issues §63.9：
+    //   挂件在生产路径里是**顶层**窗口（没有调用 MountToDesktopLayer），WDA 在顶层设成功。
+    {
+      HWND host = CreateMarker(rectA.left + 120, rectA.top + 120, 140, RGB(0, 255, 0));
+      HWND child = CreateLayeredMarker(rectA.left + 130, rectA.top + 130, 64);
+      if (!host || !child) {
+        Check(L"子窗口夹具创建", false);
+      } else {
+        SetParent(child, host);
+        ShowWindow(child, SW_SHOWNOACTIVATE);
+        RECT cr{};
+        GetWindowRect(child, &cr);
+        const RECT childRect{cr.left, cr.top, cr.right, cr.bottom};
+        auto countChild = [&]() -> int {
+          std::lock_guard<std::mutex> lk(sink.mu);
+          CaptureFrame f = sink.last;
+          f.bgra = sink.pixels.data();
+          f.stride = (f.regionPx.right - f.regionPx.left) * 4;
+          return CountMagenta(f, childRect);
+        };
+        const uint64_t c1 = sink.count.load();
+        DxgiCapture::NudgeWindow(driver);
+        WaitFrames(sink, c1, 1200);
+        const int plain = countChild();
+        Note(L"子窗口夹具：分层子窗口在普通宿主下不可见（n=" + std::to_wstring(plain) +
+             L"）⇒ 不能用它判定自反馈");
+        const BOOL affChild = SetWindowDisplayAffinity(child, WDA_EXCLUDEFROMCAPTURE);
+        Check(L"WDA 对子窗口返回失败（API 只支持顶层窗口）", affChild == FALSE,
+              L"aff=" + std::to_wstring(affChild));
+        DestroyWindow(child);
+        DestroyWindow(host);
+      }
+    }
     sink.keepPixels.store(false);
   }
 

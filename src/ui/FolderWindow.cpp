@@ -381,6 +381,15 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
   r.bottom += margin;
   GlassParams gp;
   gp.dpi = dpi_;
+  // 同一位置再次展开：复用上一帧，避免"面板先是一块灰、~100ms 后背板突然出现"的突变。
+  {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
+      const int dx = (backdropRect_.left + backdropRect_.right) / 2 - (r.left + r.right) / 2;
+      const int dy = (backdropRect_.top + backdropRect_.bottom) / 2 - (r.top + r.bottom) / 2;
+      if (dx * dx + dy * dy > 40 * 40) backdropCur_.reset();   // 位置变了 ⇒ 旧背板作废
+    }
+  }
   std::wstring err;
   backdropToken_ = capture_->Subscribe(
       r,
@@ -415,8 +424,8 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
 void FolderWindow::StopBackdropCapture() {
   if (capture_ && backdropToken_) capture_->Unsubscribe(backdropToken_);
   backdropToken_ = 0;
-  std::lock_guard<std::mutex> lk(backdropMu_);
-  backdropCur_.reset();
+  // ⚠ 刻意**不清** backdropCur_：同位置再次展开可立即复用（消除背板晚到的突变）。
+  //   位置变化时由 StartBackdropCapture 的中心距判据作废旧背板。
 }
 
 bool FolderWindow::SetExpanded(bool on) {

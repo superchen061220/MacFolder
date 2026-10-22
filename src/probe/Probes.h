@@ -107,4 +107,8 @@ int RunTestCapture(const std::wstring& outDir, bool injectBreak = false);
 //   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-material-break`）= 门禁 0。
 int RunTestMaterial(const std::wstring& outDir, bool injectBreak = false);
 
+// ---- B7a-2 复检：用真实抓帧服务 + 真实渲染器出一帧 PNG（不依赖屏幕 Z 序）----
+// --dump-widget=<目录>：输出 widget-backdrop.png / widget-nobackdrop.png
+int RunDumpWidget(const std::wstring& outDir);
+
 }  // namespace mf
