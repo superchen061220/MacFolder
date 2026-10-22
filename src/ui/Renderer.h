@@ -56,6 +56,23 @@ struct FloatRect {
   bool valid() const { return right > left && bottom > top; }
 };
 
+// B7a-2（2026-10-22）：玻璃**背板**（已完成 blur + saturation 的 BGRA8，opaque）。
+//   · `screenRect` = 这块像素在屏幕上的矩形（物理像素）；渲染器用
+//     `screenRect - origin` 把它落到本帧位图里（origin = viewportOverride / layout.widget）。
+//   · 数据只在本次 Render 期间有效（调用方负责生命周期）。
+//   · 不提供时行为与 B7a-2 之前**完全一致**（保底路径）。
+struct BackdropInput {
+  const uint8_t* bgra = nullptr;
+  int w = 0;
+  int h = 0;
+  int stride = 0;           // 字节
+  RECT screenRect{};
+  bool valid() const {
+    return bgra != nullptr && w > 0 && h > 0 && stride >= w * 4 &&
+           screenRect.right > screenRect.left && screenRect.bottom > screenRect.top;
+  }
+};
+
 struct RenderInput {
   LayoutResult layout{};                 // 矩形全部来自 LayoutEngine（物理像素）
   std::vector<RenderItem> items{};       // 与 layout.cells[0..itemsOnPage) 一一对应
@@ -68,6 +85,9 @@ struct RenderInput {
   // expandProgress：1 = 完全展开；0..1 = 展开动画中（透明度 0→1、缩放 0.92→1）。
   // 传 1 时行为与本切片之前完全一致（向后兼容）。
   double expandProgress = 1.0;
+
+  // ---- B7a-2：背板（可选；无效时走保底路径）----
+  BackdropInput backdrop{};
 
   // ---- 2026-10-15：窗口生长 + Launchpad 式内容交叉淡变 ----
   // viewportOverride：**本帧窗口矩形**（屏幕坐标，物理像素）。

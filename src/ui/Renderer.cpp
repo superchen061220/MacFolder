@@ -912,6 +912,43 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //     ⇒ 必须减 origin（RoundedLocal 的既有语义），且变换是 curXf/fillXf。
     const D2D1_RECT_F cr = containerConverged ? containerRect : ToLocalF(containerRect, origin);
     const D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(cr, radiusPx, radiusPx);
+
+    // ---- B7a-2：玻璃背板（已 blur + saturation 的 BGRA）----
+    //   为什么先画：背板是"身后的像素"，tint / 高光都叠在它上面。
+    //   圆角裁剪用 layer + 圆角几何（D2D 1.0），否则四角会露出方形背板。
+    //   `layout.panel` 是**屏幕坐标**，`origin` 是本帧位图原点 ⇒ dest = screen - origin。
+    if (in.backdrop.valid()) {
+      const BackdropInput& bd = in.backdrop;
+      RECT inter{std::max<LONG>(in.layout.panel.left, bd.screenRect.left),
+                 std::max<LONG>(in.layout.panel.top, bd.screenRect.top),
+                 std::min<LONG>(in.layout.panel.right, bd.screenRect.right),
+                 std::min<LONG>(in.layout.panel.bottom, bd.screenRect.bottom)};
+      if (inter.right > inter.left && inter.bottom > inter.top) {
+        ComPtr<ID2D1Bitmap> bmp;
+        const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+        if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)bd.w, (UINT32)bd.h), bd.bgra,
+                                       (UINT32)bd.stride, props, bmp.GetAddressOf()))) {
+          const D2D1_RECT_F dest =
+              RectF((float)(inter.left - origin.left), (float)(inter.top - origin.top),
+                    (float)(inter.right - origin.left), (float)(inter.bottom - origin.top));
+          const D2D1_RECT_F src =
+              RectF((float)(inter.left - bd.screenRect.left),
+                    (float)(inter.top - bd.screenRect.top),
+                    (float)(inter.right - bd.screenRect.left),
+                    (float)(inter.bottom - bd.screenRect.top));
+          ComPtr<ID2D1RoundedRectangleGeometry> geo;
+          if (impl_->d2d && SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(panelRR, geo.GetAddressOf()))) {
+            ComPtr<ID2D1Layer> layer;
+            if (SUCCEEDED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
+              rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), geo.Get()), layer.Get());
+              rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+              rt->PopLayer();
+            }
+          }
+        }
+      }
+    }
     {
       D2D1_GRADIENT_STOP stops[2]{};
       stops[0].position = 0.0f;

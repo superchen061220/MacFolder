@@ -101,4 +101,10 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak = false);
 //   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-capture-break`）= 门禁 0。
 int RunTestCapture(const std::wstring& outDir, bool injectBreak = false);
 
+// ---- B7a-2（材质链 · M4-1b）----
+// --test-material=<目录>：CPU 材质链的机器可判部分 —— 模糊（降方差/边界 clamp）、
+//   饱和度（1.0 不变 / 0 灰度 / 1.45 增彩）、圆角距离、三尺寸耗时（96/524×436/580×492）。
+//   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-material-break`）= 门禁 0。
+int RunTestMaterial(const std::wstring& outDir, bool injectBreak = false);
+
 }  // namespace mf

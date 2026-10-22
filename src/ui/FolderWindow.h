@@ -11,7 +11,10 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -22,9 +25,12 @@
 #include "config/ConfigStore.h"
 #include "ui/Animator.h"
 #include "ui/LayoutEngine.h"
+#include "ui/Material.h"
 #include "ui/Renderer.h"
 
 namespace mf {
+
+class CaptureService;   // B7a-2：抓帧服务（SetCaptureService 注入）
 
 class FolderWindow {
  public:
@@ -423,6 +429,17 @@ class FolderWindow {
   std::wstring label_ = L"文件夹";
 
   // ---- B4 切片 3 状态 ----
+  // ---- B7a-2：背板（抓帧 → CPU 材质 → 玻璃）----
+  CaptureService* capture_ = nullptr;
+  uint64_t backdropToken_ = 0;
+  std::mutex backdropMu_;
+  std::shared_ptr<std::vector<uint8_t>> backdropCur_;
+  RECT backdropRect_{};
+  uint64_t backdropSeq_ = 0;
+  GlassParams backdropParams_{};
+  void StartBackdropCapture(const RECT& travelScreen);
+  void StopBackdropCapture();
+
   Renderer renderer_;
   Animator anim_;             // 切片 4：展开/收起/翻页动画
   double lastFrameMs_ = 0.0;  // 上一帧耗时（A3 帧时统计）
@@ -659,6 +676,8 @@ class FolderWindow {
   enum class MenuKind { None, Item, Panel };
   MenuKind MenuKindForPoint(POINT ptScreen, int* cell = nullptr) const;
   void SetPanelMenuHook(std::function<void(int)> f) { panelMenu_ = std::move(f); }
+  // B7a-2：抓帧服务（由 main 注入；为空 = 只走保底材质）
+  void SetCaptureService(CaptureService* c) { capture_ = c; }
   int ShowPanelMenu();   // 弹出并返回所选 id（排序子项直接返回 kPanelMenuSortBy*）
   // 执行面板菜单动作。返回 false = 该 id 不被本窗口接受（由调用方决定是否报错）
   bool InvokePanelMenuItem(int id);

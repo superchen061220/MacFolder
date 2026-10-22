@@ -745,6 +745,11 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
       app.capture.reset();
     }
   }
+  if (app.capture) {
+    for (auto& w : app.widgets) {
+      if (w) w->SetCaptureService(app.capture.get());
+    }
+  }
 
   // ---- 动画开关（2026-10-15 口径）----
   if (animOff) {
@@ -900,6 +905,9 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     rc = mf::RunTestCapture(cl.Get(L"test-capture", L"capture-out"), false);
   } else if (cl.Has(L"test-capture-break")) {
     rc = mf::RunTestCapture(cl.Get(L"test-capture-break", L"capture-break-out"), true);
+  } else if (cl.Has(L"test-material")) {
+    rc = mf::RunTestMaterial(cl.Get(L"test-material", L"material-out"),
+                             cl.Has(L"test-material-break"));
   } else if (cl.Has(L"test-crash")) {
     rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
   } else if (cl.Has(L"test-crash-break")) {
@@ -927,6 +935,7 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Info(L"  --expand-all            诊断：启动后把全部面板展开（A4 展开态采样）");
     mf::Log::Info(L"  --test-settings=<目录>  B6b：设置面板逐字段往返 + 定位 clamp + 三入口；可加 --test-settings-break");
     mf::Log::Info(L"  --test-capture=<目录>   B7a-1：抓帧服务（成本拆分/零帧/自反馈/重建/跨屏）；可加 --test-capture-break");
+    mf::Log::Info(L"  --test-material=<目录>  B7a-2：CPU 材质链（模糊/饱和/圆角距离/三尺寸耗时）；可加 --test-material-break");
     mf::Log::Info(L"  --version               版本信息");
   } else if (cl.Has(L"version")) {
     mf::Log::Info(L"MacFolder B6 + B6b (schema 2 full, settings panel) build 0.3.0");

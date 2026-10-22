@@ -154,6 +154,9 @@ class CaptureService {
   bool RebuildOutput(size_t index);
   RECT UnionRegion() const;                    // 订阅并集（屏幕坐标，已裁剪到桌面）
   void WorkerLoop();
+  // 桌面静止时 duplication 不送帧 ⇒ 新订阅时在**远离订阅区**的角落显示一个 4×4 小窗再销毁，
+  //   逼出一帧（"帧泵"）。只在订阅从 0→1 时做一次；窗口是我们的、不出订阅区、不注入输入。
+  void PumpDesktopOnce(const RECT& avoid);
   bool ShouldAutoSuspend() const;
   bool CopyOneOutput(OutputState& os, const RECT& unionPx, const std::vector<CaptureSpan>& spans,
                      std::vector<unsigned char>* composite, CaptureFrame* frame, UINT timeoutMs);
@@ -165,6 +168,7 @@ class CaptureService {
   std::atomic<bool> quit_{false};
   std::atomic<bool> suspended_{false};
   std::atomic<bool> wantRebuild_{false};
+  std::atomic<bool> needPump_{false};
   std::atomic<bool> autoSuspendNow_{false};
 
   mutable std::mutex mu_;                      // 保护 subs_ / 统计

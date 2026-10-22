@@ -559,6 +559,83 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
           L"差异像素=" + std::to_wstring(ctl) + L"（>0 说明差异另有来源，本条判据不成立）");
   }
 
+  // ---- B7a-2 背板（合成输入；不抓屏）----
+  //   判据：① 容器中心从"深色 tint"变成"品红 tint"；② 四角仍透明（圆角裁剪生效）；
+  //   ③ 不给背板时与旧行为一致（中心仍是深色）。用**纯色合成图**，避免依赖真实桌面。
+  Row(L"\n## B7a-2 背板合成");
+  {
+    LayoutInput li;
+    li.grid = GridSpec{3, 3};
+    li.itemCount = 9;
+    li.anchor = MakeRect(200, 200, ScaleDipLocal(96, 96), ScaleDipLocal(96, 96));
+    li.workArea = MakeRect(0, 0, ScaleDipLocal(1920, 96), ScaleDipLocal(1080, 96));
+    li.dpi = 96;
+    LayoutResult lay = LayoutEngine::Compute(li);
+    Check(L"B7a-2 背板：布局有效", lay.ok, L"");
+
+    RenderInput base;
+    base.layout = lay;
+    base.dpi = 96;
+    base.collapsed = false;
+    base.expandProgress = 1.0;
+    base.viewportOverride = lay.widget;
+
+    RenderSurface plain, withBd;
+    const bool okPlain = renderer.Render(base, &plain);
+    const int pw = lay.panel.right - lay.panel.left;
+    const int ph = lay.panel.bottom - lay.panel.top;
+    std::vector<uint8_t> patch((size_t)pw * ph * 4);
+    for (size_t i = 0; i < patch.size(); i += 4) {
+      patch[i + 0] = 255;   // B
+      patch[i + 1] = 0;     // G
+      patch[i + 2] = 255;   // R
+      patch[i + 3] = 255;   // A
+    }
+    RenderInput with = base;
+    with.backdrop.bgra = patch.data();
+    with.backdrop.w = pw;
+    with.backdrop.h = ph;
+    with.backdrop.stride = pw * 4;
+    with.backdrop.screenRect = lay.panel;
+    const bool okBd = okPlain ? renderer.Render(with, &withBd) : false;
+
+    Check(L"B7a-2 背板：两次渲染都成功", okPlain && okBd, L"");
+    if (okPlain && okBd) {
+      const int cx = (lay.panel.left - lay.widget.left + lay.panel.right - lay.widget.left) / 2;
+      const int cy = (lay.panel.top - lay.widget.top + lay.panel.bottom - lay.widget.top) / 2;
+      const uint8_t* p0 = plain.Px(cx, cy);
+      const uint8_t* p1 = withBd.Px(cx, cy);
+      g_table += L"     中心像素：无背板 rgb=(" + std::to_wstring(p0[2]) + L"," +
+                 std::to_wstring(p0[1]) + L"," + std::to_wstring(p0[0]) + L") · 有背板 rgb=(" +
+                 std::to_wstring(p1[2]) + L"," + std::to_wstring(p1[1]) + L"," +
+                 std::to_wstring(p1[0]) + L")\n";
+      const bool reddish = p1[2] > 120 && p1[0] > 120 && p1[1] < 80;
+      Check(L"B7a-2 背板：中心被背板染色（品红透出）", reddish,
+            L"rgb=(" + std::to_wstring(p1[2]) + L"," + std::to_wstring(p1[1]) + L"," +
+                std::to_wstring(p1[0]) + L")");
+      Check(L"B7a-2 背板：不给背板时中心仍为深色 tint", p0[2] < 80 && p0[1] < 80 && p0[0] < 80,
+            L"rgb=(" + std::to_wstring(p0[2]) + L"," + std::to_wstring(p0[1]) + L"," +
+                std::to_wstring(p0[0]) + L")");
+      // 四角：背板是方的，但容器是圆角 ⇒ 角点必须仍然透明
+      const bool cornersClear =
+          withBd.AlphaAt(lay.panel.left - lay.widget.left, lay.panel.top - lay.widget.top) == 0 &&
+          withBd.AlphaAt(lay.panel.right - lay.widget.left - 1,
+                         lay.panel.top - lay.widget.top) == 0;
+      Check(L"B7a-2 背板：圆角裁剪生效（四角仍透明）", cornersClear, L"");
+      // 差异必须显著（>20% 面积），防止"只画了一像素"
+      long long diff = 0;
+      const size_t n = std::min(plain.bgra.size(), withBd.bgra.size());
+      for (size_t i = 0; i + 3 < n; i += 4) {
+        if (plain.bgra[i] != withBd.bgra[i] || plain.bgra[i + 1] != withBd.bgra[i + 1] ||
+            plain.bgra[i + 2] != withBd.bgra[i + 2]) {
+          ++diff;
+        }
+      }
+      Check(L"B7a-2 背板：画面差异 > 20% 像素", diff > (long long)(plain.w * plain.h / 5),
+            L"差异=" + std::to_wstring(diff));
+    }
+  }
+
   // ---- 负向自证（门禁 0）----
   Row(L"\n## 负向自证");
   {

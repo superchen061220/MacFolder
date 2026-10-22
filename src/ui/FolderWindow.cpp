@@ -1,5 +1,8 @@
 #include "ui/FolderWindow.h"
 
+#include "capture/CaptureService.h"
+#include "ui/Material.h"
+
 #include <dwmapi.h>
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM
 
@@ -34,6 +37,7 @@ constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
 //   它永远来不及到期 ⇒ 它不再是节拍源，只是"万一 PostMessage 没送到"的保险。
 //   ⚠ 这不是"锁帧"：循环仍是一刷新一帧、由墙钟/弹簧推进（D45 的锁帧早已删除）。
 constexpr UINT kAnimKickMsg = WM_APP + 11;   // WM_APP+10 已被"首绘"占用，取 +11
+constexpr UINT kBackdropMsg = WM_APP + 12;   // B7a-2：抓帧线程 → UI 线程（背板有新帧）
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
 //   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
 constexpr UINT kAnimTimerMs = 1;
@@ -253,6 +257,7 @@ void FolderWindow::SetLabel(const std::wstring& label) {
 }
 
 void FolderWindow::Destroy() {
+  StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
   if (hwnd_) {
     // ---- B7c 热点③：GDI 资源必须在窗口**销毁之前**释放 ----
     //   原因：`GetDC(hwnd_)` 拿到的 DC 绑定该窗口，窗口销毁后再 ReleaseDC 属未定义
@@ -366,8 +371,57 @@ void FolderWindow::SetItems(std::vector<Item> items) {
   RelayoutAndRedraw();
 }
 
+void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
+  if (!capture_ || backdropToken_ || !hwnd_) return;
+  RECT r = travelScreen;
+  const int margin = DipToPx(18, dpi_);   // bezel 14 + 余量
+  r.left -= margin;
+  r.top -= margin;
+  r.right += margin;
+  r.bottom += margin;
+  GlassParams gp;
+  gp.dpi = dpi_;
+  std::wstring err;
+  backdropToken_ = capture_->Subscribe(
+      r,
+      [this, gp](const CaptureFrame& f) {
+        if (!f.bgra || f.w <= 0 || f.h <= 0 || f.stride < f.w * 4) return;
+        std::vector<uint8_t> out;
+        // ⚠ 这是**抓帧线程**：只做纯 CPU 计算 + 换缓冲 + 投消息，绝不碰 D2D / 窗口
+        if (!PrepareBackdrop(f.bgra, f.w, f.h, f.stride, gp, &out)) return;
+        auto buf = std::make_shared<std::vector<uint8_t>>(std::move(out));
+        uint64_t seq = 0;
+        {
+          std::lock_guard<std::mutex> lk(backdropMu_);
+          backdropCur_ = std::move(buf);
+          backdropRect_ = f.regionPx;
+          seq = ++backdropSeq_;
+        }
+        if (seq == 1) {
+          Log::Info(L"B7a-2: 首帧背板 " + std::to_wstring(f.w) + L"x" + std::to_wstring(f.h) +
+                    L" fmt=" + std::to_wstring((int)f.format));
+        }
+        if (hwnd_) PostMessageW(hwnd_, kBackdropMsg, 0, 0);
+      },
+      &err);
+  if (!backdropToken_) {
+    Log::Warn(L"B7a-2: 背板订阅失败（材质退化为保底）: " + err);
+  } else {
+    Log::Info(L"B7a-2: 背板订阅 " + std::to_wstring(r.right - r.left) + L"x" +
+              std::to_wstring(r.bottom - r.top));
+  }
+}
+
+void FolderWindow::StopBackdropCapture() {
+  if (capture_ && backdropToken_) capture_->Unsubscribe(backdropToken_);
+  backdropToken_ = 0;
+  std::lock_guard<std::mutex> lk(backdropMu_);
+  backdropCur_.reset();
+}
+
 bool FolderWindow::SetExpanded(bool on) {
   if (expanded_ == on) return false;
+  const RECT beforeRect = rect();   // B7a-2：展开前窗口（行程包围盒要用）
   expanded_ = on;
   // 切片 4：状态切换交给动画推进（设计 §4；**2026-10-15 D30 起：展开 500ms / 收起 360ms**）。
   //   注意**不要在这里 RelayoutAndRedraw()** —— 那会让窗口瞬间跳到终态，动画就看不见了。
@@ -378,6 +432,16 @@ bool FolderWindow::SetExpanded(bool on) {
   anim_.Start(on ? AnimKind::Expand : AnimKind::Collapse);
   // 窗口尺寸先落到目标包围盒（否则没有地方画中间态）
   RelayoutAndRedraw();
+  if (on) {
+    // B7a-2：按**整个行程**订阅（图标 → 面板）。挂件被 WDA 排除 ⇒ 自己移动不产生新帧，
+    //   所以必须一次订够，再在帧里滑动取窗（见 CaptureService.h 文件头）。
+    RECT travel = beforeRect;
+    travel.left = std::min({travel.left, layout_.widget.left, layout_.panel.left});
+    travel.top = std::min({travel.top, layout_.widget.top, layout_.panel.top});
+    travel.right = std::max({travel.right, layout_.widget.right, layout_.panel.right});
+    travel.bottom = std::max({travel.bottom, layout_.widget.bottom, layout_.panel.bottom});
+    StartBackdropCapture(travel);
+  }
   // D58：重排之后 `layout_` 才是**本次状态**的包围盒 ⇒ 此刻才算得出正确的视觉行程。
   anim_.SetVisualRangePx(TravelPx());
   // 设计 §7.6：展开时按需去掉 NOACTIVATE 以接收键盘；收起即恢复
@@ -835,6 +899,8 @@ bool FolderWindow::TickAnimation() {
   if (lastFrameMs_ > maxFrameMs_) maxFrameMs_ = lastFrameMs_;
 
   if (!anim_.running()) {
+    // B7a-2：收起动画结束 ⇒ 退订（展开态则保持，面板开着时要继续跟随桌面变化）
+    if (!expanded_) StopBackdropCapture();
     // 动画结束：落定终态（progress 已到 1，再画一帧确保是完整画面）
     // ⚠ 2026-10-15（B7c）：把**平均帧耗时/平均帧间隔**一并落进日志 —— 判"帧数被什么限制"
     //   要看的是这两个数：帧耗时小、间隔大 ⇒ 瓶颈在**唤醒节拍**（定时器粒度/vsync 对齐），
@@ -1199,6 +1265,21 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
   //   ⚠ 两处赋值点（RenderToSurface / UpdateLayeredContent）必须同步删，否则探针与产品分叉。
+  // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
+  std::shared_ptr<std::vector<uint8_t>> backdropKeep;
+  RECT backdropRect{};
+  if (capture_ && (expanded_ || anim_.running())) {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    backdropKeep = backdropCur_;
+    backdropRect = backdropRect_;
+  }
+  if (backdropKeep && !backdropKeep->empty() && backdropRect.right > backdropRect.left) {
+    in.backdrop.bgra = backdropKeep->data();
+    in.backdrop.w = backdropRect.right - backdropRect.left;
+    in.backdrop.h = backdropRect.bottom - backdropRect.top;
+    in.backdrop.stride = in.backdrop.w * 4;
+    in.backdrop.screenRect = backdropRect;
+  }
   // 上面 morphScale 仅供探针出"三模型"对照帧；产品默认 Contain
   // ---- 2026-10-15：与 UpdateLayeredContent **同一条路径** ----
   // 定序截图必须走与产品相同的"窗口生长"逻辑，否则探针出的图是旧行为，
@@ -1239,6 +1320,21 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
   //   ⚠ 两处赋值点（RenderToSurface / UpdateLayeredContent）必须同步删，否则探针与产品分叉。
+  // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
+  std::shared_ptr<std::vector<uint8_t>> backdropKeep;
+  RECT backdropRect{};
+  if (capture_ && (expanded_ || anim_.running())) {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    backdropKeep = backdropCur_;
+    backdropRect = backdropRect_;
+  }
+  if (backdropKeep && !backdropKeep->empty() && backdropRect.right > backdropRect.left) {
+    in.backdrop.bgra = backdropKeep->data();
+    in.backdrop.w = backdropRect.right - backdropRect.left;
+    in.backdrop.h = backdropRect.bottom - backdropRect.top;
+    in.backdrop.stride = in.backdrop.w * 4;
+    in.backdrop.screenRect = backdropRect;
+  }
 
   // ---- 2026-10-15：窗口生长 —— 渲染原点 = **当前窗口矩形**，并告知形变起点 ----
   // 位图尺寸必须与当帧窗口尺寸一致，否则 ULW 会把它拉伸/裁切（观感是"内容跳变"）。
@@ -1487,6 +1583,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       // B5：取走后台复制的完成结果（只写队列的 worker → 只在这里定稿，见 FolderWindowB5.cpp 纪律②）
       PumpDropCompletions();
       RelayoutAndRedraw();
+      return 0;
+
+    case kBackdropMsg:
+      // B7a-2：抓帧线程只放了缓冲，这里在 UI 线程重画（不跨线程碰 D2D/窗口）
+      UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
       return 0;
 
     // ---- B5：条目右键菜单（F2 / D16 冻结清单）----

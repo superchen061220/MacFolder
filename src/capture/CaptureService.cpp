@@ -153,6 +153,7 @@ uint64_t CaptureService::Subscribe(const RECT& regionPx, FrameCallback cb, std::
   s.cb = std::move(cb);
   subs_.push_back(std::move(s));
   const uint64_t id = subs_.back().id;
+  if (subs_.size() == 1) needPump_.store(true);
   { std::lock_guard<std::mutex> wl(wakeMu_); wake_.notify_all(); }
   if (err) err->clear();
   return id;
@@ -531,6 +532,81 @@ bool CaptureService::CopyOneOutput(OutputState& os, const RECT& unionPx,
   return any;
 }
 
+void CaptureService::PumpDesktopOnce(const RECT& avoid) {
+  RECT desk{INT_MAX, INT_MAX, INT_MIN, INT_MIN};
+  for (int i = 0; i < outputCount_; ++i) {
+    desk.left = std::min(desk.left, outputs_[i].boundsPx.left);
+    desk.top = std::min(desk.top, outputs_[i].boundsPx.top);
+    desk.right = std::max(desk.right, outputs_[i].boundsPx.right);
+    desk.bottom = std::max(desk.bottom, outputs_[i].boundsPx.bottom);
+  }
+  if (desk.left >= desk.right) return;
+  // 四个角里选离订阅区最远的（避免 4×4 泵窗落进背板）
+  const POINT corners[4] = {{desk.left + 2, desk.top + 2},
+                            {desk.right - 6, desk.top + 2},
+                            {desk.left + 2, desk.bottom - 6},
+                            {desk.right - 6, desk.bottom - 6}};
+  const POINT ac{(avoid.left + avoid.right) / 2, (avoid.top + avoid.bottom) / 2};
+  POINT best = corners[0];
+  long long bestD = -1;
+  for (const POINT& c : corners) {
+    const long long dx = c.x - ac.x, dy = c.y - ac.y;
+    const long long d = dx * dx + dy * dy;
+    if (d > bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  static std::atomic<bool> clsReady{false};
+  const wchar_t* cls = L"MacFolder.CapturePump";
+  if (!clsReady.exchange(true)) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = cls;
+    RegisterClassExW(&wc);
+  }
+  HWND h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, L"",
+                           WS_POPUP, best.x, best.y, 4, 4, nullptr, nullptr,
+                           GetModuleHandleW(nullptr), nullptr);
+  if (!h) return;
+  HDC screen = GetDC(nullptr);
+  HDC mem = CreateCompatibleDC(screen);
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = 4;
+  bi.bmiHeader.biHeight = -4;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (bmp && bits) {
+    unsigned char* p = (unsigned char*)bits;
+    for (int i = 0; i < 16; ++i) {
+      p[i * 4 + 0] = 255;
+      p[i * 4 + 1] = 255;
+      p[i * 4 + 2] = 255;
+      p[i * 4 + 3] = 255;
+    }
+    HGDIOBJ old = SelectObject(mem, bmp);
+    POINT pt{best.x, best.y};
+    SIZE sz{4, 4};
+    POINT src{0, 0};
+    BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    UpdateLayeredWindow(h, screen, &pt, &sz, mem, &src, 0, &bf, ULW_ALPHA);
+    SelectObject(mem, old);
+  }
+  if (bmp) DeleteObject(bmp);
+  DeleteDC(mem);
+  ReleaseDC(nullptr, screen);
+  ShowWindow(h, SW_SHOWNOACTIVATE);
+  UpdateWindow(h);
+  Sleep(60);   // 让合成器把它送进一帧
+  DestroyWindow(h);
+  mf::Log::Info(L"CaptureService: 帧泵已制造一次桌面变化（订阅后首帧）");
+}
 bool CaptureService::ShouldAutoSuspend() const {
   QUERY_USER_NOTIFICATION_STATE st{};
   if (SUCCEEDED(SHQueryUserNotificationState(&st))) {
@@ -637,6 +713,7 @@ void CaptureService::WorkerLoop() {
     for (int i = 0; i < outputCount_; ++i) {
       infos.push_back(CaptureOutputInfo{outputs_[i].index, outputs_[i].boundsPx, outputs_[i].format});
     }
+    if (needPump_.exchange(false)) PumpDesktopOnce(clipped);
     const std::vector<CaptureSpan> spans = SplitRegionAcrossOutputs(clipped, infos);
 
     CaptureFrame frame;
