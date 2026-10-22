@@ -301,6 +301,40 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
     }
   }
 
+  // ---- ⑥ 社区模型（liquid-gl）宽折射带 ----
+  {
+    const int w = 220, h = 220;
+    const RECT panel{20, 20, 200, 200};
+    GlassField sf;
+    const bool built = BuildGlassFieldSmooth(w, h, panel, 30.0f, &sf);
+    Check(L"社区模型：位移场构建成功", built && sf.valid(), L"maxDisp=" + Fmt(sf.maxDisp));
+    if (built && sf.valid()) {
+      const auto at = [&](int x, int y) {
+        const size_t i = (size_t)y * (size_t)w + (size_t)x;
+        return std::pair<float, float>{sf.dx[i], sf.dy[i]};
+      };
+      const auto dTop = at(w / 2, panel.top);
+      Check(L"社区模型：上边缘向内（+y）", dTop.second > 5.0f && std::fabs(dTop.first) < 0.01f,
+            L"dy=" + Fmt(dTop.second));
+      const auto dLeft = at(panel.left, h / 2);
+      Check(L"社区模型：左边缘向内（+x）", dLeft.first > 5.0f && std::fabs(dLeft.second) < 0.01f,
+            L"dx=" + Fmt(dLeft.first));
+      // 宽折射带：在边缘内 10px 处，社区模型仍有明显位移；Snell 模型此时已接近 0
+      GlassField snell;
+      BuildGlassField(w, h, panel, 30.0f, params, &snell);
+      const auto dWide = at(w / 2, panel.top + 10);
+      const size_t wi = (size_t)(panel.top + 10) * (size_t)w + (size_t)(w / 2);
+      const float snellAt = snell.valid() ? snell.dy[wi] : 0.0f;
+      Check(L"社区模型：带宽明显宽于 Snell（内 10px 仍有位移）",
+            dWide.second > 1.0f && dWide.second > snellAt + 0.5f,
+            L"community=" + Fmt(dWide.second) + L"（Snell 场同点=" + Fmt(snellAt) + L"）");
+      Check(L"社区模型：中心无位移",
+            at(w / 2, h / 2).first == 0.0f && at(w / 2, h / 2).second == 0.0f);
+      Check(L"社区模型：最大位移有界（≤0.09×minDim）", sf.maxDisp <= 0.09f * 180.0f + 1.0f,
+            Fmt(sf.maxDisp));
+    }
+  }
+
   // ---- ⑥ 全链耗时（模糊 + 折射 + 饱和，C 段预算）----
   {
     const int w = 580, h = 492;
@@ -328,6 +362,25 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
     g_table += L"\n";
     const double limit = injectBreak ? 0.0 : 16.7;
     Check(L"C 耗时：580×492 全链 p50 ≤ 16.7ms", p50 <= limit, Fmt(p50) + L" ms");
+
+    // 社区模型（若将来启用）也要进同一预算
+    GlassField sf;
+    if (BuildGlassFieldSmooth(w, h, RECT{18, 18, w - 18, h - 18}, 30.0f, &sf)) {
+      std::vector<double> ms2;
+      std::vector<uint8_t> dst2;
+      for (int i = 0; i < 8; ++i) {
+        const double t0 = NowMs();
+        const bool ok = PrepareGlassBackdrop(src.data(), w, h, w * 4, sf, params, &dst2);
+        const double dt = NowMs() - t0;
+        if (!ok) break;
+        ms2.push_back(dt);
+      }
+      std::sort(ms2.begin(), ms2.end());
+      const double p2 = ms2.empty() ? 1e9 : ms2[ms2.size() / 2];
+      Check(L"C 耗时：社区模型 580×492 全链 p50 ≤ 16.7ms", p2 <= limit, Fmt(p2) + L" ms");
+    } else {
+      Check(L"C 耗时：社区模型 580×492 全链 p50 ≤ 16.7ms", false, L"场构建失败");
+    }
   }
 
   // ---- ⑦ 设置滑块的唯一换算点（settings.glassStrength 0–1 → n / bezel）----

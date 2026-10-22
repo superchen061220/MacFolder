@@ -812,6 +812,108 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       const bool r1 = renderer.Render(wir, &sBefore);
       const bool r2 = renderer.Render(wir2, &sAfter);
       Check(L"C 折射：对照图渲染成功", r1 && r2, L"");
+      // ---- Apple 控制中心风格试验（默认不启用；只出对照图）----
+      //   参考图是"深色壁纸 + 强模糊"；用清晰高对比背板看不出材质差异，故另合成一张
+      //   深蓝灰壁纸（渐变 + 斜向柔光带 + 两团亮斑），再走产品同一条材质链（blur+折射+饱和）。
+      GlassParams vp;   // UI-v8 soft：blur 0.32 / sat 1.15
+      vp.dpi = 96;
+      std::vector<uint8_t> wall((size_t)pw * ph * 4, 255);
+      for (int y = 0; y < ph; ++y) {
+        for (int x = 0; x < pw; ++x) {
+          const float ty = (float)y / (float)std::max(1, ph);
+          int b = 46 + (int)(58.0f * ty);
+          int g = 62 + (int)(42.0f * ty);
+          int r = 74 + (int)(36.0f * ty);
+          const float s = (float)x * 0.72f + (float)y * 0.28f;
+          if (std::fmod(s + 2000.0f, 160.0f) < 46.0f) { b += 24; g += 16; r += 10; }
+          const float dx1 = (float)x - pw * 0.24f, dy1 = (float)y - ph * 0.20f;
+          const float dx2 = (float)x - pw * 0.78f, dy2 = (float)y - ph * 0.62f;
+          if (std::sqrt(dx1 * dx1 + dy1 * dy1) < 52.0f) { b += 55; g += 38; r += 18; }
+          if (std::sqrt(dx2 * dx2 + dy2 * dy2) < 40.0f) { b += 30; g += 42; r += 50; }
+          uint8_t* q = wall.data() + ((size_t)y * pw + x) * 4;
+          q[0] = (uint8_t)std::clamp(b, 0, 255);
+          q[1] = (uint8_t)std::clamp(g, 0, 255);
+          q[2] = (uint8_t)std::clamp(r, 0, 255);
+          q[3] = 255;
+        }
+      }
+      std::vector<uint8_t> vis;
+      const bool okVis = PrepareGlassBackdrop(wall.data(), pw, ph, pw * 4, field, vp, &vis);
+      // 社区模型（liquid-gl）：宽平滑折射带 + 边缘深度；与 Apple 风格一起作为目标候选
+      GlassField fieldSmooth;
+      const bool builtSmooth = BuildGlassFieldSmooth(pw, ph, RECT{0, 0, pw, ph}, radiusPx, &fieldSmooth);
+      std::vector<uint8_t> visSmooth;
+      const bool okSmooth = builtSmooth && PrepareGlassBackdrop(wall.data(), pw, ph, pw * 4,
+                                                               fieldSmooth, vp, &visSmooth);
+      RenderSurface sV, sVA;
+      bool rV = false, rVA = false;
+      if (okVis && okSmooth) {
+        RenderInput wirV = base;
+        wirV.backdrop.bgra = vis.data();
+        wirV.backdrop.w = pw;
+        wirV.backdrop.h = ph;
+        wirV.backdrop.stride = pw * 4;
+        wirV.backdrop.screenRect = lay.panel;
+        RenderInput wirVA = wirV;
+        wirVA.backdrop.bgra = visSmooth.data();
+        wirVA.glassStyle = RenderInput::GlassStyle::AppleControlCenter;
+        rV = renderer.Render(wirV, &sV);
+        rVA = renderer.Render(wirVA, &sVA);
+      }
+      Check(L"C Apple 试验：控制中心风格渲染成功", okVis && okSmooth && rV && rVA, L"");
+      if (okVis && rV && rVA) {
+        auto luma = [](const uint8_t* p) {
+          return 0.2126 * p[2] + 0.7152 * p[1] + 0.0722 * p[0];
+        };
+        const int ox = lay.widget.left, oy = lay.widget.top;
+        const int px = (lay.panel.left + lay.panel.right) / 2 - ox;
+        const int topY = lay.panel.top - oy + 1;
+        const int inY = topY + 5;
+        if (sVA.InBounds(px, inY) && sV.InBounds(px, inY)) {
+          const double rim = luma(sVA.Px(px, topY));
+          const double inner = luma(sVA.Px(px, inY));
+          Check(L"C Apple 试验：顶缘方向性高光（边缘比内侧亮）", rim > inner + 2.0,
+                L"rim=" + std::to_wstring((int)rim) + L" inner=" +
+                    std::to_wstring((int)inner));
+          double sumA = 0, sumD = 0;
+          long long n = 0;
+          for (int y = lay.panel.top - oy + 6; y < lay.panel.bottom - oy - 6; ++y) {
+            for (int x = lay.panel.left - ox + 6; x < lay.panel.right - ox - 6; ++x) {
+              if (!sVA.InBounds(x, y) || !sV.InBounds(x, y)) continue;
+              sumA += luma(sVA.Px(x, y));
+              sumD += luma(sV.Px(x, y));
+              ++n;
+            }
+          }
+          Check(L"C Apple 试验：玻璃体比默认更暗（更接近控制中心）",
+                n > 0 && sumA < sumD * 0.98,
+                L"apple=" + std::to_wstring((int)(sumA / (double)n)) +
+                    L" default=" + std::to_wstring((int)(sumD / (double)n)));
+        }
+        const std::wstring p3 = dir + L"\\B7a2C-parity-default.png";
+        const std::wstring p4 = dir + L"\\B7a2C-parity-apple.png";
+        Check(L"C Apple 试验：对照 PNG 已写出",
+              Renderer::SavePng(p3, sV) && Renderer::SavePng(p4, sVA), p4);
+      }
+      std::vector<uint8_t> smoothRefr;
+      const bool okSmoothRefr = builtSmooth && PrepareGlassBackdrop(src.data(), pw, ph, pw * 4,
+                                                                   fieldSmooth, gp, &smoothRefr);
+      RenderSurface sSmooth;
+      bool rSmooth = false;
+      if (okSmoothRefr) {
+        RenderInput wirS = base;
+        wirS.backdrop.bgra = smoothRefr.data();
+        wirS.backdrop.w = pw;
+        wirS.backdrop.h = ph;
+        wirS.backdrop.stride = pw * 4;
+        wirS.backdrop.screenRect = lay.panel;
+        rSmooth = renderer.Render(wirS, &sSmooth);
+      }
+      Check(L"C 社区模型：高对比背板渲染成功", okSmoothRefr && rSmooth, L"");
+      if (okSmoothRefr && rSmooth) {
+        const std::wstring ps = dir + L"\\B7a2C-community-refraction.png";
+        Check(L"C 社区模型：对照图已写出", Renderer::SavePng(ps, sSmooth), ps);
+      }
       if (r1 && r2) {
         const std::wstring p1 = dir + L"\\B7a2C-refraction-before.png";
         const std::wstring p2 = dir + L"\\B7a2C-refraction-after.png";

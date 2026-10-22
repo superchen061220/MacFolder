@@ -259,9 +259,83 @@ bool BuildGlassField(int w, int h, const RECT& panelLocal, float radiusPx,
   return true;
 }
 
+bool BuildGlassFieldSmooth(int w, int h, const RECT& panelLocal, float radiusPx, GlassField* out) {
+  // 逐行对应的 GLSL 见 third_party/liquid-gl/PROVENANCE.md §「产品端用了什么」。
+  if (!out || w <= 0 || h <= 0) return false;
+  const int pw = panelLocal.right - panelLocal.left;
+  const int ph = panelLocal.bottom - panelLocal.top;
+  if (pw <= 0 || ph <= 0) return false;
+
+  out->w = w;
+  out->h = h;
+  out->panelLeft = panelLocal.left;
+  out->panelTop = panelLocal.top;
+  out->panelW = pw;
+  out->panelH = ph;
+  out->radiusPx = radiusPx;
+  out->maxDisp = 0.0f;
+  out->dx.assign((size_t)w * (size_t)h, 0.0f);
+  out->dy.assign((size_t)w * (size_t)h, 0.0f);
+
+  const float hw = (float)pw * 0.5f, hh = (float)ph * 0.5f;
+  const float r = std::clamp(radiusPx, 0.0f, std::min(hw, hh));
+  const float minDim = (float)std::min(pw, ph);
+  const float bevelPx = 0.15f * minDim;     // liquid-gl 默认 bevelWidth
+  const float refrPx = 0.01f * minDim;      // 默认 refraction
+  const float depthPx = 0.08f * minDim;     // 默认 bevelDepth
+  const float cx = (float)panelLocal.left + hw;
+  const float cy = (float)panelLocal.top + hh;
+  auto smoothstep = [](float e0, float e1, float x) {
+    const float t = std::clamp((x - e0) / std::max(1e-6f, e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+  };
+
+  float maxDisp = 0.0f;
+  for (int y = 0; y < h; ++y) {
+    const float py = ((float)y + 0.5f) - cy;
+    const size_t row = (size_t)y * (size_t)w;
+    for (int x = 0; x < w; ++x) {
+      const float px = ((float)x + 0.5f) - cx;
+      const float d = RoundedRectSdf(px, py, hw, hh, r);
+      if (d >= 0.0f) continue;
+      const float inset = -d;
+      const float edge = 1.0f - smoothstep(0.0f, bevelPx, inset);
+      if (edge <= 0.0f) continue;
+
+      const float qx = std::fabs(px) - (hw - r);
+      const float qy = std::fabs(py) - (hh - r);
+      const float sx = (px < 0.0f) ? -1.0f : 1.0f;
+      const float sy = (py < 0.0f) ? -1.0f : 1.0f;
+      float nx = 0.0f, ny = 0.0f;
+      if (qx > 0.0f && qy > 0.0f) {
+        const float len = std::sqrt(qx * qx + qy * qy);
+        if (len > 1e-6f) {
+          nx = sx * qx / len;
+          ny = sy * qy / len;
+        }
+      } else if (qx > qy) {
+        nx = sx;
+      } else {
+        ny = sy;
+      }
+
+      const float lenN = std::sqrt(px * px + py * py) / minDim;
+      const float centreBlend = smoothstep(0.15f, 0.45f, lenN);
+      const float mag =
+          (edge * refrPx + std::pow(edge, 10.0f) * depthPx) * centreBlend;
+      const float dx = -nx * mag;   // 向内采样（凸面放大）
+      const float dy = -ny * mag;
+      out->dx[row + (size_t)x] = dx;
+      out->dy[row + (size_t)x] = dy;
+      maxDisp = std::max(maxDisp, std::max(std::fabs(dx), std::fabs(dy)));
+    }
+  }
+  out->maxDisp = maxDisp;
+  return true;
+}
+
 void ApplyRefraction(const uint8_t* src, int w, int h, int stride, const GlassField& field,
-                     float chroma, std::vector<uint8_t>* dst) {
-  if (!src || !dst || w <= 0 || h <= 0 || stride < w * 4 || !field.valid() || field.w != w ||
+                     float chroma, std::vector<uint8_t>* dst) {  if (!src || !dst || w <= 0 || h <= 0 || stride < w * 4 || !field.valid() || field.w != w ||
       field.h != h) {
     return;
   }

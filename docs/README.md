@@ -1,9 +1,9 @@
 # docs/ 索引 —— 哪份是现行、哪份是历史
 
-> **本文用途**：`docs/` 下平铺了 **18 份 `.md`（含本索引）**、`evidence/` 下 **16 个证据子目录 + 顶层 572 个文件**（计数为 2026-10-22 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
+> **本文用途**：`docs/` 下平铺了 **19 份 `.md`（含本索引）**、`evidence/` 下 **19 个证据子目录 + 顶层 574 个文件**（计数为 2026-10-22 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
 > **计数怎么复核**：`(Get-ChildItem docs -Filter *.md).Count` · `(Get-ChildItem docs\evidence -Directory).Count` · `(Get-ChildItem docs\evidence -File).Count`。
 > **维护规则**：**每次升版/新增文档时同步本文件**（与 [批次计划-v8 §F.1](MacFolder-工作流程与批次计划-v8.md) 的"改版新建文件"规则配套）。
-> **最后同步**：2026-10-22（**B7a-2 C 段轮**）：**折射位移 + 色散 + `glassStrength` 接通**；新增 **KI-209**（动画期折射带）/ **KI-210**（默认强度 vs soft）、**D61**（取消产品端零依赖）；material **32/0**、render **116/0**，十一支全绿；证据 `B7a2C-*`。勾选 **91/10**。
+> **最后同步**：2026-10-22（**B7a-2 C 段 + Apple 对齐材料原型**）：折射位移/色散/`glassStrength`；新增 **KI-209/210**、**D61**（取消产品端零依赖）、**KI-211**（「一模一样」范围待定）；`GlassStyle::AppleControlCenter` 原型**默认关闭**；**移植 `liquid-gl`（MIT）宽折射带**；material **39/0**、render **122/0**，十一支全绿；证据 `B7a2C-*`。勾选 **91/10**。
 > 上一处同步 = 2026-10-21（**B7a-1 抓帧常驻化轮**）：known-issues 追加 **§62** —— 新增 `src/capture/CaptureService.{h,cpp}`（每 output 一个 duplication / 专用线程 / 脏区过滤 / `Suspend` / `ACCESS_LOST` 重建 / HDR 分支 / 跨屏纯函数），**KI-041 闭合**，新增 **KI-205**（设计 §7 缺模块条目）/ **KI-206**（动态壁纸使"静止零帧"不可判定）；**S1 裁定 CPU 回读路线**（580×492 `map` p95 0.16–0.22ms；B1 的 17.1ms 是等待）；门禁 `--test-capture` **27/0**、`--test-capture-break` exit=2，既有九支 + 新支 = **260/94/68/47/57/19/57/32/23/27** 全绿；长时 CPU 3.27%（活跃）/ **0.00%**（空闲）。**尾巴**：未接 App 生命周期（B7a-2）、真实多屏/真实 `ACCESS_LOST` 未制造。证据 `B7a1-capture-*` / `B7a1-regression-*`。勾选 **91/10**。
 > 上一处同步 = 2026-10-21（**B6b 施工 + 收尾轮**）：known-issues 追加 **§61 / KI-204** —— `SettingsWindow`（三组九行 / 自绘控件 / 三入口同一窗口 / 改即落盘 / 396 DIP + DPI 等比 + 四边 clamp）；**KI-084 / KI-200 闭合**，热键冲突气泡的"随 B6b 交付"错话已改；门禁 `--test-settings` **57/0**、`--test-settings-break` exit=2，既有 **260/94/68/47/57/19/32/23** 全绿；**门禁 #1 全清重建 0 warning / 0 error（46 步）**；**新增 2 条接线层断言**（面板菜单 id 真的派发到钩子）+ 破坏验证（删 `case kPanelMenuSettings` ⇒ 报红 → 还原重编 ⇒ 回绿）；A4 复测 CPU 0.00% / 工作集 33.62（收起）·43.39MB（展开）⇒ KI-198 继续挂。**尾巴 = KI-204**（托盘项→开窗那一跳无运行时断言；A18 浅/深截图转 B7b）。证据 `B6b-gates-*` / `B6b-test-settings-*` / `B6b-gate0-dispatch-*` / `B6b-bench-*`。勾选 **90/11**。
 > 上一处同步 = 2026-10-21（**B6 施工轮 + 同日独立复检**）：known-issues 追加 **§59 / KI-197…200** 与 **§60 / KI-201…203**（复检：六处定向破坏、A5 敏感度与接线层两处缺口已修）；**同日按用户裁定落 D60**（删除从未生效的 `expand` 字段，KI-197 闭合；settings 10 → 9 字段，读侧容忍旧键并记日志）；`settings` 全字段 + `folders[]` + **`schema 1→2` 迁移**落地（KI-032/038/039 闭合），托盘 6 项 / 面板 7 项 / 管道指令 / 全局热键 / 自启（默认关）全部接上；门禁 `--test-config` **47/0** · `--test-app` **57/0** · `--test-crash` **19/0** + 既有 **260/94/68/32/23** 全绿，三支门禁 0 均 exit=2；**A4 初测：CPU 0.00% 通过、工作集 42.36/45.09MB 超 40MB（KI-198）**。证据 `B6-gates-*` / `B6-gate0-*` / `B6-bench-*`。勾选 **89/12**。
@@ -38,6 +38,7 @@
 | [MacFolder-功能增量建议-v2.md](MacFolder-功能增量建议-v2.md) | **F1–F20 逐条结论**（采纳 7 / 缓议 13） |
 | [液态玻璃原生落地路径备忘-v1.md](液态玻璃原生落地路径备忘-v1.md) | **产品端怎么做出液态玻璃**：SVG/Chromium 效果链 → Direct2D 的映射；结论=网页实现无法原样进产品 |
 | [液态玻璃开源实现调研-v1.md](液态玻璃开源实现调研-v1.md) | **C 段算法来源**：Avenra / liquid-glass-js / nkzw / rdev / mizuui（全 MIT）对照 · 采纳口径 · 0.5× 标定 · 已知边界 |
+| [Apple液态玻璃对齐-实验-v1.md](Apple液态玻璃对齐-实验-v1.md) | **Apple 对齐实验**：官方参照拆解 · 控制中心风格原型（squircle/方向性边光/内阴影/外投影）· 受控 A/B · **为何还不能叫「一模一样」** · 三条下一步 |
 | [设计方案审查-R6-v1.md](设计方案审查-R6-v1.md) | R6 只读审查报告（10 项发现 + 落地计划） |
 | [代码审查-性能与安全-v1.md](代码审查-性能与安全-v1.md) | PF/SEC 十项（已登记为 KI-034…043）；其 §4 的 8 条并入设计附录 C.2 |
 
@@ -103,7 +104,7 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `D56-*` | **D56 · D55 复检整改轮（2026-10-16）**：`D56-build-warnings-*`（**门禁 #1 的 warning 计数**：全清重建 `0 warning / 0 error`，工具 `tools/recheck/verify-build-warnings.ps1`）· `D56-gate-proof-*`（**验收 + 门禁 0 双向证明**：控制组 236/90/68 → KI-179 破坏报红 → KI-177 破坏报红 5 条 → 收尾回绿；含"删除前后画面逐字节不变 11/11"对照） |
 | `KI186-*` | **KI-186 · 真实拖放修复（2026-10-18）**：`KI186-gate-proof-*`（**门禁 0 双向证明**：基线绿 → 退回 `CoInitializeEx` 后 OLE 前置断言报红 → 还原重建回绿；含 1621 失败首跑留痕 —— "还原用 Copy-Item 保留旧 mtime ⇒ 根本没重编译"，与 KI-170/171 同族）· `KI186-real-launch-*`（**真机启动**：`RegisterDragDrop 成功` + 修复前 3 次失败的对照）· 门禁逐轮 `ANIM-scale-gate-ki186{b,c,d}-*` |
 | `D59-*` | **D59 · 亚像素内容几何（2026-10-21）**：`D59-gate-proof-*`（**门禁 0 双向证明**：控制组 260/94/68 全绿 → 三处同时打断（断接线 / 几何取整 / 渲染器忽略 `viewportF`）⇒ **5 条指定断言报红** → 逐字节还原后回绿；含两处"半吊子尝试"的实测留痕） |
-| `B7a2C-*` | **B7a-2 C 段（2026-10-22）**：`B7a2C-gates-20261022-final/`（十一支判定表 + `render/B7a2C-refraction-{before,after,edge-4x}.png`；`material/` 32/0）· `B7a2C-gates-20261022-final.log`（汇总 exit）· `B7a2C-live-20261022.log`（真机：裁剪区域 303×298 仍启用折射场）· `B7a2C-dump-20261022/`（真实抓帧 + 真实渲染的 275×275 对照图） |
+| `B7a2C-*` | **B7a-2 C 段（2026-10-22）**：`B7a2C-gates-20261022-final/`（十一支判定表 + `render/B7a2C-refraction-{before,after,edge-4x}.png`；`material/` 32/0）· `B7a2C-gates-20261022-final.log`（汇总 exit）· `B7a2C-live-20261022.log`（真机：裁剪区域 303×298 仍启用折射场）· `B7a2C-dump-20261022/`（真实抓帧 + 真实渲染的 275×275 对照图）· `B7a2C-parity-20261022/`（Apple 原型受控 A/B + liquid-gl 宽折射带） |
 | `B7a2B-*` | **B7a-2 B 段（2026-10-22）**：`B7a2B-regression-*`（十一支全绿；1253 轮含复检修复）· `B7a2B-material-report-*`（13/0，三尺寸耗时）· `B7a2B-render-report-*`（106/0，含背板合成断言）· `B7a2B-material-gate0-*` + `B7a2B-material-break-*`（阈值改 0ms ⇒ 报红）· `B7a2B-feed-smoke-*`（订阅→帧泵→首帧背板） |
 | `B7a2A-*` | **B7a-2 A 段（2026-10-21）**：`B7a2A-regression-*`（十支门禁全绿：render 100 / capture 29）· `B7a2A-capture-report-*`（含分层窗 WDA 9216→0）· `B7a2A-render-gate0-*` + `B7a2A-render-break-*`（顶缘高光断言破坏后 6 条报红） |
 | `B7a1-*` | **B7a-1 · 抓帧常驻化（2026-10-21）**：`B7a1-capture-report-*`（判定表 **27/0**：S1 成本拆分 / 限频上限 / 自反馈 A/B / `ACCESS_LOST` 重建 / 跨屏纯函数 / 空闲 CPU）· `B7a1-capture-long-*`（16.7s CPU/WS 采样，活跃 3.27% / 空闲 0.00%）· `B7a1-capture-gate0-*` + `B7a1-capture-break-*`（**门禁 0**：成本阈值改 0ms ⇒ 指定断言报红）· `B7a1-regression-*`（既有九支 + capture 全绿） |

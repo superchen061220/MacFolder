@@ -90,6 +90,13 @@ struct GlassField {
 bool BuildGlassField(int w, int h, const RECT& panelLocal, float radiusPx,
                      const GlassParams& params, GlassField* out);
 
+// 社区模型（`liquid-gl` 3.0.0，MIT，© NaughtyDuk）：
+//   片元着色器的 `edgeFactor / offsetAmt / centreBlend` 移植为 CPU 位移场 ——
+//   宽平滑折射带（`bevelWidth`）+ 锐利边缘（`edge^10 * bevelDepth`）+ 中心不折射。
+//   归一化默认值：bevelWidth .15 / refraction .01 / bevelDepth .08（按面板 minDim 换算 px）。
+//   来源与许可证：third_party/liquid-gl/PROVENANCE.md。
+bool BuildGlassFieldSmooth(int w, int h, const RECT& panelLocal, float radiusPx, GlassField* out);
+
 // 对已模糊的背板做**双线性折射采样**（三通道各一次，R/B 用 ±chroma 的不同位移比例）。
 // src 必须 = w×h 的 BGRA8；dst 会被重写。field 尺寸与 w/h 不一致时返回（不写 dst）。
 void ApplyRefraction(const uint8_t* src, int w, int h, int stride, const GlassField& field,

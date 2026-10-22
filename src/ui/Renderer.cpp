@@ -55,6 +55,58 @@ D2D1_ROUNDED_RECT RoundedLocal(const RECT& r, const RECT& origin, float radius) 
   return D2D1::RoundedRect(ToLocal(r, origin), radius, radius);
 }
 
+// ---- Apple 控制中心对齐试验（2026-10-22）----
+// 连续圆角（squircle）：D2D 只有圆弧圆角，Apple 的"连续曲率"角在 45° 处更"满"。
+//   做法：把每个角按超椭圆采样成折线（16 段/角，1px 内足够平滑），再闭合。
+//   p=0.5 ⇒ |cos|^0.5 / |sin|^0.5，是 n=4 的超椭圆（squircle）。
+//   ⚠ 只在 `glassStyle=AppleControlCenter` 时使用；默认路径仍走 RoundedRectangle，
+//     既有像素断言与命中测试不受影响（拍板后再统一）。
+ComPtr<ID2D1PathGeometry> MakeSquirclePath(ID2D1Factory* factory, const D2D1_RECT_F& r,
+                                           float radius) {
+  if (!factory) return nullptr;
+  const float w = r.right - r.left;
+  const float h = r.bottom - r.top;
+  if (w <= 0.0f || h <= 0.0f) return nullptr;
+  const float rad = std::clamp(radius, 0.0f, std::min(w, h) * 0.5f);
+  if (rad <= 0.5f) return nullptr;
+  ComPtr<ID2D1PathGeometry> geo;
+  if (FAILED(factory->CreatePathGeometry(geo.GetAddressOf()))) return nullptr;
+  ComPtr<ID2D1GeometrySink> sink;
+  if (FAILED(geo->Open(sink.GetAddressOf()))) return nullptr;
+  sink->SetFillMode(D2D1_FILL_MODE_WINDING);
+
+  constexpr float kPi = 3.14159265358979323846f;
+  constexpr float kP = 0.5f;   // 超椭圆指数
+  constexpr int kN = 16;       // 每角采样段数
+  auto pt = [&](float cx, float cy, float ang) {
+    const float c = std::cos(ang), s = std::sin(ang);
+    const float x = cx + rad * (c < 0.0f ? -1.0f : 1.0f) * std::pow(std::fabs(c), kP);
+    const float y = cy + rad * (s < 0.0f ? -1.0f : 1.0f) * std::pow(std::fabs(s), kP);
+    return D2D1::Point2F(x, y);
+  };
+
+  sink->BeginFigure(D2D1::Point2F(r.left + rad, r.top), D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddLine(D2D1::Point2F(r.right - rad, r.top));
+  for (int i = 1; i <= kN; ++i) {
+    sink->AddLine(pt(r.right - rad, r.top + rad, 1.5f * kPi + 0.5f * kPi * (float)i / (float)kN));
+  }
+  sink->AddLine(D2D1::Point2F(r.right, r.bottom - rad));
+  for (int i = 1; i <= kN; ++i) {
+    sink->AddLine(pt(r.right - rad, r.bottom - rad, 0.5f * kPi * (float)i / (float)kN));
+  }
+  sink->AddLine(D2D1::Point2F(r.left + rad, r.bottom));
+  for (int i = 1; i <= kN; ++i) {
+    sink->AddLine(pt(r.left + rad, r.bottom - rad, 0.5f * kPi + 0.5f * kPi * (float)i / (float)kN));
+  }
+  sink->AddLine(D2D1::Point2F(r.left, r.top + rad));
+  for (int i = 1; i <= kN; ++i) {
+    sink->AddLine(pt(r.left + rad, r.top + rad, kPi + 0.5f * kPi * (float)i / (float)kN));
+  }
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  if (FAILED(sink->Close())) return nullptr;
+  return geo;
+}
+
 // ---- D53b：本帧是否处在**收起端的过冲区**（progress > 1 ⇒ morphT = 1−progress < 0）----
 //   ⚠ 为什么必须单独认它（这是一处**我引入、用户当场发现**的缺陷，如实留痕）：
 //     D53 让 progress 可以 >1（为了让过冲上屏），收起方向于是出现 `morphT < 0` 的帧。
@@ -911,6 +963,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //     ⇒ 必须减 origin（RoundedLocal 的既有语义），且变换是 curXf/fillXf。
     const D2D1_RECT_F cr = containerConverged ? containerRect : ToLocalF(containerRect, origin);
     const D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(cr, radiusPx, radiusPx);
+    const bool appleLook = (in.glassStyle == RenderInput::GlassStyle::AppleControlCenter);
+    // Apple 试验：连续圆角路径（默认路径不创建；命中测试/断言仍走圆弧口径）
+    ComPtr<ID2D1PathGeometry> sqBase, sqInner;
+    if (appleLook && impl_->d2d) {
+      sqBase = MakeSquirclePath(impl_->d2d.Get(), panelRR.rect, radiusPx);
+      const D2D1_RECT_F inRect = D2D1::RectF(panelRR.rect.left + 1.0f, panelRR.rect.top + 1.0f,
+                                            panelRR.rect.right - 1.0f, panelRR.rect.bottom - 1.0f);
+      sqInner = MakeSquirclePath(impl_->d2d.Get(), inRect, std::max(0.0f, radiusPx - 1.0f));
+    }
 
     // ---- B7a-2：玻璃背板（已 blur + saturation 的 BGRA）----
     //   ⚠ 必须在 **Identity** 下画：背板是"屏幕上的真实像素"，窗口长大时应当**原地露出更多桌面**，
@@ -948,12 +1009,17 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                   (float)(bd.screenRect.bottom - origin.top));
         const D2D1_RECT_F src = RectF(0.0f, 0.0f, (float)bd.w, (float)bd.h);
         ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        if (impl_->d2d &&
-            SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(clipRR, geo.GetAddressOf()))) {
+        const bool hasClip =
+            (appleLook && sqBase) ? true
+                                  : (impl_->d2d && SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(
+                                                                   clipRR, geo.GetAddressOf())));
+        if (hasClip) {
           ComPtr<ID2D1Layer> layer;
           if (SUCCEEDED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
             rt->SetTransform(D2D1::Matrix3x2F::Identity());
-            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), geo.Get()), layer.Get());
+            ID2D1Geometry* clipGeo = (appleLook && sqBase) ? (ID2D1Geometry*)sqBase.Get()
+                                                           : (ID2D1Geometry*)geo.Get();
+            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo), layer.Get());
             rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
             rt->PopLayer();
           }
@@ -961,6 +1027,20 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       }
     }
     rt->SetTransform(xf);
+    auto fillShape = [&](ID2D1Brush* b) {
+      if (appleLook && sqBase) {
+        rt->FillGeometry(sqBase.Get(), b);
+      } else {
+        rt->FillRoundedRectangle(panelRR, b);
+      }
+    };
+    auto strokeBase = [&](ID2D1Brush* b, float w) {
+      if (appleLook && sqBase) {
+        rt->DrawGeometry(sqBase.Get(), b, w);
+      } else {
+        rt->DrawRoundedRectangle(panelRR, b, w);
+      }
+    };
     {
       D2D1_GRADIENT_STOP stops[2]{};
       stops[0].position = 0.0f;
@@ -974,21 +1054,46 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         lp.startPoint = D2D1::Point2F(panelRR.rect.left, panelRR.rect.top);
         lp.endPoint = D2D1::Point2F(panelRR.rect.left, panelRR.rect.bottom);
         if (SUCCEEDED(rt->CreateLinearGradientBrush(lp, coll.Get(), lg.GetAddressOf()))) {
-          rt->FillRoundedRectangle(panelRR, lg.Get());
+          fillShape(lg.Get());
         }
       }
     }
     brush->SetColor(Rgba(255, 255, 255, 0.07f));
-    rt->FillRoundedRectangle(panelRR, brush.Get());
-    brush->SetColor(Rgba(255, 255, 255, 0.34f));
-    rt->DrawRoundedRectangle(panelRR, brush.Get(), 1.0f);
+    fillShape(brush.Get());
+    if (appleLook) {
+      // Apple 控制中心：玻璃体更暗、更"实"（在 blur 背板上再压一层冷黑）。
+      //   参考图里控制中心的玻璃是"深色磨砂"；只加 .12 在浅色壁纸上仍偏透，故取 .24。
+      brush->SetColor(Rgba(8, 10, 16, 0.24f));
+      fillShape(brush.Get());
+      // 方向性边光：左上最亮 → 右下几乎消失（Apple 玻璃的主高光不是均匀描边）。
+      D2D1_GRADIENT_STOP rs[3]{};
+      rs[0].position = 0.0f;
+      rs[0].color = Rgba(255, 255, 255, 0.70f);
+      rs[1].position = 0.45f;
+      rs[1].color = Rgba(255, 255, 255, 0.26f);
+      rs[2].position = 1.0f;
+      rs[2].color = Rgba(255, 255, 255, 0.07f);
+      ComPtr<ID2D1GradientStopCollection> rcoll;
+      if (SUCCEEDED(rt->CreateGradientStopCollection(rs, 3, rcoll.GetAddressOf()))) {
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES rp{};
+        rp.startPoint = D2D1::Point2F(panelRR.rect.left, panelRR.rect.top);
+        rp.endPoint = D2D1::Point2F(panelRR.rect.right, panelRR.rect.bottom);
+        ComPtr<ID2D1LinearGradientBrush> rb;
+        if (SUCCEEDED(rt->CreateLinearGradientBrush(rp, rcoll.Get(), rb.GetAddressOf()))) {
+          strokeBase(rb.Get(), 1.5f);
+        }
+      }
+    } else {
+      brush->SetColor(Rgba(255, 255, 255, 0.34f));
+      rt->DrawRoundedRectangle(panelRR, brush.Get(), 1.0f);
+    }
     // ---- B7a-2 保底材质：顶缘内高光 + 边缘镜面 ----
     //   契约：UI-v8 §3 tokens `--glass-hi: inset 0 1px 1px rgba(255,255,255,.60)`；
     //   镜面强度 = `specularSlope`（soft = 0.80）。这里不依赖抓帧，纯自绘：
     //   在描边内侧再画一圈**竖向渐变**的 1px 描边 —— 顶部亮（.55 × slope）、底部几乎为零，
     //   视觉上等价于"顶缘高光 + 边缘镜面"，且不会在深色壁纸上"化开"。
     {
-      const float spec = 0.80f;   // soft 预设（UI-v8 §2.1）
+      const float spec = appleLook ? 0.95f : 0.80f;   // soft 预设；Apple 试验略强
       D2D1_GRADIENT_STOP hs[3]{};
       hs[0].position = 0.0f;
       hs[0].color = Rgba(255, 255, 255, 0.55f * spec);
@@ -1008,8 +1113,76 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                                    panelRR.rect.right - 1.0f, panelRR.rect.bottom - 1.0f);
           inner.radiusX = std::max(0.0f, panelRR.radiusX - 1.0f);
           inner.radiusY = std::max(0.0f, panelRR.radiusY - 1.0f);
-          rt->DrawRoundedRectangle(inner, hg.Get(), 1.0f);
+          if (appleLook && sqInner) {
+            rt->DrawGeometry(sqInner.Get(), hg.Get(), 1.5f);
+          } else {
+            rt->DrawRoundedRectangle(inner, hg.Get(), appleLook ? 1.5f : 1.0f);
+          }
         }
+      }
+    }
+    if (appleLook) {
+      // 底缘内阴影：Apple 玻璃下缘有一条压暗带，让"厚度"立起来
+      D2D1_ROUNDED_RECT inner = panelRR;
+      inner.rect = D2D1::RectF(panelRR.rect.left + 1.0f, panelRR.rect.top + 1.0f,
+                               panelRR.rect.right - 1.0f, panelRR.rect.bottom - 1.0f);
+      inner.radiusX = std::max(0.0f, panelRR.radiusX - 1.0f);
+      inner.radiusY = std::max(0.0f, panelRR.radiusY - 1.0f);
+      D2D1_GRADIENT_STOP bs[2]{};
+      bs[0].position = 0.0f;   // 底
+      bs[0].color = Rgba(0, 0, 0, 0.34f);
+      bs[1].position = 1.0f;   // 顶
+      bs[1].color = Rgba(0, 0, 0, 0.0f);
+      ComPtr<ID2D1GradientStopCollection> bcoll;
+      if (SUCCEEDED(rt->CreateGradientStopCollection(bs, 2, bcoll.GetAddressOf()))) {
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES bp{};
+        bp.startPoint = D2D1::Point2F(inner.rect.left, inner.rect.bottom);
+        bp.endPoint = D2D1::Point2F(inner.rect.left, inner.rect.top);
+        ComPtr<ID2D1LinearGradientBrush> db;
+        if (SUCCEEDED(rt->CreateLinearGradientBrush(bp, bcoll.Get(), db.GetAddressOf()))) {
+          if (appleLook && sqInner) {
+            rt->DrawGeometry(sqInner.Get(), db.Get(), 1.5f);
+          } else {
+            rt->DrawRoundedRectangle(inner, db.Get(), 1.5f);
+          }
+        }
+      }
+      // 外侧柔光：两层极低 alpha，模拟玻璃周围的光晕（控制中心在深色壁纸上有这一圈）
+      for (int i = 1; i <= 2; ++i) {
+        D2D1_ROUNDED_RECT g = panelRR;
+        const float e = 0.8f * (float)i;
+        g.rect = D2D1::RectF(panelRR.rect.left - e, panelRR.rect.top - e,
+                             panelRR.rect.right + e, panelRR.rect.bottom + e);
+        g.radiusX = panelRR.radiusX + e;
+        g.radiusY = panelRR.radiusY + e;
+        brush->SetColor(Rgba(255, 255, 255, i == 1 ? 0.10f : 0.04f));
+        if (appleLook && impl_->d2d) {
+          ComPtr<ID2D1PathGeometry> gp =
+              MakeSquirclePath(impl_->d2d.Get(), g.rect, g.radiusX);
+          if (gp) {
+            rt->DrawGeometry(gp.Get(), brush.Get(), 1.0f);
+            continue;
+          }
+        }
+        rt->DrawRoundedRectangle(g, brush.Get(), 1.0f);
+      }
+      // 外侧投影：向下 3/6px 的两层暗描边（无 D2D Shadow effect 时的近似；
+      //   控制中心在浅色壁纸上能看到玻璃下方的暗边）
+      for (int i = 1; i <= 2; ++i) {
+        D2D1_ROUNDED_RECT s = panelRR;
+        const float dy = 2.0f * (float)i;
+        s.rect = D2D1::RectF(panelRR.rect.left, panelRR.rect.top + dy, panelRR.rect.right,
+                             panelRR.rect.bottom + dy);
+        brush->SetColor(Rgba(0, 0, 0, i == 1 ? 0.12f : 0.06f));
+        if (appleLook && impl_->d2d) {
+          ComPtr<ID2D1PathGeometry> gp =
+              MakeSquirclePath(impl_->d2d.Get(), s.rect, s.radiusX);
+          if (gp) {
+            rt->DrawGeometry(gp.Get(), brush.Get(), 2.0f);
+            continue;
+          }
+        }
+        rt->DrawRoundedRectangle(s, brush.Get(), 2.0f);
       }
     }
     // 审计：局部矩形四角与半径经**同一个矩阵**映射到 viewport（缩放矩阵下半径按 |_11|/|_22| 缩放）

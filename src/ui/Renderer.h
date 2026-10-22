@@ -86,6 +86,12 @@ struct RenderInput {
   // 传 1 时行为与本切片之前完全一致（向后兼容）。
   double expandProgress = 1.0;
 
+  // ---- Apple 对齐试验（2026-10-22，用户选定「控制中心/锁屏」为基准）----
+  //   Default = 现有保底材质；AppleControlCenter = 方向性镜面高光 + 底缘内阴影。
+  //   **拍板前产品默认保持 Default**；探针用独立开关出对照图，避免"先改码再找参照"。
+  enum class GlassStyle { Default, AppleControlCenter };
+  GlassStyle glassStyle = GlassStyle::Default;
+
   // ---- B7a-2：背板（可选；无效时走保底路径）----
   BackdropInput backdrop{};
 

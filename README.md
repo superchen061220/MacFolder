@@ -4,7 +4,7 @@
 **单击展开**成圆角网格，网格里**单击即启动**；支持**拖入 / 拖出 / 拖动排序**，位置与内容重启后保持不变。
 
 > **当前状态（本段已同步到 2026-10-16 · D55）**：**B0 / B1 / B2′ / B4 / B4i 已完成**（B1 / B2′ / B4 各含独立复检轮；**B4i 于 2026-10-15 完成，A25 ①②③④⑤ 实测**），增量轮 **B4j / B4k** 亦已完成（D22 / D23 · KI-095…KI-101，2026-10-15 复检 KI-102）；**B7c（展开动画帧率 / 流畅性）是一条由用户上报驱动的长链 —— D24 → D54 逐轮修复**（[known-issues](docs/known-issues.md) §23–§48 · KI-103…KI-175），最新一轮是 **D54：发帧节拍从 `WM_TIMER` 交给 vsync（KI-173，并结案 KI-167）** —— 门禁 **237/90/68** 全绿、抖动率 **0/86 · 0/63 = 0%**；**D55（2026-10-16）是一次完整独立复检**（结论见下）。**仍未完成**：**B7a-1 / B7a-2 / B7b / B8**（**B6 与 B6b 已于 2026-10-21 完成**；**B5 已于 2026-10-17 完成**，10-18 修 KI-186：真实拖放的 OLE 初始化，见下方 B5 段）；**B7c 的四项「每帧分配」优化已于 2026-10-20 全部处置** —— 工作 **2.7→2.2ms**、渲染 **1.9→1.4ms**、提交 **0.33→0.24ms**，而**帧数不变（48.8）**：再次实测确认瓶颈是 **vsync 等待（6.2ms）**、不是计算量，故「B7c 宣告收尾」仍需你裁决（继续提帧率属架构级改动）；本轮同时登记 **KI-188…KI-191**（含 2 条门禁 0 实测**未守**的覆盖缺口，如实登记未粉饰），见 [known-issues §54](docs/known-issues.md) 与 [B7c 报告](docs/evidence/B7c-hotspots-report-20261020-1245.md)。逐项见 [优化清单 §3](docs/MacFolder-优化清单-v2.md)；
-> **🔁 当前进度（2026-10-22 · B7a-2 C 段已完成，已实测复核）**：门禁 **`--test-widget` 260 / `--test-render` 116 / `--test-layout` 68 / `--test-settings` 57 / `--test-capture` 30 / `--test-material` 32，失败 0**；`--test-material-break` 与 `--test-render-break` 均 **exit=2**（break 只能作第二参数，见 KI-208）。**C 段交付**：Snell 折射位移 + 色散 + 设置滑块接通；580×492 全链 p50 **7.29–7.57ms**；真机日志「折射场已启用」；对照图见 `docs/evidence/B7a2C-gates-20261022-final/render/B7a2C-refraction-*.png`。
+> **🔁 当前进度（2026-10-22 · B7a-2 C 段 + Apple 材料原型）**：门禁 **`--test-widget` 260 / `--test-render` 122 / `--test-layout` 68 / `--test-settings` 57 / `--test-capture` 30 / `--test-material` 39，失败 0**；`--test-material-break` 与 `--test-render-break` 均 **exit=2**（break 只能作第二参数，见 KI-208）。**C 段交付**：Snell 折射位移 + 色散 + 设置滑块接通；580×492 全链 p50 **7.29–7.57ms**；真机日志「折射场已启用」。**Apple 原型**（`GlassStyle::AppleControlCenter` + `liquid-gl` 宽折射带，**默认关闭**）已出受控 A/B；「一模一样」的整屏/内容差异见 **KI-211**。
 > 动画链最新三轮 —— **D57**（点火改自投消息 `WM_APP+11` + `AnchorClockToNow` 时钟锚定）· **D58**（视觉位移判停：每帧 ≤0.12px 且剩余 ≤1px，`dur` 降为上限；展开 **500→421~437ms**、收起 **360→328ms**）·
 > **D59**（**亚像素内容几何**：窗口仍整数、内容按精确小数缩放/平移 ⇒ 消掉末段"隔 1~3 帧跳 1px"的整数台阶）。
 > 同日修复 **KI-193**（反向接续）/ **KI-194**（动画期命中守卫）/ **KI-195**（弹簧口径写进文档）/ **KI-196**（末段整数台阶）；
@@ -29,7 +29,8 @@
 > 实测：`--test-material` **13/0**（580×492 的 blur+saturate p50 **6.99ms**）、`--test-render` **106/0**（背板中心 `22,22,23 → 205,22,206`、四角仍透明）、`--test-material-break` exit=2；十一支 **260/107/68/47/57/19/57/32/23/30/13** 全绿；`--expand-all` 冒烟日志 `背板订阅 321×321` → `帧泵` → `首帧背板 321×321`。**KI-207 结案（CPU 实现）**。**2026-10-22 复检**：修「背板在形变期跟着容器缩放」（改为屏幕对齐 + 新增断言 29=29）与「背板晚到」（保留上一帧复用）；WDA 对子窗口返回 FALSE（API 只支持顶层，产品未走 SetParent 故不受影响）。
 > ✅ **B7a-2 · C 段已完成（2026-10-22）** —— **折射位移**：Snell 128 采样（convexSquircle）→ 圆角 SDF 向内铺开 → 双线性采样；**色散** R/B ±6%；有效位移按 `feDisplacementMap` 语义标定为 **0.5×1D 表**（soft 上限 ≈36.2px）。位移场**按抓帧实际区域惰性构建**（请求 321×321 被桌面裁成 303×298，预建会永远退回只模糊）。**设置「折射强度」从此真正生效**（`GlassParamsForStrength`：n=1.20+0.60s、bezel=8+20s；正展开时改即重订阅）。开源来源/许可证见 [调研 v1](docs/液态玻璃开源实现调研-v1.md) 与 `third_party/liquid-glass/PROVENANCE.md` §7；**D61** 已取消产品端零依赖限制。
 > 实测：`--test-material` **32/0**（位移场方向/对称/零位移/色散/偏移/强度映射；580×492 全链 p50 **7.29–7.57ms**）、`--test-render` **116/0**（边缘带 41–48% 像素被搬动、中心 0；before/after + 4× 边缘图）；十一支 **260/116/68/47/57/19/57/32/23/30/32** 全绿；`--test-material-break`/`--test-render-break` 均 exit=2。真机 `--dump-widget` 出图 + 日志「折射场已启用」。
-> 下一步：**观感拍板**（C 段停等点；KI-209 动画期折射带 / KI-210 默认强度 vs soft）→ **B7b（主题/阴影等观感）**。证据 `docs/evidence/B7a2C-gates-20261022-final/` / `B7a2C-live-20261022.log` / `B7a2C-dump-20261022/`；A 段证据 `B7a2A-*`；B 段 `B7a2B-*`；B7a-1 `B7a1-*`；B6b `B6b-gates-20261021-2208.log`；B6 `B6-gates-20261021.log`。
+> 🧪 **Apple 对齐材料原型（2026-10-22，默认关闭）** —— 采用社区实现 **`liquid-gl@3.0.0`（MIT，© NaughtyDuk）** 的片元着色器数学：宽平滑折射带 + `edge^10·bevelDepth` 锐边 + 中心屏蔽；配合**连续圆角（squircle）· 方向性边光 · 底缘内阴影 · 外投影 · 冷黑压层**。新增 `BuildGlassFieldSmooth`（默认不调用）与 `GlassStyle::AppleControlCenter`（默认不启用）；material **39/0**、render **122/0**。受控 A/B：`docs/evidence/B7a2C-parity-20261022/`；来源与哈希 `third_party/liquid-gl/PROVENANCE.md`；**KI-211** 记录「整屏压暗/图标内容」不可能一致的部分。
+> 下一步：**Apple 对齐拍板**（只对齐材质 / 控制中心式全屏 / WebView2 全盘克隆，见 [实验 v1](docs/Apple液态玻璃对齐-实验-v1.md) §6）→ **B7b**。证据 `docs/evidence/B7a2C-*`；A 段 `B7a2A-*`；B 段 `B7a2B-*`；B7a-1 `B7a1-*`；B6b `B6b-gates-20261021-2208.log`；B6 `B6-gates-20261021.log`。
 > [decisions-v3.md](docs/decisions-v3.md) **D1–D32 + D60/D61/D61** 全部有结论，[功能增量建议-v2](docs/MacFolder-功能增量建议-v2.md) F1–F20 已逐条定论（采纳 7 / 缓议 13）；
 > **产品代码已开始编写**：`MacFolder.exe` 可构建运行（C++20 `/W4` 零警告），含 common/app/ui/config 模块骨架 + 托盘 + 单实例 + 位置持久化；
 > **四支探针结论**：L1 桌面层挂载 **PASS**（**含挂载后位置复原 `positionRestored=PASS`**）、桌面复制 **PASS**（自反馈排除已验证）、
@@ -140,6 +141,8 @@
   该用例已用"先跑红、再跑绿"证明它不是永远绿的夹具；过渡动画为观察项，需 `--screenshot` 下人工/截图核验）。
 - **第三方库**：[third_party/liquid-glass/](third_party/liquid-glass/PROVENANCE.md) —— `@avenra/liquid-glass` v1.2.0（MIT），
   出处 / 版本 / tarball 与文件哈希 / 合规判定全部记录在 PROVENANCE.md。**JS 只在样板中使用；产品端按 MIT 数学重写为 C++（无运行时依赖），D61 起不再强制零依赖。**
+- **Apple 对齐原型来源**：[third_party/liquid-gl/](third_party/liquid-gl/PROVENANCE.md) —— `liquid-gl` v3.0.0（MIT，© NaughtyDuk），
+  只移植片元着色器的折射数学（宽 bevel + edge^10），**默认不启用**；bundle 哈希与许可证全文见 PROVENANCE。
 
 **v1（已于 2026-10-11 按你的指示删除）**
 

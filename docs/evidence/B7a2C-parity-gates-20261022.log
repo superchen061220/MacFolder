@@ -1,0 +1,31 @@
+# Apple 对齐材料原型 · 门禁（2026-10-22 13:52）
+默认仍为 GlassStyle::Default；仅探针显式启用 AppleControlCenter。
+
+layout     exit=0
+render     exit=0
+widget     exit=0
+drop       exit=0
+undo       exit=0
+config     exit=0
+app        exit=0
+settings   exit=0
+capture    exit=0
+material   exit=0
+crash      exit=0
+material-break exit=2（期望 2）
+render-break exit=2（期望 2）
+
+## 汇总
+layout     checks=68 fail=0
+render     checks=122 fail=0
+widget     checks=260 fail=0
+drop       checks=32 fail=0
+undo       checks=23 fail=0
+config     # 汇总: checks=47 fail=0
+app        # 汇总: checks=57 fail=0
+settings   # 汇总: checks=57 fail=0
+capture    # 汇总: checks=30 fail=0
+material   # 汇总: checks=38 fail=0
+crash      # 汇总: checks=19 fail=0
+
+结论: pass
