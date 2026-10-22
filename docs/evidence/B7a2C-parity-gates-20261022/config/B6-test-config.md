@@ -19,7 +19,7 @@ OK   S3 非法 grid 回落 3x3
 OK   S3 非法 hotkey 回落默认  Ctrl+Alt+Space
 OK   S3 类型错误 collapseAfterLaunch 回落 false  
 OK   S3 类型错误 coexistWarn 回落 true  
-OK   S3 原值进了日志（不是静默丢弃）  B6ILLEGAL7976
+OK   S3 原值进了日志（不是静默丢弃）  B6ILLEGAL6192
 OK   S4 夹具写 v1 配置  
 OK   S4 v1 载入成功  
 OK   S4 标记为已迁移  
@@ -30,7 +30,7 @@ OK   S4 首个文件夹的 appearance.theme → settings.theme  dark
 OK   S4 appearance.grid 保留为每文件夹覆盖  
 OK   D60 迁移时 appearance.expand 被忽略（记日志）  
 OK   S4 items 不丢  
-OK   S4 迁移前备份 .bak-v1 且逐字节一致  C:\Users\19155\AppData\Local\Temp\mf-b6-config-7976-72113187\v1.json.bak-v1
+OK   S4 迁移前备份 .bak-v1 且逐字节一致  C:\Users\19155\AppData\Local\Temp\mf-b6-config-6192-73883640\v1.json.bak-v1
 OK   S4 迁移后写回  
 OK   S4 写回后可读  
 OK   S4 磁盘上已是 schema 2 + folders[]（且 monitor/expand 已消失）  
@@ -42,7 +42,7 @@ OK   S5b settings 用默认值
 OK   S5c 空 folders 仍可载入  
 OK   S5c 补出默认文件夹  
 OK   S5c 已写 settings 不被覆盖  5x4
-OK   S6 第二次写留下 .bak  C:\Users\19155\AppData\Local\Temp\mf-b6-config-7976-72113187\bak.json.bak
+OK   S6 第二次写留下 .bak  C:\Users\19155\AppData\Local\Temp\mf-b6-config-6192-73883640\bak.json.bak
 OK   S6 .bak 是上一版本（grid 3x3）  
 OK   S6 当前文件是新版本（grid 4x4）  
 OK   S6 不残留 .tmp  

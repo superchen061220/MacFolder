@@ -152,8 +152,8 @@ OK   C 折射：边缘带 >20% 像素被搬动  41%
 OK   C 折射：中心带无差异  0
 OK   C 折射：对照图渲染成功  
 OK   C Apple 试验：控制中心风格渲染成功  
-OK   C Apple 试验：顶缘方向性高光（边缘比内侧亮）  rim=113 inner=52
-OK   C Apple 试验：玻璃体比默认更暗（更接近控制中心）  apple=70 default=89
+OK   C Apple 试验：顶缘方向性高光（边缘比内侧亮）  rim=111 inner=63
+OK   C Apple 试验：玻璃体比默认更暗（更接近控制中心）  apple=85 default=89
 OK   C Apple 试验：对照 PNG 已写出  C:\Users\19155\Desktop\MacFolder\docs\evidence\B7a2C-parity-gates-20261022\render-break\B7a2C-parity-apple.png
 OK   C 社区模型：高对比背板渲染成功  
 OK   C 社区模型：对照图已写出  C:\Users\19155\Desktop\MacFolder\docs\evidence\B7a2C-parity-gates-20261022\render-break\B7a2C-community-refraction.png

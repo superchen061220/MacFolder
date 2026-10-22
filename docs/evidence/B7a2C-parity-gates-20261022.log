@@ -1,5 +1,5 @@
-# Apple 对齐材料原型 · 门禁（2026-10-22 13:52）
-默认仍为 GlassStyle::Default；仅探针显式启用 AppleControlCenter。
+# iOS 文件夹玻璃（D62）· 门禁（2026-10-22 14:22）
+产品路径：FolderWindow 使用 AppleFolder + BuildGlassFieldSmooth；RenderInput 默认仍 Default（探针可复现旧路径）。
 
 layout     exit=0
 render     exit=0
@@ -25,7 +25,7 @@ config     # 汇总: checks=47 fail=0
 app        # 汇总: checks=57 fail=0
 settings   # 汇总: checks=57 fail=0
 capture    # 汇总: checks=30 fail=0
-material   # 汇总: checks=38 fail=0
+material   # 汇总: checks=39 fail=0
 crash      # 汇总: checks=19 fail=0
 
 结论: pass

@@ -59,7 +59,7 @@ D2D1_ROUNDED_RECT RoundedLocal(const RECT& r, const RECT& origin, float radius) 
 // 连续圆角（squircle）：D2D 只有圆弧圆角，Apple 的"连续曲率"角在 45° 处更"满"。
 //   做法：把每个角按超椭圆采样成折线（16 段/角，1px 内足够平滑），再闭合。
 //   p=0.5 ⇒ |cos|^0.5 / |sin|^0.5，是 n=4 的超椭圆（squircle）。
-//   ⚠ 只在 `glassStyle=AppleControlCenter` 时使用；默认路径仍走 RoundedRectangle，
+//   ⚠ 只在 `glassStyle=AppleFolder` 时使用；默认路径仍走 RoundedRectangle，
 //     既有像素断言与命中测试不受影响（拍板后再统一）。
 ComPtr<ID2D1PathGeometry> MakeSquirclePath(ID2D1Factory* factory, const D2D1_RECT_F& r,
                                            float radius) {
@@ -963,7 +963,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //     ⇒ 必须减 origin（RoundedLocal 的既有语义），且变换是 curXf/fillXf。
     const D2D1_RECT_F cr = containerConverged ? containerRect : ToLocalF(containerRect, origin);
     const D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(cr, radiusPx, radiusPx);
-    const bool appleLook = (in.glassStyle == RenderInput::GlassStyle::AppleControlCenter);
+    const bool appleLook = (in.glassStyle == RenderInput::GlassStyle::AppleFolder);
     // Apple 试验：连续圆角路径（默认路径不创建；命中测试/断言仍走圆弧口径）
     ComPtr<ID2D1PathGeometry> sqBase, sqInner;
     if (appleLook && impl_->d2d) {
@@ -1063,16 +1063,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     if (appleLook) {
       // Apple 控制中心：玻璃体更暗、更"实"（在 blur 背板上再压一层冷黑）。
       //   参考图里控制中心的玻璃是"深色磨砂"；只加 .12 在浅色壁纸上仍偏透，故取 .24。
-      brush->SetColor(Rgba(8, 10, 16, 0.24f));
+      brush->SetColor(Rgba(8, 10, 16, 0.06f));
       fillShape(brush.Get());
       // 方向性边光：左上最亮 → 右下几乎消失（Apple 玻璃的主高光不是均匀描边）。
       D2D1_GRADIENT_STOP rs[3]{};
       rs[0].position = 0.0f;
-      rs[0].color = Rgba(255, 255, 255, 0.70f);
+      rs[0].color = Rgba(255, 255, 255, 0.55f);
       rs[1].position = 0.45f;
-      rs[1].color = Rgba(255, 255, 255, 0.26f);
+      rs[1].color = Rgba(255, 255, 255, 0.20f);
       rs[2].position = 1.0f;
-      rs[2].color = Rgba(255, 255, 255, 0.07f);
+      rs[2].color = Rgba(255, 255, 255, 0.08f);
       ComPtr<ID2D1GradientStopCollection> rcoll;
       if (SUCCEEDED(rt->CreateGradientStopCollection(rs, 3, rcoll.GetAddressOf()))) {
         D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES rp{};
@@ -1080,7 +1080,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         rp.endPoint = D2D1::Point2F(panelRR.rect.right, panelRR.rect.bottom);
         ComPtr<ID2D1LinearGradientBrush> rb;
         if (SUCCEEDED(rt->CreateLinearGradientBrush(rp, rcoll.Get(), rb.GetAddressOf()))) {
-          strokeBase(rb.Get(), 1.5f);
+          strokeBase(rb.Get(), 1.25f);
         }
       }
     } else {
@@ -1093,7 +1093,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   在描边内侧再画一圈**竖向渐变**的 1px 描边 —— 顶部亮（.55 × slope）、底部几乎为零，
     //   视觉上等价于"顶缘高光 + 边缘镜面"，且不会在深色壁纸上"化开"。
     {
-      const float spec = appleLook ? 0.95f : 0.80f;   // soft 预设；Apple 试验略强
+      const float spec = appleLook ? 0.90f : 0.80f;   // soft 预设；Apple 试验略强
       D2D1_GRADIENT_STOP hs[3]{};
       hs[0].position = 0.0f;
       hs[0].color = Rgba(255, 255, 255, 0.55f * spec);
@@ -1114,7 +1114,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           inner.radiusX = std::max(0.0f, panelRR.radiusX - 1.0f);
           inner.radiusY = std::max(0.0f, panelRR.radiusY - 1.0f);
           if (appleLook && sqInner) {
-            rt->DrawGeometry(sqInner.Get(), hg.Get(), 1.5f);
+            rt->DrawGeometry(sqInner.Get(), hg.Get(), 1.25f);
           } else {
             rt->DrawRoundedRectangle(inner, hg.Get(), appleLook ? 1.5f : 1.0f);
           }
@@ -1130,7 +1130,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       inner.radiusY = std::max(0.0f, panelRR.radiusY - 1.0f);
       D2D1_GRADIENT_STOP bs[2]{};
       bs[0].position = 0.0f;   // 底
-      bs[0].color = Rgba(0, 0, 0, 0.34f);
+      bs[0].color = Rgba(0, 0, 0, 0.22f);
       bs[1].position = 1.0f;   // 顶
       bs[1].color = Rgba(0, 0, 0, 0.0f);
       ComPtr<ID2D1GradientStopCollection> bcoll;
@@ -1141,7 +1141,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         ComPtr<ID2D1LinearGradientBrush> db;
         if (SUCCEEDED(rt->CreateLinearGradientBrush(bp, bcoll.Get(), db.GetAddressOf()))) {
           if (appleLook && sqInner) {
-            rt->DrawGeometry(sqInner.Get(), db.Get(), 1.5f);
+            rt->DrawGeometry(sqInner.Get(), db.Get(), 1.25f);
           } else {
             rt->DrawRoundedRectangle(inner, db.Get(), 1.5f);
           }
@@ -1155,7 +1155,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                              panelRR.rect.right + e, panelRR.rect.bottom + e);
         g.radiusX = panelRR.radiusX + e;
         g.radiusY = panelRR.radiusY + e;
-        brush->SetColor(Rgba(255, 255, 255, i == 1 ? 0.10f : 0.04f));
+        brush->SetColor(Rgba(255, 255, 255, i == 1 ? 0.06f : 0.02f));
         if (appleLook && impl_->d2d) {
           ComPtr<ID2D1PathGeometry> gp =
               MakeSquirclePath(impl_->d2d.Get(), g.rect, g.radiusX);
@@ -1173,7 +1173,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         const float dy = 2.0f * (float)i;
         s.rect = D2D1::RectF(panelRR.rect.left, panelRR.rect.top + dy, panelRR.rect.right,
                              panelRR.rect.bottom + dy);
-        brush->SetColor(Rgba(0, 0, 0, i == 1 ? 0.12f : 0.06f));
+        brush->SetColor(Rgba(0, 0, 0, i == 1 ? 0.08f : 0.04f));
         if (appleLook && impl_->d2d) {
           ComPtr<ID2D1PathGeometry> gp =
               MakeSquirclePath(impl_->d2d.Get(), s.rect, s.radiusX);

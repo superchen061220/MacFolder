@@ -856,11 +856,11 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
         wirV.backdrop.screenRect = lay.panel;
         RenderInput wirVA = wirV;
         wirVA.backdrop.bgra = visSmooth.data();
-        wirVA.glassStyle = RenderInput::GlassStyle::AppleControlCenter;
+        wirVA.glassStyle = RenderInput::GlassStyle::AppleFolder;
         rV = renderer.Render(wirV, &sV);
         rVA = renderer.Render(wirVA, &sVA);
       }
-      Check(L"C Apple 试验：控制中心风格渲染成功", okVis && okSmooth && rV && rVA, L"");
+      Check(L"C Apple 试验：iOS 文件夹玻璃渲染成功", okVis && okSmooth && rV && rVA, L"");
       if (okVis && rV && rVA) {
         auto luma = [](const uint8_t* p) {
           return 0.2126 * p[2] + 0.7152 * p[1] + 0.0722 * p[0];
@@ -885,7 +885,7 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
               ++n;
             }
           }
-          Check(L"C Apple 试验：玻璃体比默认更暗（更接近控制中心）",
+          Check(L"C Apple 试验：玻璃体略暗于默认（浅色清透）",
                 n > 0 && sumA < sumD * 0.98,
                 L"apple=" + std::to_wstring((int)(sumA / (double)n)) +
                     L" default=" + std::to_wstring((int)(sumD / (double)n)));

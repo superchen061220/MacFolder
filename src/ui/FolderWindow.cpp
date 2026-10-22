@@ -420,7 +420,6 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
   auto fieldRegion = std::make_shared<RECT>(RECT{});
   const RECT panelScreen = layout_.panel;
   const float radiusPx = (float)DipToPx(Renderer::kPanelRadiusDip, dpi_);
-
   // 同一位置再次展开：复用上一帧，避免"面板先是一块灰、~100ms 后背板突然出现"的突变。
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
@@ -443,7 +442,7 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
                                 panelScreen.top - f.regionPx.top,
                                 panelScreen.right - f.regionPx.left,
                                 panelScreen.bottom - f.regionPx.top};
-          if (!BuildGlassField(f.w, f.h, panelLocal, radiusPx, gp, field.get())) {
+          if (!BuildGlassFieldSmooth(f.w, f.h, panelLocal, radiusPx, field.get())) {
             field->w = 0;
             field->h = 0;
             field->dx.clear();
@@ -1340,6 +1339,8 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = expandProgress;
+  // iOS 桌面文件夹风格：浅色清透玻璃 + 社区宽折射带（默认材质，2026-10-22 用户选定）
+  in.glassStyle = RenderInput::GlassStyle::AppleFolder;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -1395,6 +1396,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
+  in.glassStyle = RenderInput::GlassStyle::AppleFolder;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
