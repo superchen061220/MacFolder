@@ -81,9 +81,10 @@ inline float RoundedRectSdf(float px, float py, float hw, float hh, float r) {
 }  // namespace
 
 float BlurSigmaPx(const GlassParams& p) {
-  // ⚠ 这是**初版标定**，不是库内公式（UI-v8 §2.3 已标【推断】）。
-  //   soft：blur=0.32 → σ≈7.7px @96dpi。C 段会用对照图再校。
-  return std::max(0.0f, p.blur) * 24.0f * (float)p.dpi / 96.0f;
+  // 2026-10-22：与样板库对齐 —— 它的 `blur` 直接就是 SVG `feGaussianBlur.stdDeviation`（像素），
+  //   soft = 0.32px，**不是**旧实现里 ×24 的 7.7px。旧标定把玻璃糊成磨砂卡片，
+  //   正是"不像样板"的主因之一；现在保持接近清晰，靠位移与镜面层做透镜感。
+  return std::max(0.0f, p.blur) * (float)p.dpi / 96.0f;
 }
 
 void BlurBox3(const uint8_t* src, int w, int h, int stride, int radius,
@@ -155,10 +156,9 @@ float GlassProfile(float t) {
 }
 
 float Displacement1D(float t, const GlassParams& params) {
-  // 1:1 复算 Avenra `compute1D`（128 采样的连续形式），再乘 0.5：
-  //   SVG `feDisplacementMap` 的实际位移 = scale × (C − 0.5)；库把 C 归一化到
-  //   `128 ± 127` 并令 scale = maxDisplacement ⇒ 有效位移 ≈ 1D 表的一半。
-  //   不乘这个 0.5 会比参考实现强一倍（调研文档 §3.1 有复算证据）。
+  // 1:1 复算 Avenra `compute1D`（128 采样的连续形式）。
+  // 2026-10-22 修正：库把位移图归一化到 `128±127` 并令 `feDisplacementMap.scale = maxDisp`，
+  //   因此有效位移 = 1D 表原值（**不再乘 0.5**）；旧实现的 0.5 让折射只有样板的一半。
   const float dipScale = (float)params.dpi / 96.0f;
   const float thickness = std::max(0.0f, params.glassThickness) * dipScale;
   const float bezel = std::max(1.0f, params.bezelDip) * dipScale;
@@ -180,7 +180,7 @@ float Displacement1D(float t, const GlassParams& params) {
   const float rfy = invN - s * ny;
   if (std::fabs(rfy) < 1e-6f) return 0.0f;
   const float lateral = rfx * ((y * bezel + thickness) / rfy);
-  return 0.5f * lateral;
+  return lateral;
 }
 
 bool BuildGlassField(int w, int h, const RECT& panelLocal, float radiusPx,
@@ -397,18 +397,58 @@ bool PrepareGlassBackdrop(const uint8_t* src, int w, int h, int stride, const Gl
   BlurBox3(src, w, h, stride, radius, &blurred);
   if (blurred.empty()) return false;
   std::vector<uint8_t> refracted;
-  ApplyRefraction(blurred.data(), w, h, stride, field, kGlassChroma, &refracted);
+  ApplyRefraction(blurred.data(), w, h, stride, field, params.chroma, &refracted);
   if (refracted.empty()) return false;
   Saturate(refracted.data(), w, h, stride, params.saturation);
   *dst = std::move(refracted);
   return true;
 }
 
+// 2026-10-22：移植样板 `@avenra/liquid-glass` 1.2.0（MIT，© DevSam7t3）的 `computeSpecular`。
+//   逐行对照 `liquid-glass.esm.js`；只把 ImageData 换成 BGRA8、RGB 保持库里的灰度 c。
+bool BuildSpecularImage(int w, int h, float radiusPx, std::vector<uint8_t>* out) {
+  if (!out || w <= 0 || h <= 0) return false;
+  out->assign((size_t)w * (size_t)h * 4, 0);
+  const float sVecX = std::cos(3.14159265358979f / 3.0f);
+  const float sVecY = std::sin(3.14159265358979f / 3.0f);
+  const float r = std::clamp(radiusPx, 0.0f, (float)std::min(w, h) * 0.5f);
+  const float rSq = r * r;
+  const float rp1 = r + 1.0f;
+  const float rp1Sq = rp1 * rp1;
+  const float rmSSq = std::max(0.0f, (r - 1.5f) * (r - 1.5f));
+  const float wB = (float)w - 2.0f * r;
+  const float hB = (float)h - 2.0f * r;
+
+  for (int y1 = 0; y1 < h; ++y1) {
+    for (int x1 = 0; x1 < w; ++x1) {
+      const float x = (x1 < r) ? (float)x1 - r : ((x1 >= w - r) ? (float)x1 - r - wB : 0.0f);
+      const float y = (y1 < r) ? (float)y1 - r : ((y1 >= h - r) ? (float)y1 - r - hB : 0.0f);
+      const float dSq = x * x + y * y;
+      if (dSq > rp1Sq || dSq < rmSSq) continue;
+      const float dist = std::sqrt(dSq);
+      const float op = (dSq < rSq) ? 1.0f : (1.0f - (dist - r) / (rp1 - r));
+      const float nx = (dist > 0.0f) ? x / dist : 0.0f;
+      const float ny = (dist > 0.0f) ? y / dist : 0.0f;
+      const float dp = std::fabs(nx * sVecX + (-ny) * sVecY);
+      const float t = std::clamp((r - dist) / 1.5f, 0.0f, 1.0f);
+      const float cf = dp * std::sqrt(std::max(0.0f, 1.0f - (1.0f - t) * (1.0f - t)));
+      const float c = std::min(255.0f, 255.0f * cf);
+      const float a = std::min(255.0f, c * cf * op);
+      uint8_t* q = out->data() + ((size_t)y1 * (size_t)w + (size_t)x1) * 4;
+      q[0] = q[1] = q[2] = (uint8_t)(c + 0.5f);
+      q[3] = (uint8_t)(a + 0.5f);
+    }
+  }
+  return true;
+}
+
 GlassParams GlassParamsForStrength(double strength) {
   GlassParams p;
   const float s = std::clamp((float)strength, 0.0f, 1.0f);
-  p.refractiveIndex = 1.20f + 0.60f * s;
-  p.bezelDip = 8.0f + 20.0f * s;
+  // 2026-10-22：与样板 PRESETS 对齐 —— soft = n 1.42 / bezel 14，
+  //   strong = n 1.78 / bezel 26。**glassStrength=0 现在就是 soft**（不再等于关掉折射）。
+  p.refractiveIndex = 1.42f + 0.36f * s;
+  p.bezelDip = 14.0f + 12.0f * s;
   return p;
 }
 

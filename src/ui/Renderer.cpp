@@ -25,6 +25,7 @@
 
 #include "common/Log.h"
 #include "common/Util.h"
+#include "ui/Material.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -174,6 +175,12 @@ struct Renderer::Impl {
     }
   };
   std::unordered_map<TextLayoutKey, ComPtr<IDWriteTextLayout>, TextLayoutKeyHash> textLayoutCache;
+
+  // ---- 2026-10-22：样板镜面层缓存（Avenra computeSpecular）----
+  ComPtr<ID2D1Bitmap> specularBmp;
+  int specularW = 0;
+  int specularH = 0;
+  float specularRadius = 0.0f;
 
   // ---- 容器绘制审计（供探针判"容器是否单一且连续"，见 Renderer.h 的访问器）----
   //   记录的是**真正画下去的那个圆角矩形**（viewport 坐标 + 半径），不是另算一份 ——
@@ -964,6 +971,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const D2D1_RECT_F cr = containerConverged ? containerRect : ToLocalF(containerRect, origin);
     const D2D1_ROUNDED_RECT panelRR = D2D1::RoundedRect(cr, radiusPx, radiusPx);
     const bool appleLook = (in.glassStyle == RenderInput::GlassStyle::AppleFolder);
+    const bool sampleLook = (in.glassStyle == RenderInput::GlassStyle::Sample);
     // Apple 试验：连续圆角路径（默认路径不创建；命中测试/断言仍走圆弧口径）
     ComPtr<ID2D1PathGeometry> sqBase, sqInner;
     if (appleLook && impl_->d2d) {
@@ -1041,6 +1049,44 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         rt->DrawRoundedRectangle(panelRR, b, w);
       }
     };
+    // ---- 2026-10-22：样板镜面层（@avenra/liquid-glass `computeSpecular`）----
+    //   库的滤镜链：blur → 位移 → 饱和 → **镜面层 screen 叠加（slope .80）**。
+    //   对白色高光，screen 与普通 alpha 合成等价；这里在 tint **之前**画，符合库的叠层顺序。
+    if (sampleLook) {
+      const int sw = (int)std::lround(panelRR.rect.right - panelRR.rect.left);
+      const int sh = (int)std::lround(panelRR.rect.bottom - panelRR.rect.top);
+      if (sw > 0 && sh > 0) {
+        if (!impl_->specularBmp || impl_->specularW != sw || impl_->specularH != sh ||
+            std::fabs(impl_->specularRadius - radiusPx) > 0.5f) {
+          std::vector<uint8_t> buf;
+          if (BuildSpecularImage(sw, sh, radiusPx, &buf)) {
+            const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_STRAIGHT));
+            ComPtr<ID2D1Bitmap> bmp;
+            if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)sw, (UINT32)sh), buf.data(),
+                                           (UINT32)sw * 4, props, bmp.GetAddressOf()))) {
+              impl_->specularBmp = bmp;
+              impl_->specularW = sw;
+              impl_->specularH = sh;
+              impl_->specularRadius = radiusPx;
+            }
+          }
+        }
+        if (impl_->specularBmp) {
+          ComPtr<ID2D1RoundedRectangleGeometry> sgeo;
+          if (impl_->d2d &&
+              SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(panelRR, sgeo.GetAddressOf()))) {
+            ComPtr<ID2D1Layer> slayer;
+            if (SUCCEEDED(rt->CreateLayer(nullptr, slayer.GetAddressOf()))) {
+              rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), sgeo.Get()), slayer.Get());
+              rt->DrawBitmap(impl_->specularBmp.Get(), panelRR.rect, 0.80f,
+                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+              rt->PopLayer();
+            }
+          }
+        }
+      }
+    }
     {
       D2D1_GRADIENT_STOP stops[2]{};
       stops[0].position = 0.0f;
@@ -1093,7 +1139,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   在描边内侧再画一圈**竖向渐变**的 1px 描边 —— 顶部亮（.55 × slope）、底部几乎为零，
     //   视觉上等价于"顶缘高光 + 边缘镜面"，且不会在深色壁纸上"化开"。
     {
-      const float spec = appleLook ? 0.90f : 0.80f;   // soft 预设；Apple 试验略强
+      const float spec = appleLook ? 0.90f : (sampleLook ? 1.09f : 0.80f);
       D2D1_GRADIENT_STOP hs[3]{};
       hs[0].position = 0.0f;
       hs[0].color = Rgba(255, 255, 255, 0.55f * spec);
@@ -1121,8 +1167,30 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         }
       }
     }
+    if (sampleLook) {
+      // 样板 `--glass-lo: inset 0 -1px 2px rgba(0,0,0,.28)`：底缘 1px 压暗
+      D2D1_ROUNDED_RECT inner = panelRR;
+      inner.rect = D2D1::RectF(panelRR.rect.left + 1.0f, panelRR.rect.top + 1.0f,
+                               panelRR.rect.right - 1.0f, panelRR.rect.bottom - 1.0f);
+      inner.radiusX = std::max(0.0f, panelRR.radiusX - 1.0f);
+      inner.radiusY = std::max(0.0f, panelRR.radiusY - 1.0f);
+      D2D1_GRADIENT_STOP bs[2]{};
+      bs[0].position = 0.0f;   // 底
+      bs[0].color = Rgba(0, 0, 0, 0.28f);
+      bs[1].position = 1.0f;   // 顶
+      bs[1].color = Rgba(0, 0, 0, 0.0f);
+      ComPtr<ID2D1GradientStopCollection> bcoll;
+      if (SUCCEEDED(rt->CreateGradientStopCollection(bs, 2, bcoll.GetAddressOf()))) {
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES bp{};
+        bp.startPoint = D2D1::Point2F(inner.rect.left, inner.rect.bottom);
+        bp.endPoint = D2D1::Point2F(inner.rect.left, inner.rect.top);
+        ComPtr<ID2D1LinearGradientBrush> db;
+        if (SUCCEEDED(rt->CreateLinearGradientBrush(bp, bcoll.Get(), db.GetAddressOf()))) {
+          rt->DrawRoundedRectangle(inner, db.Get(), 1.5f);
+        }
+      }
+    }
     if (appleLook) {
-      // 底缘内阴影：Apple 玻璃下缘有一条压暗带，让"厚度"立起来
       D2D1_ROUNDED_RECT inner = panelRR;
       inner.rect = D2D1::RectF(panelRR.rect.left + 1.0f, panelRR.rect.top + 1.0f,
                                panelRR.rect.right - 1.0f, panelRR.rect.bottom - 1.0f);

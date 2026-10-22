@@ -1379,8 +1379,8 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = expandProgress;
-  // iOS 桌面文件夹风格：浅色清透玻璃 + 社区宽折射带（默认材质，2026-10-22 用户选定）
-  in.glassStyle = RenderInput::GlassStyle::AppleFolder;
+  // 2026-10-22：直接对齐样板（Avenra 位移 + specular 镜面层 + 样板 CSS 边线/内阴影）。
+  in.glassStyle = RenderInput::GlassStyle::Sample;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -1436,7 +1436,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.items = renderItems_;
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
-  in.glassStyle = RenderInput::GlassStyle::AppleFolder;
+  in.glassStyle = RenderInput::GlassStyle::Sample;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。

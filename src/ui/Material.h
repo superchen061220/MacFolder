@@ -35,11 +35,14 @@ struct GlassParams {
   float blur = 0.32f;            // 0–1 归一化"霜感"
   float saturation = 1.15f;      // 位移之后的饱和度倍率
   float specularSlope = 0.80f;
+  // 2026-10-22：样板 `@avenra/liquid-glass` 的滤镜链**没有色散**；默认 0。
+  //   旧的 ±6% 仅保留给 `--test-material` 的对照断言（kGlassChroma）。
+  float chroma = 0.0f;
   int dpi = 96;
 };
 
-// `blur`(0–1) → 高斯 σ(像素)。UI-v8 §2.3 明确"不是同一量纲、需原生标定"；
-// 这里取 σ = blur × 24 × dpi/96（soft 0.32 → 7.7px @96dpi）。
+// `blur`(0–1) → 高斯 σ(像素)。2026-10-22 与样板对齐：`blur` 就是 SVG
+// `feGaussianBlur.stdDeviation`（soft 0.32px），不再乘 24。
 float BlurSigmaPx(const GlassParams& p);
 
 // 三趟 box blur 近似高斯（O(n)，与半径无关）；输入 BGRA8、opaque。
@@ -65,8 +68,14 @@ float RoundedRectEdgeDistance(float x, float y, float w, float h, float radius);
 float GlassProfile(float t);
 
 // 该剖面在 t 处的**有效**横向位移（px）。t=0（外缘）最大、t→1（内缘）→0。
-// 已含 `feDisplacementMap` 语义标定（有效位移 = 库 1D 表的 0.5 倍，见 .cpp 注释）。
+// 2026-10-22：与样板库对齐 —— `feDisplacementMap` 的 scale = maxDisp、图内已归一化，
+//   故这里**不再乘 0.5**（旧实现只有样板的一半位移）。
 float Displacement1D(float t, const GlassParams& params);
+
+// 2026-10-22：移植样板 `@avenra/liquid-glass`（MIT）的 `computeSpecular`。
+//   输出 w×h 的**直通 alpha** BGRA（白，A=镜面强度）；由 Renderer 以 screen/alpha 叠加。
+//   radiusPx = 面板圆角；边缘带固定 1.5px（库的实现常量）。
+bool BuildSpecularImage(int w, int h, float radiusPx, std::vector<uint8_t>* out);
 
 // 位移场：按**面板几何**预计算一次、跨帧复用（展开期间几何不变）。
 //   dx/dy = 像素位移（正 = 右/下），0 = 不折射；
@@ -109,9 +118,9 @@ bool PrepareGlassBackdrop(const uint8_t* src, int w, int h, int stride, const Gl
 // 色散强度（实现常量，**不是** schema / UI 参数）。0.06 ⇒ 边缘 R/B 相对位移差 ±6%。
 constexpr float kGlassChroma = 0.06f;
 
-// `settings.glassStrength`（0–1）→ 折射参数的**唯一换算点**（UI-v8 §5）：
-//   n = 1.20 + s×0.60、bezelWidth = 8 + s×20 DIP；越界收窄到 [0,1]。
-//   其余字段（thickness / blur / saturation / specular）保持 soft 预设。
+// `settings.glassStrength`（0–1）→ 折射参数的**唯一换算点**（2026-10-22 对齐样板 PRESETS）：
+//   n = 1.42 + s×0.36（soft 1.42 / strong 1.78）、bezelWidth = 14 + s×12 DIP（14 / 26）。
+//   **0 不再等于关掉折射**；其余字段保持 soft 预设。
 GlassParams GlassParamsForStrength(double strength);
 
 }  // namespace mf

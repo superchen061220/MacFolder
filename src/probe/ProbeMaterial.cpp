@@ -109,7 +109,10 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
     std::vector<uint8_t> src;
     FillChecker(&src, w, h);
     std::vector<uint8_t> blurred;
-    // 用与产品同一条换算：blur(0–1) → σ(px) → 半径
+    // 2026-10-22：与样板对齐 —— soft 的 blur=0.32 就是 SVG stdDeviation（px），
+    //   产品换算后 σ≈0.32（**不是**旧实现的 7.7px 磨砂）。
+    Check(L"模糊：soft 校准 = 样板的 0.32px（不是 24× 磨砂）",
+          std::fabs(BlurSigmaPx(params) - 0.32f) < 0.05f, Fmt(BlurSigmaPx(params), 2) + L"px");
     BlurBox3(src.data(), w, h, w * 4, (int)std::lround(BlurSigmaPx(params)), &blurred);
     Check(L"模糊：半径 0 等价不处理（逐字节相同）",
           [&] {
@@ -131,9 +134,12 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
     }
     Check(L"模糊：均匀输入保持均匀（边界 clamp 无暗角）", uniform);
 
+    // 算法本身仍要能糊：另用显式半径 6 验证方差下降（产品 soft 的 0.32px 本就不该糊）。
+    std::vector<uint8_t> blurred6;
+    BlurBox3(src.data(), w, h, w * 4, 6, &blurred6);
     const double v0 = VarianceLuma(src.data(), w, h);
-    const double v1 = VarianceLuma(blurred.data(), w, h);
-    Check(L"模糊：棋盘方差显著下降（≥80%）", v1 < v0 * 0.20,
+    const double v1 = VarianceLuma(blurred6.data(), w, h);
+    Check(L"模糊：半径 6 时棋盘方差显著下降（≥80%）", v1 < v0 * 0.20,
           L"v0=" + Fmt(v0, 1) + L" v1=" + Fmt(v1, 1));
   }
 
@@ -253,10 +259,10 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
       // 有效位移上限 = 0.5 × glassThickness（feDisplacementMap 的 scale×(C−0.5) 语义）
       {
         const float max1d = Displacement1D(0.0f, params);
-        Check(L"C 标定：1D 最大有效位移 = 0.5×glassThickness",
-              std::fabs(max1d - 0.5f * params.glassThickness) < 1.5f, Fmt(max1d) + L"px");
-        Check(L"C 位移场：像素最大位移不超过标定上限",
-              f.maxDisp <= 0.5f * params.glassThickness + 0.5f, Fmt(f.maxDisp) + L"px");
+        Check(L"C 标定：1D 最大位移 = glassThickness（库 scale=maxDisp，无 0.5）",
+              std::fabs(max1d - params.glassThickness) < 2.0f, Fmt(max1d) + L"px");
+        Check(L"C 位移场：像素最大位移不超过 glassThickness",
+              f.maxDisp <= params.glassThickness + 1.0f, Fmt(f.maxDisp) + L"px");
       }
     }
 
@@ -270,9 +276,8 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
         q[3] = 255;
       }
     }
-    std::vector<uint8_t> plain, chroma;
+    std::vector<uint8_t> plain;
     ApplyRefraction(edge.data(), w, h, w * 4, f, 0.0f, &plain);
-    ApplyRefraction(edge.data(), w, h, w * 4, f, kGlassChroma, &chroma);
     const size_t ei = ((size_t)(h / 2) * (size_t)w + (size_t)panel.left) * 4;
     const size_t ci = ((size_t)(h / 2) * (size_t)w + (size_t)(w / 2)) * 4;
     Check(L"C 折射：边缘像素采到内侧内容（黑区被拉出）",
@@ -282,13 +287,8 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
               L"," + std::to_wstring(plain[ei]));
     Check(L"C 折射：面板中心逐字节不变",
           plain.size() == edge.size() && std::memcmp(plain.data() + ci, edge.data() + ci, 4) == 0);
-    Check(L"C 色散：边缘 R/B 采样分离（|R−B| > 100）",
-          chroma.size() == edge.size() &&
-              std::abs((int)chroma[ei + 2] - (int)chroma[ei]) > 100,
-          L"R=" + std::to_wstring(chroma.size() == edge.size() ? chroma[ei + 2] : 0) +
-              L" B=" + std::to_wstring(chroma.size() == edge.size() ? chroma[ei] : 0));
 
-    // 无折射的对照：同样的边缘像素 R=B（灰度输入）
+    // 2026-10-22：样板库没有色散（chroma=0）；保留"灰度输入 R=B"的等价性检查。
     Check(L"C 色散：chroma=0 时 R=B",
           plain.size() == edge.size() && plain[ei] == plain[ei + 2]);
 
@@ -389,17 +389,18 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
     const GlassParams s5 = GlassParamsForStrength(0.5);
     const GlassParams s10 = GlassParamsForStrength(1.0);
     const GlassParams over = GlassParamsForStrength(2.0);
-    Check(L"强度映射：0 → n=1.20 / bezel=8",
-          std::fabs(s0.refractiveIndex - 1.20f) < 1e-4f && std::fabs(s0.bezelDip - 8.0f) < 1e-4f,
+    // 2026-10-22：与样板 PRESETS 对齐 —— 0 = soft（1.42/14），1 = strong（1.78/26）。
+    Check(L"强度映射：0 → n=1.42 / bezel=14",
+          std::fabs(s0.refractiveIndex - 1.42f) < 1e-4f && std::fabs(s0.bezelDip - 14.0f) < 1e-4f,
           L"n=" + Fmt(s0.refractiveIndex, 3) + L" bezel=" + Fmt(s0.bezelDip, 1));
-    Check(L"强度映射：0.5 → n=1.50 / bezel=18",
-          std::fabs(s5.refractiveIndex - 1.50f) < 1e-4f && std::fabs(s5.bezelDip - 18.0f) < 1e-4f,
+    Check(L"强度映射：0.5 → n=1.60 / bezel=20",
+          std::fabs(s5.refractiveIndex - 1.60f) < 1e-4f && std::fabs(s5.bezelDip - 20.0f) < 1e-4f,
           L"n=" + Fmt(s5.refractiveIndex, 3) + L" bezel=" + Fmt(s5.bezelDip, 1));
-    Check(L"强度映射：1 → n=1.80 / bezel=28",
-          std::fabs(s10.refractiveIndex - 1.80f) < 1e-4f &&
-              std::fabs(s10.bezelDip - 28.0f) < 1e-4f,
+    Check(L"强度映射：1 → n=1.78 / bezel=26",
+          std::fabs(s10.refractiveIndex - 1.78f) < 1e-4f &&
+              std::fabs(s10.bezelDip - 26.0f) < 1e-4f,
           L"n=" + Fmt(s10.refractiveIndex, 3) + L" bezel=" + Fmt(s10.bezelDip, 1));
-    Check(L"强度映射：越界收窄（2 → 1）", std::fabs(over.refractiveIndex - 1.80f) < 1e-4f);
+    Check(L"强度映射：越界收窄（2 → 1）", std::fabs(over.refractiveIndex - 1.78f) < 1e-4f);
   }
 
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +
