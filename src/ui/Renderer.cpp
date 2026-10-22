@@ -181,6 +181,11 @@ struct Renderer::Impl {
   int specularW = 0;
   int specularH = 0;
   float specularRadius = 0.0f;
+  // 收起态 tile 单独一份（尺寸与面板不同，避免来回切换时反复重建）
+  ComPtr<ID2D1Bitmap> specularTileBmp;
+  int specularTileW = 0;
+  int specularTileH = 0;
+  float specularTileRadius = 0.0f;
 
   // ---- 容器绘制审计（供探针判"容器是否单一且连续"，见 Renderer.h 的访问器）----
   //   记录的是**真正画下去的那个圆角矩形**（viewport 坐标 + 半径），不是另算一份 ——
@@ -1714,6 +1719,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float collapsedRadius = tileWpx / 4.0f;
     const D2D1_ROUNDED_RECT tile = RoundedLocal(iconRect, origin, collapsedRadius);
     const bool appleTile = (in.glassStyle == RenderInput::GlassStyle::AppleFolder);
+    const bool sampleTile = (in.glassStyle == RenderInput::GlassStyle::Sample);
     ComPtr<ID2D1PathGeometry> tilePath;
     if (appleTile && impl_->d2d) {
       tilePath = MakeSquirclePath(impl_->d2d.Get(), tile.rect, collapsedRadius);
@@ -1766,7 +1772,43 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         }
       }
     }
-    // ---- 2026-10-15：形变期的容器归属（KI-116 → KI-124 的完整经过）----
+    // ---- 2026-10-22：收起态也走样板的 specular 镜面层（tile 半径 = 块宽/4）----
+    if (sampleTile) {
+      const int tw = (int)std::lround(tile.rect.right - tile.rect.left);
+      const int th = (int)std::lround(tile.rect.bottom - tile.rect.top);
+      if (tw > 0 && th > 0) {
+        if (!impl_->specularTileBmp || impl_->specularTileW != tw ||
+            impl_->specularTileH != th ||
+            std::fabs(impl_->specularTileRadius - collapsedRadius) > 0.5f) {
+          std::vector<uint8_t> buf;
+          if (BuildSpecularImage(tw, th, collapsedRadius, &buf)) {
+            const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_STRAIGHT));
+            ComPtr<ID2D1Bitmap> bmp;
+            if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)tw, (UINT32)th), buf.data(),
+                                           (UINT32)tw * 4, props, bmp.GetAddressOf()))) {
+              impl_->specularTileBmp = bmp;
+              impl_->specularTileW = tw;
+              impl_->specularTileH = th;
+              impl_->specularTileRadius = collapsedRadius;
+            }
+          }
+        }
+        if (impl_->specularTileBmp) {
+          ComPtr<ID2D1RoundedRectangleGeometry> sgeo;
+          if (impl_->d2d &&
+              SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(tile, sgeo.GetAddressOf()))) {
+            ComPtr<ID2D1Layer> slayer;
+            if (SUCCEEDED(rt->CreateLayer(nullptr, slayer.GetAddressOf()))) {
+              rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), sgeo.Get()), slayer.Get());
+              rt->DrawBitmap(impl_->specularTileBmp.Get(), tile.rect, 0.80f,
+                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+              rt->PopLayer();
+            }
+          }
+        }
+      }
+    }
     // 病一（KI-116）：块容器（块∪标签的圆角矩形）与面板容器**矩形不同** ⇒ 放大帧里两条轮廓
     //   同时可见（"双层圆角描边"，6× 放大图可复核）。当时的修法是"形变期收起趟**什么都不画**"。
     // 病二（KI-124 · 复检实测抓出）：**什么都不画**又过头了 —— 面板趟权重为 0 的那一段
@@ -1781,9 +1823,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       {
         D2D1_GRADIENT_STOP stops[2]{};
         stops[0].position = 0.0f;
-        stops[0].color = Rgba(16, 17, 22, 0.30f);
+        stops[0].color = sampleTile ? Rgba(16, 17, 22, 0.24f) : Rgba(16, 17, 22, 0.30f);
         stops[1].position = 1.0f;
-        stops[1].color = Rgba(16, 17, 22, 0.16f);
+        stops[1].color = sampleTile ? Rgba(16, 17, 22, 0.10f) : Rgba(16, 17, 22, 0.16f);
         ComPtr<ID2D1GradientStopCollection> coll;
         if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, coll.GetAddressOf()))) {
           ComPtr<ID2D1LinearGradientBrush> lg;
@@ -1819,6 +1861,44 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       } else {
         brush->SetColor(Rgba(255, 255, 255, 0.34f));
         strokeTile(brush.Get(), 1.0f);
+      }
+      if (sampleTile) {
+        // 样板 tile 的内阴影：顶 .60 / 底 .28（与面板同一组 token）
+        D2D1_ROUNDED_RECT inner = tile;
+        inner.rect = D2D1::RectF(tile.rect.left + 1.0f, tile.rect.top + 1.0f,
+                                 tile.rect.right - 1.0f, tile.rect.bottom - 1.0f);
+        inner.radiusX = std::max(0.0f, tile.radiusX - 1.0f);
+        inner.radiusY = std::max(0.0f, tile.radiusY - 1.0f);
+        D2D1_GRADIENT_STOP hs[2]{};
+        hs[0].position = 0.0f;   // 顶
+        hs[0].color = Rgba(255, 255, 255, 0.60f);
+        hs[1].position = 1.0f;   // 向下 2px 消失
+        hs[1].color = Rgba(255, 255, 255, 0.0f);
+        ComPtr<ID2D1GradientStopCollection> hc;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(hs, 2, hc.GetAddressOf()))) {
+          D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES hp{};
+          hp.startPoint = D2D1::Point2F(inner.rect.left, inner.rect.top);
+          hp.endPoint = D2D1::Point2F(inner.rect.left, inner.rect.top + 2.0f);
+          ComPtr<ID2D1LinearGradientBrush> hb;
+          if (SUCCEEDED(rt->CreateLinearGradientBrush(hp, hc.Get(), hb.GetAddressOf()))) {
+            rt->DrawRoundedRectangle(inner, hb.Get(), 1.0f);
+          }
+        }
+        D2D1_GRADIENT_STOP bs[2]{};
+        bs[0].position = 0.0f;   // 底
+        bs[0].color = Rgba(0, 0, 0, 0.28f);
+        bs[1].position = 1.0f;
+        bs[1].color = Rgba(0, 0, 0, 0.0f);
+        ComPtr<ID2D1GradientStopCollection> bc;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(bs, 2, bc.GetAddressOf()))) {
+          D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES bp{};
+          bp.startPoint = D2D1::Point2F(inner.rect.left, inner.rect.bottom);
+          bp.endPoint = D2D1::Point2F(inner.rect.left, inner.rect.bottom - 2.0f);
+          ComPtr<ID2D1LinearGradientBrush> bb;
+          if (SUCCEEDED(rt->CreateLinearGradientBrush(bp, bc.Get(), bb.GetAddressOf()))) {
+            rt->DrawRoundedRectangle(inner, bb.Get(), 1.5f);
+          }
+        }
       }
       // 审计：收起态容器**实际画下去**的几何（局部 tile 经当前 fillXf 映射到 viewport）
       const float cx0 = tile.rect.left * fillXf._11 + tile.rect.top * fillXf._21 + fillXf._31;
