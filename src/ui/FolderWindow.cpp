@@ -404,12 +404,24 @@ void FolderWindow::MaybePrewarmBackdrop() {
   if (!capture_ || !hwnd_ || expanded_ || anim_.running()) return;
   const RECT& pn = layout_.panel;
   if (pn.right <= pn.left || pn.bottom <= pn.top) return;
-  // 面板几何变了（尺寸/位置）⇒ 旧预热作废，允许重试
+  // 面板几何变了（尺寸/位置/DPI）⇒ 旧预热作废（否则收起块会画到旧位置的背板）
+  bool geomChanged = false;
   if (prewarmPanelRect_.right > prewarmPanelRect_.left &&
       (prewarmPanelRect_.left != pn.left || prewarmPanelRect_.top != pn.top ||
        prewarmPanelRect_.right != pn.right || prewarmPanelRect_.bottom != pn.bottom)) {
-    prewarmTried_ = false;
+    geomChanged = true;
   }
+  {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
+      const int dx = (backdropRect_.left + backdropRect_.right) / 2 -
+                     (pn.left + pn.right) / 2;
+      const int dy = (backdropRect_.top + backdropRect_.bottom) / 2 -
+                     (pn.top + pn.bottom) / 2;
+      if (geomChanged || dx * dx + dy * dy > 40 * 40) backdropCur_.reset();
+    }
+  }
+  if (geomChanged) prewarmTried_ = false;
   if (backdropToken_ || backdropCur_ || prewarmTried_) return;
 
   RECT travel = rect();
