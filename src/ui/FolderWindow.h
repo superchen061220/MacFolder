@@ -58,6 +58,12 @@ class FolderWindow {
   void SetLabel(const std::wstring& label);
   const std::wstring& label() const { return label_; }
 
+  // ---- B7a-2 C（2026-10-22）：折射强度（settings.glassStrength，0–1）----
+  //   映射（UI-v8 §5）：n = 1.20 + s×0.60、bezelWidth = 8 + s×20 DIP。
+  //   改动后**若面板正展开**，立即重订阅抓帧（位移场按新参数重建），否则下次展开生效。
+  void SetGlassStrength(double s);
+  double glassStrength() const { return glassStrength_; }
+
   HWND hwnd() const { return hwnd_; }
   bool visible() const { return show_; }
 
@@ -437,8 +443,10 @@ class FolderWindow {
   RECT backdropRect_{};
   uint64_t backdropSeq_ = 0;
   GlassParams backdropParams_{};
+  double glassStrength_ = 0.5;   // settings.glassStrength（0–1）
   void StartBackdropCapture(const RECT& travelScreen);
   void StopBackdropCapture();
+  void RestartBackdropForGlass();   // 滑块去抖后重建（正展开时）
 
   Renderer renderer_;
   Animator anim_;             // 切片 4：展开/收起/翻页动画

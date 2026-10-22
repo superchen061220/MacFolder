@@ -303,6 +303,8 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
     mf::Log::Error(L"挂件窗口创建失败（文件夹 " + fc->id + L"）");
     return false;
   }
+  // B7a-2 C：折射强度（settings.glassStrength 此前“写而不读”，C 段接通材质链）
+  widget->SetGlassStrength(app->store.cfg.settings.glassStrength);
   // B7a-2 自反馈：把挂件排除在桌面捕获之外。挂件是**分层窗口**（WS_EX_LAYERED + ULW），
   //   该组合能否被 WDA 排除必须实测（`--test-capture` 有分层窗用例）；失败只降级为"抓到自己"，
   //   不阻断启动。
@@ -543,6 +545,11 @@ void ApplySettingsChange(AppState* app, const std::wstring& what) {
     std::wstring err;
     if (!mf::Autostart::SetEnabled(app->store.cfg.settings.autostart, &err)) {
       mf::Log::Error(L"设置: 自启应用失败 " + err);
+    }
+  } else if (what == L"glassStrength") {
+    // B7a-2 C：折射强度改即生效（正展开的窗口会重订阅抓帧并重建位移场）
+    for (auto& w : app->widgets) {
+      if (w) w->SetGlassStrength(app->store.cfg.settings.glassStrength);
     }
   }
   mf::Log::Info(L"设置: " + what + L" 已生效并落盘");

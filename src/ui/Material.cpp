@@ -69,6 +69,15 @@ void BoxPassV(const uint8_t* src, uint8_t* dst, int w, int h, int stride, int r)
   }
 }
 
+// 圆角矩形 SDF：负 = 内部，0 = 边界，正 = 外部（像素）。
+inline float RoundedRectSdf(float px, float py, float hw, float hh, float r) {
+  const float qx = std::fabs(px) - (hw - r);
+  const float qy = std::fabs(py) - (hh - r);
+  const float ax = std::max(qx, 0.0f);
+  const float ay = std::max(qy, 0.0f);
+  return std::sqrt(ax * ax + ay * ay) + std::min(std::max(qx, qy), 0.0f) - r;
+}
+
 }  // namespace
 
 float BlurSigmaPx(const GlassParams& p) {
@@ -132,6 +141,201 @@ float RoundedRectEdgeDistance(float x, float y, float w, float h, float radius) 
   const float ax = std::max(qx, 0.0f), ay = std::max(qy, 0.0f);
   const float outside = std::sqrt(ax * ax + ay * ay) + std::min(std::max(qx, qy), 0.0f) - r;
   return -outside;   // 正 = 在内部，单位 px（到边缘的近似距离）
+}
+
+// ============================================================================
+// C 段（2026-10-22）：Snell 位移剖面 + 圆角矩形铺开 + 双线性折射
+// ============================================================================
+
+float GlassProfile(float t) {
+  // Avenra `convexSquircle`：x=0 处竖直切线（玻璃棱），x=1 处平坦（中心）。
+  const float x = std::clamp(t, 0.0f, 1.0f);
+  const float q = 1.0f - x;
+  return std::pow(1.0f - std::pow(q, 4.0f), 0.25f);
+}
+
+float Displacement1D(float t, const GlassParams& params) {
+  // 1:1 复算 Avenra `compute1D`（128 采样的连续形式），再乘 0.5：
+  //   SVG `feDisplacementMap` 的实际位移 = scale × (C − 0.5)；库把 C 归一化到
+  //   `128 ± 127` 并令 scale = maxDisplacement ⇒ 有效位移 ≈ 1D 表的一半。
+  //   不乘这个 0.5 会比参考实现强一倍（调研文档 §3.1 有复算证据）。
+  const float dipScale = (float)params.dpi / 96.0f;
+  const float thickness = std::max(0.0f, params.glassThickness) * dipScale;
+  const float bezel = std::max(1.0f, params.bezelDip) * dipScale;
+  const float n = std::max(1.0001f, params.refractiveIndex);
+  const float invN = 1.0f / n;
+
+  const float x = std::clamp(t, 0.0f, 1.0f);
+  const float y = GlassProfile(x);
+  const float dx = (x < 1.0f) ? 1e-4f : -1e-4f;
+  const float d = (GlassProfile(std::clamp(x + dx, 0.0f, 1.0f)) - y) / dx;
+  const float m = std::sqrt(d * d + 1.0f);
+  const float nx = -d / m;
+  const float ny = -1.0f / m;
+  const float dt = ny;
+  const float k = 1.0f - invN * invN * (1.0f - dt * dt);
+  if (k < 0.0f) return 0.0f;
+  const float s = invN * dt + std::sqrt(k);
+  const float rfx = -s * nx;
+  const float rfy = invN - s * ny;
+  if (std::fabs(rfy) < 1e-6f) return 0.0f;
+  const float lateral = rfx * ((y * bezel + thickness) / rfy);
+  return 0.5f * lateral;
+}
+
+bool BuildGlassField(int w, int h, const RECT& panelLocal, float radiusPx,
+                     const GlassParams& params, GlassField* out) {
+  if (!out || w <= 0 || h <= 0) return false;
+  const int pw = panelLocal.right - panelLocal.left;
+  const int ph = panelLocal.bottom - panelLocal.top;
+  if (pw <= 0 || ph <= 0) return false;
+
+  out->w = w;
+  out->h = h;
+  out->panelLeft = panelLocal.left;
+  out->panelTop = panelLocal.top;
+  out->panelW = pw;
+  out->panelH = ph;
+  out->radiusPx = radiusPx;
+  out->maxDisp = 0.0f;
+  out->dx.assign((size_t)w * (size_t)h, 0.0f);
+  out->dy.assign((size_t)w * (size_t)h, 0.0f);
+
+  const float dipScale = (float)params.dpi / 96.0f;
+  const float bezelPx = std::max(1.0f, params.bezelDip * dipScale);
+  const float hw = (float)pw * 0.5f;
+  const float hh = (float)ph * 0.5f;
+  const float r = std::clamp(radiusPx, 0.0f, std::min(hw, hh));
+
+  // 1D 表（129 项，线性插值）：位移只与“到边缘的深度 t”有关。
+  float table[129]{};
+  for (int i = 0; i <= 128; ++i) table[i] = Displacement1D((float)i / 128.0f, params);
+
+  const float cx = (float)panelLocal.left + hw;
+  const float cy = (float)panelLocal.top + hh;
+  float maxDisp = 0.0f;
+
+  for (int y = 0; y < h; ++y) {
+    const float py = ((float)y + 0.5f) - cy;
+    const size_t row = (size_t)y * (size_t)w;
+    for (int x = 0; x < w; ++x) {
+      const float px = ((float)x + 0.5f) - cx;
+      const float d = RoundedRectSdf(px, py, hw, hh, r);
+      if (d >= 0.0f) continue;                     // 面板外：恒等
+      const float inset = -d;
+      if (inset >= bezelPx) continue;              // 折射带外：恒等
+      const float t = std::clamp(inset / bezelPx, 0.0f, 1.0f);
+      const float ft = t * 128.0f;
+      const int i0 = std::min(127, (int)ft);
+      const float frac = ft - (float)i0;
+      const float mag = table[i0] * (1.0f - frac) + table[i0 + 1] * frac;
+      if (mag == 0.0f) continue;
+
+      // 圆角矩形外法线（SDF 梯度）。
+      const float qx = std::fabs(px) - (hw - r);
+      const float qy = std::fabs(py) - (hh - r);
+      const float sx = (px < 0.0f) ? -1.0f : 1.0f;
+      const float sy = (py < 0.0f) ? -1.0f : 1.0f;
+      float nx = 0.0f, ny = 0.0f;
+      if (qx > 0.0f && qy > 0.0f) {
+        const float len = std::sqrt(qx * qx + qy * qy);
+        if (len > 1e-6f) {
+          nx = sx * qx / len;
+          ny = sy * qy / len;
+        }
+      } else if (qx > qy) {
+        nx = sx;
+      } else {
+        ny = sy;
+      }
+      const float dx = -nx * mag;                  // 向内 = 放大（凸面）
+      const float dy = -ny * mag;
+      out->dx[row + (size_t)x] = dx;
+      out->dy[row + (size_t)x] = dy;
+      maxDisp = std::max(maxDisp, std::max(std::fabs(dx), std::fabs(dy)));
+    }
+  }
+  out->maxDisp = maxDisp;
+  return true;
+}
+
+void ApplyRefraction(const uint8_t* src, int w, int h, int stride, const GlassField& field,
+                     float chroma, std::vector<uint8_t>* dst) {
+  if (!src || !dst || w <= 0 || h <= 0 || stride < w * 4 || !field.valid() || field.w != w ||
+      field.h != h) {
+    return;
+  }
+  const size_t bytes = (size_t)stride * (size_t)h;
+  dst->assign(bytes, 0);
+  const float c = std::clamp(chroma, -0.5f, 0.5f);
+  // 通道顺序按 BGRA：B 位移最小、G 不变、R 位移最大（与 liquid-glass-js 的
+  // `scale_R=2s(1+c) / scale_G=2s / scale_B=2s(1−c)` 同号）。
+  const float perChannel[3] = {1.0f - c, 1.0f, 1.0f + c};
+
+  const int xmax = w - 1;
+  const int ymax = h - 1;
+
+  for (int y = 0; y < h; ++y) {
+    const uint8_t* srow = src + (size_t)y * stride;
+    uint8_t* drow = dst->data() + (size_t)y * stride;
+    for (int x = 0; x < w; ++x) {
+      const size_t i = (size_t)y * (size_t)w + (size_t)x;
+      const float fx = field.dx[i];
+      const float fy = field.dy[i];
+      uint8_t* o = drow + (size_t)x * 4;
+      if (fx == 0.0f && fy == 0.0f) {
+        std::memcpy(o, srow + (size_t)x * 4, 4);
+        continue;
+      }
+      for (int ch = 0; ch < 3; ++ch) {
+        const float mul = perChannel[ch];
+        float sx = (float)x + fx * mul;
+        float sy = (float)y + fy * mul;
+        sx = std::clamp(sx, 0.0f, (float)xmax);
+        sy = std::clamp(sy, 0.0f, (float)ymax);
+        const int x0 = (int)sx;
+        const int y0 = (int)sy;
+        const int x1 = std::min(x0 + 1, xmax);
+        const int y1 = std::min(y0 + 1, ymax);
+        const float ax = sx - (float)x0;
+        const float ay = sy - (float)y0;
+        const uint8_t* p00 = src + (size_t)y0 * stride + (size_t)x0 * 4;
+        const uint8_t* p10 = src + (size_t)y0 * stride + (size_t)x1 * 4;
+        const uint8_t* p01 = src + (size_t)y1 * stride + (size_t)x0 * 4;
+        const uint8_t* p11 = src + (size_t)y1 * stride + (size_t)x1 * 4;
+        const float top = (float)p00[ch] * (1.0f - ax) + (float)p10[ch] * ax;
+        const float bot = (float)p01[ch] * (1.0f - ax) + (float)p11[ch] * ax;
+        const float v = top * (1.0f - ay) + bot * ay;
+        o[ch] = ClampByte((int)(v + 0.5f));
+      }
+      o[3] = 255;
+    }
+  }
+}
+
+bool PrepareGlassBackdrop(const uint8_t* src, int w, int h, int stride, const GlassField& field,
+                          const GlassParams& params, std::vector<uint8_t>* dst) {
+  if (!field.valid() || field.w != w || field.h != h) {
+    return PrepareBackdrop(src, w, h, stride, params, dst);
+  }
+  const int radius = (int)std::lround(BlurSigmaPx(params));
+  std::vector<uint8_t> blurred;
+  BlurBox3(src, w, h, stride, radius, &blurred);
+  if (blurred.empty()) return false;
+  std::vector<uint8_t> refracted;
+  ApplyRefraction(blurred.data(), w, h, stride, field, kGlassChroma, &refracted);
+  if (refracted.empty()) return false;
+  Saturate(refracted.data(), w, h, stride, params.saturation);
+  *dst = std::move(refracted);
+  return true;
+}
+
+GlassParams GlassParamsForStrength(double strength) {
+  GlassParams p;
+  const float s = std::clamp((float)strength, 0.0f, 1.0f);
+  p.refractiveIndex = 1.20f + 0.60f * s;
+  p.bezelDip = 8.0f + 20.0f * s;
+  return p;
 }
 
 }  // namespace mf

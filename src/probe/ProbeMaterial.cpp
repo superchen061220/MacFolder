@@ -7,6 +7,7 @@
 #include <cstring>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/Log.h"
@@ -97,7 +98,7 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
   const std::wstring dir = outDir.empty() ? L"material-out" : outDir;
   CreateDirectoryW(dir.c_str(), nullptr);
   Log::Info(L"test-material 开始，输出目录: " + dir + (injectBreak ? L"（破坏模式）" : L""));
-  g_table += L"# B7a-2 test-material 判定表（CPU 材质链：模糊 / 饱和 / 圆角距离 / 三尺寸耗时）\n";
+  g_table += L"# B7a-2 test-material 判定表（CPU 材质链：模糊 / 饱和 / 圆角距离 / 折射位移 / 三尺寸耗时）\n";
   if (injectBreak) g_table += L"> 破坏模式：把三尺寸耗时阈值改成不可能满足的 0ms\n";
 
   GlassParams params;   // UI-v8 soft 预设
@@ -201,6 +202,151 @@ int RunTestMaterial(const std::wstring& outDir, bool injectBreak) {
     const double limit = injectBreak ? 0.0 : 8.0;
     Check(L"耗时：580×492 的 p50 ≤ 8ms（60fps 预算的一半）", lastP50 <= limit,
           Fmt(lastP50) + L" ms");
+  }
+
+  // ---- ⑤ C 段（2026-10-22）：折射位移场 ----
+  {
+    const int w = 220, h = 220;
+    const RECT panel{20, 20, 200, 200};   // 180×180，圆角 30
+    GlassField f;
+    const bool built = BuildGlassField(w, h, panel, 30.0f, params, &f);
+    Check(L"C 位移场：构建成功", built && f.valid(),
+          L"maxDisp=" + Fmt(f.maxDisp) + L"px");
+
+    auto fieldAt = [&](int x, int y) {
+      const size_t i = (size_t)y * (size_t)w + (size_t)x;
+      return std::pair<float, float>{f.dx[i], f.dy[i]};
+    };
+
+    if (built && f.valid()) {
+      // 中心：远离折射带 ⇒ 恒等
+      {
+        const auto d = fieldAt(w / 2, h / 2);
+        Check(L"C 位移场：面板中心无位移", d.first == 0.0f && d.second == 0.0f,
+              Fmt(0.0) + L"," + Fmt(0.0));
+      }
+      // 上边缘：向内 = +y（屏幕坐标向下为 +y）
+      {
+        const auto d = fieldAt(w / 2, panel.top);          // 像素中心 20.5 ⇒ 内侧 0.5px
+        Check(L"C 位移场：上边缘向内（+y）", d.second > 10.0f && std::fabs(d.first) < 0.01f,
+              L"dx=" + Fmt(d.first) + L" dy=" + Fmt(d.second));
+      }
+      // 左边缘：向内 = +x
+      {
+        const auto d = fieldAt(panel.left, h / 2);
+        Check(L"C 位移场：左边缘向内（+x）", d.first > 10.0f && std::fabs(d.second) < 0.01f,
+              L"dx=" + Fmt(d.first) + L" dy=" + Fmt(d.second));
+      }
+      // 左右对称
+      {
+        const auto l = fieldAt(panel.left, h / 2);
+        const auto r = fieldAt(panel.right - 1, h / 2);
+        Check(L"C 位移场：左右镜像对称", l.first > 0.0f && r.first < 0.0f &&
+                                           std::fabs(l.first + r.first) < 0.5f,
+              L"L=" + Fmt(l.first) + L" R=" + Fmt(r.first));
+      }
+      // 面板外：恒等（不含圆角外的四角）
+      {
+        const auto d = fieldAt(4, 4);
+        Check(L"C 位移场：面板外无位移", d.first == 0.0f && d.second == 0.0f);
+      }
+      // 有效位移上限 = 0.5 × glassThickness（feDisplacementMap 的 scale×(C−0.5) 语义）
+      {
+        const float max1d = Displacement1D(0.0f, params);
+        Check(L"C 标定：1D 最大有效位移 = 0.5×glassThickness",
+              std::fabs(max1d - 0.5f * params.glassThickness) < 1.5f, Fmt(max1d) + L"px");
+        Check(L"C 位移场：像素最大位移不超过标定上限",
+              f.maxDisp <= 0.5f * params.glassThickness + 0.5f, Fmt(f.maxDisp) + L"px");
+      }
+    }
+
+    // 折射确实搬动了像素：左边缘应采到内侧（x≥45 的暗区）的内容
+    std::vector<uint8_t> edge((size_t)w * h * 4, 255);
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        uint8_t* q = edge.data() + ((size_t)y * w + x) * 4;
+        const uint8_t v = (x < 45) ? 255 : 0;
+        q[0] = q[1] = q[2] = v;
+        q[3] = 255;
+      }
+    }
+    std::vector<uint8_t> plain, chroma;
+    ApplyRefraction(edge.data(), w, h, w * 4, f, 0.0f, &plain);
+    ApplyRefraction(edge.data(), w, h, w * 4, f, kGlassChroma, &chroma);
+    const size_t ei = ((size_t)(h / 2) * (size_t)w + (size_t)panel.left) * 4;
+    const size_t ci = ((size_t)(h / 2) * (size_t)w + (size_t)(w / 2)) * 4;
+    Check(L"C 折射：边缘像素采到内侧内容（黑区被拉出）",
+          plain.size() == edge.size() && plain[ei] < 128 && plain[ei + 1] < 128 &&
+              plain[ei + 2] < 128,
+          L"edgeRGB=" + std::to_wstring(plain[ei + 2]) + L"," + std::to_wstring(plain[ei + 1]) +
+              L"," + std::to_wstring(plain[ei]));
+    Check(L"C 折射：面板中心逐字节不变",
+          plain.size() == edge.size() && std::memcmp(plain.data() + ci, edge.data() + ci, 4) == 0);
+    Check(L"C 色散：边缘 R/B 采样分离（|R−B| > 100）",
+          chroma.size() == edge.size() &&
+              std::abs((int)chroma[ei + 2] - (int)chroma[ei]) > 100,
+          L"R=" + std::to_wstring(chroma.size() == edge.size() ? chroma[ei + 2] : 0) +
+              L" B=" + std::to_wstring(chroma.size() == edge.size() ? chroma[ei] : 0));
+
+    // 无折射的对照：同样的边缘像素 R=B（灰度输入）
+    Check(L"C 色散：chroma=0 时 R=B",
+          plain.size() == edge.size() && plain[ei] == plain[ei + 2]);
+
+    // 参数 / 几何自证：内缘位移为 0；非法几何直接失败（避免“夹具永远绿”）
+    {
+      Check(L"C 参数：1D 内缘位移为 0", Displacement1D(1.0f, params) == 0.0f);
+      GlassField bad;
+      const RECT empty{10, 10, 10, 10};
+      Check(L"C 参数：空面板几何被拒绝", !BuildGlassField(32, 32, empty, 8.0f, params, &bad));
+    }
+  }
+
+  // ---- ⑥ 全链耗时（模糊 + 折射 + 饱和，C 段预算）----
+  {
+    const int w = 580, h = 492;
+    std::vector<uint8_t> src;
+    FillChecker(&src, w, h, 12);
+    GlassField f;
+    const bool built = BuildGlassField(w, h, RECT{18, 18, w - 18, h - 18}, 30.0f, params, &f);
+    std::vector<double> ms;
+    std::vector<uint8_t> dst;
+    if (built) {
+      for (int i = 0; i < 10; ++i) {
+        const double t0 = NowMs();
+        const bool ok = PrepareGlassBackdrop(src.data(), w, h, w * 4, f, params, &dst);
+        const double dt = NowMs() - t0;
+        if (!ok) break;
+        ms.push_back(dt);
+      }
+    }
+    std::sort(ms.begin(), ms.end());
+    const double p50 = ms.empty() ? 1e9 : ms[ms.size() / 2];
+    wchar_t buf[200]{};
+    _snwprintf_s(buf, _TRUNCATE, L"     %dx%d: p50=%.2fms（blur+refraction+saturate，折射场已预计算）",
+                 w, h, p50);
+    g_table += buf;
+    g_table += L"\n";
+    const double limit = injectBreak ? 0.0 : 16.7;
+    Check(L"C 耗时：580×492 全链 p50 ≤ 16.7ms", p50 <= limit, Fmt(p50) + L" ms");
+  }
+
+  // ---- ⑦ 设置滑块的唯一换算点（settings.glassStrength 0–1 → n / bezel）----
+  {
+    const GlassParams s0 = GlassParamsForStrength(0.0);
+    const GlassParams s5 = GlassParamsForStrength(0.5);
+    const GlassParams s10 = GlassParamsForStrength(1.0);
+    const GlassParams over = GlassParamsForStrength(2.0);
+    Check(L"强度映射：0 → n=1.20 / bezel=8",
+          std::fabs(s0.refractiveIndex - 1.20f) < 1e-4f && std::fabs(s0.bezelDip - 8.0f) < 1e-4f,
+          L"n=" + Fmt(s0.refractiveIndex, 3) + L" bezel=" + Fmt(s0.bezelDip, 1));
+    Check(L"强度映射：0.5 → n=1.50 / bezel=18",
+          std::fabs(s5.refractiveIndex - 1.50f) < 1e-4f && std::fabs(s5.bezelDip - 18.0f) < 1e-4f,
+          L"n=" + Fmt(s5.refractiveIndex, 3) + L" bezel=" + Fmt(s5.bezelDip, 1));
+    Check(L"强度映射：1 → n=1.80 / bezel=28",
+          std::fabs(s10.refractiveIndex - 1.80f) < 1e-4f &&
+              std::fabs(s10.bezelDip - 28.0f) < 1e-4f,
+          L"n=" + Fmt(s10.refractiveIndex, 3) + L" bezel=" + Fmt(s10.bezelDip, 1));
+    Check(L"强度映射：越界收窄（2 → 1）", std::fabs(over.refractiveIndex - 1.80f) < 1e-4f);
   }
 
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +

@@ -4,9 +4,10 @@
 //
 // 职责边界（三条实现纪律，违反即返工）：
 //   1. **不新增第二套存储**：面板只经 `ConfigStore` 读写（不碰注册表、不自建文件）；
-//   2. **`glassStrength` 的单位换算只在这一层**：schema 存 0–1、滑块 0–100；
-//      `Renderer` / `ConfigStore` 都**不得**重复实现 `n = 1.20 + v/100×0.60`；
-//   3. **"写而不读"必须显式标注**：`theme`（待 B7b）、`glassStrength`（待 B7a-2）、
+//   2. **`glassStrength` 的单位换算分两层、各只有一处**：滑块 0–100 ↔ schema 0–1 在本层；
+//      schema 0–1 → 折射参数（n / bezel）在 `Material::GlassParamsForStrength`（B7a-2 C，2026-10-22）。
+//      任何一层都**不得**再写第二份 `n = 1.20 + s×0.60`。
+//   3. **"写而不读"必须显式标注**：`theme`（待 B7b）、
 //      `coexistWarn`（F20 缓议）、`portable`（F13 缓议）在界面上带提示文案，
 //      代码里以 `kWriteOnlyHint` 标记 —— 禁止把"面板有这一行"读成"这一行已生效"（FD-10）。
 //

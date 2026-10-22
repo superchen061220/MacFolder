@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <set>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "probe/Probes.h"
 #include "shell/IconService.h"
 #include "ui/LayoutEngine.h"
+#include "ui/Material.h"
 #include "ui/Renderer.h"
 
 namespace mf {
@@ -681,6 +683,158 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
         } else {
           Check(L"B7a-2 背板：形变期渲染成功", false, L"");
         }
+      }
+    }
+  }
+
+  // ---- B7a-2 C（2026-10-22）：折射前后对照 ----
+  //   背板用高对比棋盘/网格（平滑渐变下折射不可见，UI-v8 §4 规则 3）。
+  //   blur=0、saturation=1 ⇒ 差异只可能来自位移/色散，断言不受模糊干扰。
+  Row(L"\n## B7a-2 C 折射（高对比背板，blur=0）");
+  {
+    LayoutInput li{};
+    li.grid = GridSpec{5, 4};
+    li.itemCount = 20;
+    li.anchor = MakeRect(200, 200, ScaleDipLocal(96, 96), ScaleDipLocal(96, 96));
+    li.workArea = MakeRect(0, 0, ScaleDipLocal(1920, 96), ScaleDipLocal(1080, 96));
+    li.dpi = 96;
+    LayoutResult lay = LayoutEngine::Compute(li);
+    const int pw = lay.panel.right - lay.panel.left;
+    const int ph = lay.panel.bottom - lay.panel.top;
+    Check(L"C 折射：布局有效", lay.ok && pw > 100 && ph > 100, L"");
+
+    std::vector<uint8_t> src((size_t)std::max(0, pw) * (size_t)std::max(0, ph) * 4, 0);
+    // 背景刻意做成"多尺度 + 非周期"：斜条纹 + 圆环 + 点阵（照 design 样板的做法）。
+    //   为什么不用规则方格：8px 方格被整体位移 8px 后看起来还是同一个方格 ⇒ 折射"隐身"。
+    const float ringX[3] = {pw * 0.28f, pw * 0.74f, pw * 0.5f};
+    const float ringY[3] = {ph * 0.34f, ph * 0.62f, ph * 0.86f};
+    const float ringR[3] = {ph * 0.22f, ph * 0.16f, ph * 0.30f};
+    for (int y = 0; y < ph; ++y) {
+      for (int x = 0; x < pw; ++x) {
+        uint8_t* q = src.data() + ((size_t)y * pw + x) * 4;
+        const float fy = (float)y / (float)std::max(1, ph);
+        int b = 130 + (int)(80.0f * fy);
+        int g = 35 + (int)(30.0f * fy);
+        int r = 42 + (int)(30.0f * fy);
+        const float s = (float)x * 0.94f + (float)y * 0.34f;
+        if (std::fmod(s + 1000.0f, 56.0f) < 16.0f) {
+          b += 26;
+          g += 18;
+          r += 46;
+        }
+        for (int k = 0; k < 3; ++k) {
+          const float dx = (float)x - ringX[k];
+          const float dy = (float)y - ringY[k];
+          const float d = std::sqrt(dx * dx + dy * dy);
+          if (std::fabs(d - ringR[k]) < 5.0f) {
+            b = g = r = 228;
+          }
+        }
+        if ((x % 16) < 2 && (y % 16) < 2) {
+          b = std::min(255, b + 70);
+          g = std::min(255, g + 70);
+          r = std::min(255, r + 70);
+        }
+        q[0] = (uint8_t)std::clamp(b, 0, 255);
+        q[1] = (uint8_t)std::clamp(g, 0, 255);
+        q[2] = (uint8_t)std::clamp(r, 0, 255);
+        q[3] = 255;
+      }
+    }
+
+    GlassParams gp;
+    gp.dpi = 96;
+    gp.blur = 0.0f;
+    gp.saturation = 1.0f;
+    GlassField field;
+    const float radiusPx = (float)LayoutEngine::ScaleDip(Renderer::kPanelRadiusDip, 96);
+    const bool built = BuildGlassField(pw, ph, RECT{0, 0, pw, ph}, radiusPx, gp, &field);
+    Check(L"C 折射：位移场（面板几何）构建成功", built && field.valid(),
+          L"maxDisp=" + std::to_wstring((int)field.maxDisp) + L"px");
+
+    std::vector<uint8_t> before, after;
+    const bool okBefore = PrepareBackdrop(src.data(), pw, ph, pw * 4, gp, &before);
+    const bool okAfter =
+        built && PrepareGlassBackdrop(src.data(), pw, ph, pw * 4, field, gp, &after);
+    Check(L"C 折射：两条材质路径都成功", okBefore && okAfter, L"");
+
+    if (okBefore && okAfter && before.size() == after.size() && !after.empty()) {
+      const int cx = pw / 2, cy = ph / 2;
+      const size_t ci = ((size_t)cy * pw + (size_t)cx) * 4;
+      Check(L"C 折射：面板中心逐字节不变（场为零）",
+            std::memcmp(before.data() + ci, after.data() + ci, 4) == 0, L"");
+
+      // 边缘带（10px 内）：必须出现显著差异；中心带（离边 >40px）必须无差异。
+      long long edgeDiff = 0, edgeN = 0, innerDiff = 0, innerN = 0;
+      for (int y = 0; y < ph; ++y) {
+        for (int x = 0; x < pw; ++x) {
+          const bool edge = x < 14 || y < 14 || x >= pw - 14 || y >= ph - 14;
+          const size_t i = ((size_t)y * pw + (size_t)x) * 4;
+          const bool diff = before[i] != after[i] || before[i + 1] != after[i + 1] ||
+                            before[i + 2] != after[i + 2];
+          if (edge) {
+            ++edgeN;
+            edgeDiff += diff ? 1 : 0;
+          } else if (x > 40 && y > 40 && x < pw - 40 && y < ph - 40) {
+            ++innerN;
+            innerDiff += diff ? 1 : 0;
+          }
+        }
+      }
+      const double edgeRatio = edgeN > 0 ? (double)edgeDiff / (double)edgeN : 0.0;
+      Row(L"     边缘带差异=" + std::to_wstring(edgeDiff) + L"/" + std::to_wstring(edgeN) +
+          L"（" + std::to_wstring((int)(edgeRatio * 100)) + L"%）  中心带差异=" +
+          std::to_wstring(innerDiff) + L"/" + std::to_wstring(innerN));
+      Check(L"C 折射：边缘带 >20% 像素被搬动", edgeRatio > 0.20,
+            std::to_wstring((int)(edgeRatio * 100)) + L"%");
+      Check(L"C 折射：中心带无差异", innerDiff == 0, std::to_wstring(innerDiff));
+
+      // 前后对照 PNG（人工拍板用）+ 左缘 4× 放大（折射在缩略图里太小）
+      RenderInput base;
+      base.layout = lay;
+      base.dpi = 96;
+      base.collapsed = false;
+      base.expandProgress = 1.0;
+      base.viewportOverride = lay.widget;
+      RenderSurface sBefore, sAfter;
+      RenderInput wir = base;
+      wir.backdrop.bgra = before.data();
+      wir.backdrop.w = pw;
+      wir.backdrop.h = ph;
+      wir.backdrop.stride = pw * 4;
+      wir.backdrop.screenRect = lay.panel;
+      RenderInput wir2 = base;
+      wir2.backdrop.bgra = after.data();
+      wir2.backdrop.w = pw;
+      wir2.backdrop.h = ph;
+      wir2.backdrop.stride = pw * 4;
+      wir2.backdrop.screenRect = lay.panel;
+      const bool r1 = renderer.Render(wir, &sBefore);
+      const bool r2 = renderer.Render(wir2, &sAfter);
+      Check(L"C 折射：对照图渲染成功", r1 && r2, L"");
+      if (r1 && r2) {
+        const std::wstring p1 = dir + L"\\B7a2C-refraction-before.png";
+        const std::wstring p2 = dir + L"\\B7a2C-refraction-after.png";
+        Check(L"C 折射：before/after PNG 已写出", Renderer::SavePng(p1, sBefore) &&
+                                                     Renderer::SavePng(p2, sAfter),
+              p2);
+        // 左缘 4× 最近邻放大：只裁 backdrops（避免图标干扰判读）
+        const int cw = std::min(72, pw), chh = std::min(150, ph);
+        const int z = 4;
+        RenderSurface zoom;
+        zoom.w = cw * z;
+        zoom.h = chh * z;
+        zoom.bgra.assign((size_t)zoom.w * zoom.h * 4, 0);
+        for (int y = 0; y < zoom.h; ++y) {
+          for (int x = 0; x < zoom.w; ++x) {
+            const int sx = std::clamp(x / z, 0, cw - 1);
+            const int sy = std::clamp(ph / 2 - chh / 2 + y / z, 0, ph - 1);
+            std::memcpy(zoom.bgra.data() + ((size_t)y * zoom.w + x) * 4,
+                        after.data() + ((size_t)sy * pw + sx) * 4, 4);
+          }
+        }
+        const std::wstring p3 = dir + L"\\B7a2C-refraction-edge-4x.png";
+        Check(L"C 折射：左缘 4× 放大图已写出", Renderer::SavePng(p3, zoom), p3);
       }
     }
   }

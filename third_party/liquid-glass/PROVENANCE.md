@@ -97,3 +97,25 @@
 
 - **升级**：重新下载对应版本 tarball，核对 tarball 与文件哈希后改写本文表格；**不得只替换文件而不改本记录**。
 - **移除**：删除本目录即可，样板将失去折射（会退化为 CSS 模糊降级），产品不受影响。
+
+---
+
+## 7. 产品端算法移植（D61 · 2026-10-22）
+
+> **D61 已取消"产品端零依赖"**（用户明确指令，见 `docs/decisions-v3.md` D61）。
+> 但产品端仍**不加载**本目录的 JS/CSS —— 它们依赖 Chromium 的 `backdrop-filter`，Win32 原生窗口没有。
+> 实际采用的方式是**按数学重写**：
+
+| 产品文件 | 来源（MIT） | 用到的内容 | 是否复制代码 |
+|---|---|---|---|
+| `src/ui/Material.{h,cpp}` | `@avenra/liquid-glass` 1.2.0（© DevSam7t3） | `compute1D` 的 Snell 公式、`convexSquircle` 剖面、`compute2D` 的圆角矩形铺开（改用等价 SDF） | **否**，C++ 重写；文件头已标来源 |
+| `src/ui/Material.cpp` | `liquid-glass-js` 0.1.0（© 2026 Eamon Liu） | R/G/B 三通道不同位移比例（色散） | **否**，C++ 重写；文件头已标来源 |
+
+- 两库均为 **MIT**，允许复制/修改/再分发；本项目选择"重写 + 标注"以保持代码风格与可测试性。
+- 样例与许可证哈希（2026-10-22 从 unpkg 取样）：
+  · `liquid-glass-js@0.1.0/src/liquid-glass.js` SHA-256
+    `0B88AD3B616A927440B3110DE8D24EE4BF9634F789143112EF36A520AD086A42`（20 764 B）
+  · `LICENSE-liquid-glass-js` SHA-256
+    `38F43D9A61EE72EF0A43601AE7957592A9C9A0238B470D26FE9F1DC333EC5EDE`（1 066 B）
+  · Avenra 的许可证与产物哈希见本文 §1–§2。
+- **若未来改为直接 vendoring C/C++ 代码**：仍须在本表补"来源 + 版本 + 许可证 + 文件哈希"。

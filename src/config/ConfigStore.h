@@ -41,7 +41,8 @@ struct ConfigItem {
 // ---------------------------------------------------------------------------
 // ⚠ "写而不读"标注（设计-v6 §7.1.1 纪律 2 / §7.11 纪律 3）——**禁止**把"字段能存"读成"已生效"：
 //   · theme          → 待 **B7b**（主题渲染）
-//   · glassStrength  → 待 **B7a-2**（材质链）；单位 0–1，UI 滑块 0–100 的换算只在 UI 层
+//   · glassStrength  → **已消费（B7a-2 C，2026-10-22）**：`Material::GlassParamsForStrength`
+//                       把 0–1 换算成 n / bezel；UI 滑块 0–100 ↔ 0–1 的换算只在 UI 层
 //   · coexistWarn    → 随 **F20 缓议**预留
 //   · portable       → 随 **F13 缓议**预留（B6 不切数据根，见 DataRoot()）
 //   · onboardingDone → 随 **F10 缓议**预留

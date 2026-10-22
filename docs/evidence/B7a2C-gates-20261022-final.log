@@ -1,0 +1,32 @@
+# B7a-2 C 段门禁（最终二进制，2026-10-22 13:25）
+改动：折射位移/色散/glassStrength 接通 + 滑块去抖（kGlassTimerId）
+命令：MacFolder.exe --test-<gate>=<dir>；break = 正常参数外再加 --test-<gate>-break
+
+layout     exit=0
+render     exit=0
+widget     exit=0
+drop       exit=0
+undo       exit=0
+config     exit=0
+app        exit=0
+settings   exit=0
+capture    exit=0
+material   exit=0
+crash      exit=0
+material-break exit=2（期望 2）
+render-break exit=2（期望 2）
+
+## 各判定表汇总
+layout     checks=68 fail=0
+render     checks=116 fail=0
+widget     checks=260 fail=0
+drop       checks=32 fail=0
+undo       checks=23 fail=0
+config     # 汇总: checks=47 fail=0
+app        # 汇总: checks=57 fail=0
+settings   # 汇总: checks=57 fail=0
+capture    # 汇总: checks=30 fail=0
+material   # 汇总: checks=32 fail=0
+crash      # 汇总: checks=19 fail=0
+
+结论: pass

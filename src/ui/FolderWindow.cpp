@@ -7,6 +7,7 @@
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM
 
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 
 #include "common/Dpi.h"
@@ -38,6 +39,10 @@ constexpr UINT_PTR kAnimTimerId = 0x4D46;   // 'MF'
 //   ⚠ 这不是"锁帧"：循环仍是一刷新一帧、由墙钟/弹簧推进（D45 的锁帧早已删除）。
 constexpr UINT kAnimKickMsg = WM_APP + 11;   // WM_APP+10 已被"首绘"占用，取 +11
 constexpr UINT kBackdropMsg = WM_APP + 12;   // B7a-2：抓帧线程 → UI 线程（背板有新帧）
+// 折射强度滑块的**去抖定时器**（B7a-2 C，2026-10-22）：
+//   设置面板的滑块每移动一像素就写一次 config；若每次都重订阅抓帧，会连续触发帧泵/材质重建。
+//   改为 250ms 合并：最后一次改动落定后才重建位移场。
+constexpr UINT_PTR kGlassTimerId = 0x4D48;   // 'MH'
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
 //   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
 constexpr UINT kAnimTimerMs = 1;
@@ -371,16 +376,51 @@ void FolderWindow::SetItems(std::vector<Item> items) {
   RelayoutAndRedraw();
 }
 
+void FolderWindow::SetGlassStrength(double s) {
+  const double nv = std::clamp(s, 0.0, 1.0);
+  if (std::fabs(nv - glassStrength_) < 1e-9) return;
+  glassStrength_ = nv;
+  // 面板正展开：去抖后按新参数重建位移场（见 kGlassTimerId 注释）。
+  //   收起态只改缓存值，下次展开生效（不要为一次滑动去抓整段桌面）。
+  if (!expanded_ || !capture_ || !hwnd_) return;
+  SetTimer(hwnd_, kGlassTimerId, 250, nullptr);   // 同 id 再次调用会重置，天然去抖
+}
+
+void FolderWindow::RestartBackdropForGlass() {
+  if (!expanded_ || !capture_ || !hwnd_) return;
+  RECT travel = rect();
+  travel.left = std::min({travel.left, layout_.widget.left, layout_.panel.left});
+  travel.top = std::min({travel.top, layout_.widget.top, layout_.panel.top});
+  travel.right = std::max({travel.right, layout_.widget.right, layout_.panel.right});
+  travel.bottom = std::max({travel.bottom, layout_.widget.bottom, layout_.panel.bottom});
+  StopBackdropCapture();
+  StartBackdropCapture(travel);
+  Log::Info(L"B7a-2: 折射强度 → " + std::to_wstring(glassStrength_) + L"（已重订阅背板）");
+}
+
 void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
   if (!capture_ || backdropToken_ || !hwnd_) return;
   RECT r = travelScreen;
-  const int margin = DipToPx(18, dpi_);   // bezel 14 + 余量
+  const int margin = DipToPx(18, dpi_);   // bezel 14 + 余量（位移一律向内采样，不需要更大）
   r.left -= margin;
   r.top -= margin;
   r.right += margin;
   r.bottom += margin;
-  GlassParams gp;
+  GlassParams gp = GlassParamsForStrength(glassStrength_);
   gp.dpi = dpi_;
+  // ---- C 段（2026-10-22）：折射强度不再"写而不读" ----
+  //   映射在 `GlassParamsForStrength`（UI-v8 §5 的唯一换算点，`--test-material` 有数值断言）。
+
+  // ---- 位移场：**按抓帧服务实际给出的区域**惰性构建（只建一次，之后跨帧复用）----
+  //   ⚠ 不能在 Subscribe 之前用请求矩形预建：服务会把订阅并集**裁剪到桌面**
+  //     （本机实测：请求 321×321、首帧只有 303×298），预建场会因尺寸/原点不符而永远退回只模糊。
+  //     回调只由抓帧线程调用，故惰性构建无需加锁。
+  //   ⚠ 采样一律向内 ⇒ 不需要为位移扩大抓帧区域；18 DIP 余量仍只服务模糊。
+  auto field = std::make_shared<GlassField>();
+  auto fieldRegion = std::make_shared<RECT>(RECT{});
+  const RECT panelScreen = layout_.panel;
+  const float radiusPx = (float)DipToPx(Renderer::kPanelRadiusDip, dpi_);
+
   // 同一位置再次展开：复用上一帧，避免"面板先是一块灰、~100ms 后背板突然出现"的突变。
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
@@ -393,11 +433,36 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
   std::wstring err;
   backdropToken_ = capture_->Subscribe(
       r,
-      [this, gp](const CaptureFrame& f) {
+      [this, gp, field, fieldRegion, panelScreen, radiusPx](const CaptureFrame& f) {
         if (!f.bgra || f.w <= 0 || f.h <= 0 || f.stride < f.w * 4) return;
         std::vector<uint8_t> out;
         // ⚠ 这是**抓帧线程**：只做纯 CPU 计算 + 换缓冲 + 投消息，绝不碰 D2D / 窗口
-        if (!PrepareBackdrop(f.bgra, f.w, f.h, f.stride, gp, &out)) return;
+        if (fieldRegion->right <= fieldRegion->left ||
+            !EqualRect(&f.regionPx, fieldRegion.get())) {
+          const RECT panelLocal{panelScreen.left - f.regionPx.left,
+                                panelScreen.top - f.regionPx.top,
+                                panelScreen.right - f.regionPx.left,
+                                panelScreen.bottom - f.regionPx.top};
+          if (!BuildGlassField(f.w, f.h, panelLocal, radiusPx, gp, field.get())) {
+            field->w = 0;
+            field->h = 0;
+            field->dx.clear();
+            field->dy.clear();
+            Log::Warn(L"B7a-2: 位移场构建失败（退化为只模糊） w=" + std::to_wstring(f.w) +
+                      L" panelLocal=" + std::to_wstring(panelLocal.left) + L"," +
+                      std::to_wstring(panelLocal.top) + L"," + std::to_wstring(panelLocal.right) +
+                      L"," + std::to_wstring(panelLocal.bottom));
+          }
+          *fieldRegion = f.regionPx;
+        }
+        bool ok = false;
+        if (field->valid() && f.w == field->w && f.h == field->h) {
+          ok = PrepareGlassBackdrop(f.bgra, f.w, f.h, f.stride, *field, gp, &out);
+        } else {
+          // 面板被裁剪 / 尺寸不符：宁可只模糊，也不要按错的几何去折射。
+          ok = PrepareBackdrop(f.bgra, f.w, f.h, f.stride, gp, &out);
+        }
+        if (!ok) return;
         auto buf = std::make_shared<std::vector<uint8_t>>(std::move(out));
         uint64_t seq = 0;
         {
@@ -408,7 +473,9 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
         }
         if (seq == 1) {
           Log::Info(L"B7a-2: 首帧背板 " + std::to_wstring(f.w) + L"x" + std::to_wstring(f.h) +
-                    L" fmt=" + std::to_wstring((int)f.format));
+                    L" fmt=" + std::to_wstring((int)f.format) +
+                    (field && f.w == field->w && f.h == field->h ? L"（折射场已启用）"
+                                                                 : L"（无折射场）"));
         }
         if (hwnd_) PostMessageW(hwnd_, kBackdropMsg, 0, 0);
       },
@@ -417,7 +484,8 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen) {
     Log::Warn(L"B7a-2: 背板订阅失败（材质退化为保底）: " + err);
   } else {
     Log::Info(L"B7a-2: 背板订阅 " + std::to_wstring(r.right - r.left) + L"x" +
-              std::to_wstring(r.bottom - r.top));
+              std::to_wstring(r.bottom - r.top) + L" n=" + std::to_wstring(gp.refractiveIndex) +
+              L" bezel=" + std::to_wstring(gp.bezelDip) + L"DIP");
   }
 }
 
@@ -432,6 +500,8 @@ bool FolderWindow::SetExpanded(bool on) {
   if (expanded_ == on) return false;
   const RECT beforeRect = rect();   // B7a-2：展开前窗口（行程包围盒要用）
   expanded_ = on;
+  // 状态切换时取消挂起的"折射强度重建"（收起后不应再抓帧）。
+  KillTimer(hwnd_, kGlassTimerId);
   // 切片 4：状态切换交给动画推进（设计 §4；**2026-10-15 D30 起：展开 500ms / 收起 360ms**）。
   //   注意**不要在这里 RelayoutAndRedraw()** —— 那会让窗口瞬间跳到终态，动画就看不见了。
   //   首帧由 TickAnimation() 触发；若调用方不走消息循环（探针），它必须自己 Tick。
@@ -1720,6 +1790,12 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //     口径改为**真正进入循环**的次数后：正常路径恒 1；旧节拍（每次唤醒进一次循环、
         //     每次只推一两帧）仍会 20+ ⇒ D54 那条"≤2"的确定性判据依然有效。
         RunAnimationFrameLoop();
+        return 0;
+      }
+      if (wp == kGlassTimerId) {
+        // 折射强度滑块的去抖定时器：只负责重订阅，不参与动画节拍。
+        KillTimer(hwnd_, kGlassTimerId);
+        RestartBackdropForGlass();
         return 0;
       }
       break;
