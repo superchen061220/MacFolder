@@ -1,0 +1,39 @@
+# probe: --dump-widget=C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\dump
+# exe: C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+# started: 2026-10-22 14:43:58
+# exit code: 0
+--- stdout ---
+2026-10-22 14:43:56.906 [INF] FolderWindow: RegisterClassExW atom=49686 lastErr=183 cls=MacFolder.FolderWidget hInst=00007FF69F210000
+2026-10-22 14:43:56.908 [INF] DesktopGrid: 实测步长 px=95x128 baseDpi=120 → 归一到 dpi=120 得 95x128
+2026-10-22 14:43:56.908 [INF] DesktopGrid: 挂件格口尺寸 px=95 fromShell=1 (dpi=120)
+2026-10-22 14:43:56.908 [INF] DesktopGrid: 挂件图形尺寸 px=60 fromRegistry=1 (spec=48@96 dpi=120)
+2026-10-22 14:43:56.908 [INF] FolderWindow: 准备 CreateWindowExW cls=MacFolder.FolderWidget hInst=00007FF69F210000 pos=(665,768) size=60 ex=0x08080080 style=0x80000000
+2026-10-22 14:43:56.915 [INF] DesktopGrid: 实测步长 px=95x128 baseDpi=120 → 归一到 dpi=120 得 95x128
+2026-10-22 14:43:56.915 [INF] DesktopGrid: 挂件格口尺寸 px=95 fromShell=1 (dpi=120)
+2026-10-22 14:43:56.916 [INF] DesktopGrid: 实测步长 px=95x128 baseDpi=120 → 归一到 dpi=120 得 95x128
+2026-10-22 14:43:56.917 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(665,768)-(760,863) anchor=(665,768)-(760,863) 目标包围盒=95x95 expanded=0 items=0 panel=(617,754)-(807,859) clamp(LTRB)=0000
+2026-10-22 14:43:56.922 [INF] Renderer: D2D/DWrite/WIC 就绪
+2026-10-22 14:43:56.947 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(665,771)-(760,866) anchor=(665,771)-(760,866) 目标包围盒=95x95 expanded=0 items=0 panel=(617,757)-(807,862) clamp(LTRB)=0000
+2026-10-22 14:43:56.956 [INF] FolderWindow: 已创建 60px @ dpi=120 pos=(665,768) blockFromRegistry=1 label="文件夹" expanded=0
+2026-10-22 14:43:56.956 [INF] B7a-2: 背板订阅 236x158 n=1.500000 bezel=18.000000DIP
+2026-10-22 14:43:56.956 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(665,774)-(760,869) anchor=(665,768)-(760,863) 目标包围盒=95x95 expanded=0 items=0 panel=(617,754)-(807,859) clamp(LTRB)=0000
+2026-10-22 14:43:56.964 [WRN] IconService: SHCreateItemFromParsingName 失败 0x80070002 (win32 2) — C:\Windows\System32\regedit.exe
+2026-10-22 14:43:56.964 [WRN] FolderWindow: 条目图标取不到（画占位，不标失效）: C:\Windows\System32\regedit.exe
+2026-10-22 14:43:56.964 [WRN] IconService: SHCreateItemFromParsingName 失败 0x80070002 (win32 2) — C:\Windows\System32\mspaint.exe
+2026-10-22 14:43:56.964 [WRN] FolderWindow: 条目图标取不到（画占位，不标失效）: C:\Windows\System32\mspaint.exe
+2026-10-22 14:43:56.964 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(665,771)-(760,866) anchor=(665,768)-(760,863) 目标包围盒=95x95 expanded=0 items=9 panel=(575,669)-(850,944) clamp(LTRB)=0000
+2026-10-22 14:43:56.980 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(665,771)-(760,866) anchor=(665,768)-(760,863) 目标包围盒=275x275 expanded=1 items=9 panel=(575,669)-(850,944) clamp(LTRB)=0000
+2026-10-22 14:43:57.007 [INF] FolderWindow: 展开获取交互 → 激活=成功（**无条件持有捕获**以可靠判定「面板外点击」）捕获=已拿到
+2026-10-22 14:43:57.008 [INF] FolderWindow: 展开态 → 展开 包围盒=275x275
+2026-10-22 14:43:57.030 [INF] CaptureService: output[0] \\.\DISPLAY1 1920x1200 fmt=R16G16B16A16_FLOAT(HDR)
+2026-10-22 14:43:57.072 [INF] CaptureService: 帧泵已制造一次桌面变化（订阅后首帧）
+2026-10-22 14:43:57.081 [INF] B7a-2: 首帧背板 236x158 fmt=87（折射场已启用）
+2026-10-22 14:43:57.423 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=25 平均帧耗时=9.5ms 最大=10.5ms 平均间隔=16.9ms 最大=25.1ms 其中工作=3.9ms 等vsync=5.6ms 超预算=0 节拍源=WM_TIMER×0 样本=25 渲染=2.51ms 提交=0.35ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-22 14:43:58.136 [INF] dump-widget: backdrop 帧 275x275 ok=1
+2026-10-22 14:43:58.144 [INF] dump-widget: 对照帧 ok=1 输出=C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\dump
+2026-10-22 14:43:58.144 [INF] FolderWindow: 收到 WA_INACTIVE（**不收起**，仅记录）[新前台 cls=Chrome_WidgetWin_1 pid=9340 我们pid=21212 持有捕获=1]
+2026-10-22 14:43:58.151 [INF] FolderWindow: 收到 WM_KILLFOCUS（**不收起**，仅记录）
+
+--- stderr ---
+
+--- end ---

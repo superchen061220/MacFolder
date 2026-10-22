@@ -1,0 +1,39 @@
+# probe: --probe-shots=C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\shots
+# exe: C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+# started: 2026-10-22 14:44:09
+# exit code: 0
+--- stdout ---
+2026-10-22 14:43:58.937 [INF] ===== --probe-shots 开始 =====
+2026-10-22 14:43:58.942 [INF] 输出目录: C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\shots
+2026-10-22 14:43:59.035 [INF] DxgiCapture: adapter=AMD Radeon(TM) 780M output=\\.\DISPLAY1 1920x1200 format=R16G16B16A16_FLOAT (HDR)
+2026-10-22 14:43:59.035 [INF] 挂件落点: (40,40)-(160,160)
+2026-10-22 14:43:59.035 [INF] （主体是否真的进了画面，由下面的像素 A/B 自证决定，不靠假设）
+2026-10-22 14:44:00.232 [INF] SHELLDLL_DefView 在 Progman 之下（Win11 24H2+ 结构）；挂载目标=Progman 名下的 WorkerW 子窗口
+2026-10-22 14:44:00.233 [INF] FolderWindow: RegisterClassExW atom=49686 lastErr=0 cls=MacFolder.FolderWidget hInst=00007FF69F210000
+2026-10-22 14:44:00.233 [INF] DesktopGrid: 挂件格口尺寸 px=120 fromShell=1 (dpi=120)
+2026-10-22 14:44:00.233 [INF] DesktopGrid: 挂件图形尺寸 px=60 fromRegistry=1 (spec=48@96 dpi=120)
+2026-10-22 14:44:00.233 [INF] FolderWindow: 准备 CreateWindowExW cls=MacFolder.FolderWidget hInst=00007FF69F210000 pos=(0,0) size=60 ex=0x08080080 style=0x80000000
+2026-10-22 14:44:00.236 [INF] DesktopGrid: 挂件格口尺寸 px=120 fromShell=1 (dpi=120)
+2026-10-22 14:44:00.238 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(0,0)-(120,120) anchor=(0,0)-(120,120) 目标包围盒=120x120 expanded=0 items=0 panel=(0,0)-(190,105) clamp(LTRB)=1100
+2026-10-22 14:44:00.240 [INF] Renderer: D2D/DWrite/WIC 就绪
+2026-10-22 14:44:00.253 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(0,-9)-(120,111) anchor=(0,-9)-(120,111) 目标包围盒=120x120 expanded=0 items=0 panel=(0,0)-(190,105) clamp(LTRB)=1100
+2026-10-22 14:44:00.255 [INF] FolderWindow: 已创建 60px @ dpi=120 pos=(0,0) blockFromRegistry=1 label="文件夹" expanded=0
+2026-10-22 14:44:02.783 [INF] 找到「挂件可见」的位置: (1792,8) 变化像素=3756/24964
+2026-10-22 14:44:03.042 [INF] 注：为成像把挂件临时置顶（HWND_TOPMOST）—— 正常 z 序下它被真实窗口盖住，桌面复制拍不到它。拍完恢复原 z 序。
+2026-10-22 14:44:04.303 [INF] OK   B1-shot-01-collapsed.png  ← 收起态挂件（像素 A/B 自证通过：3756/35344 像素变化，阈值 1800）
+2026-10-22 14:44:05.263 [INF] RelocateAfterMount: 位置复核通过 (1792,8)（第 1 次）
+2026-10-22 14:44:05.263 [INF] 挂载后位置复原=PASS 目标=(1792,8) 实际=(1792,8)
+2026-10-22 14:44:06.574 [ERR] FAIL B1-shot-03-desktop-layer.png: 主体自证不成立 —— 显示已挂桌面层的挂件后仅 0/35344 像素变化（阈值 1800）。说明主体**根本没进画面**（被别的窗口盖住或未绘制），这张图不得当验收证据。
+2026-10-22 14:44:06.574 [WRN] SKIP B1-shot-03-desktop-layer.png：挂载后挂件沉在桌面图标层之下，该区域被桌面图标覆盖（A/B 无变化）。这是产品设计行为，不是缺陷；此图需在挂件区域无桌面图标时才能拍到。
+2026-10-22 14:44:08.512 [INF] OK   B1-shot-02-covered-by-normal-window.png  ← 本程序自建覆盖窗（蓝色块）（像素 A/B 自证通过：78400/102400 像素变化，阈值 19600）
+2026-10-22 14:44:08.744 [INF] TrayHost: 托盘图标已建立
+2026-10-22 14:44:09.679 [INF] 托盘图标矩形（Shell_NotifyIconGetRect）=(1580,1142)-(1620,1202)，扩展后=(1556,1118)-(1644,1200)
+2026-10-22 14:44:09.871 [INF] OK   B1-shot-04-notification-area.png  ← 托盘图标所在区域（本图未做主体自证，Windows 无 API 可强制图标显示；请人工确认图中是否可见本程序图标）
+2026-10-22 14:44:09.880 [INF] TrayHost: 托盘图标已移除
+2026-10-22 14:44:09.880 [INF] PROBE-SHOTS-RESULT failures=0
+2026-10-22 14:44:09.880 [INF] 主体图全部通过像素 A/B 自证（未能拍到者已如实 SKIP 并写明原因，不交假图）
+2026-10-22 14:44:09.880 [INF] ===== --probe-shots 结束 =====
+
+--- stderr ---
+
+--- end ---

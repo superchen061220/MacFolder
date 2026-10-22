@@ -1,0 +1,124 @@
+# probe: --test-settings=C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\settings
+# exe: C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+# started: 2026-10-22 14:43:09
+# exit code: 0
+--- stdout ---
+2026-10-22 14:43:08.607 [INF] test-settings 开始，输出目录: C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\settings
+2026-10-22 14:43:08.607 [INF] ConfigStore: 无配置文件，用默认（首次运行）
+2026-10-22 14:43:08.607 [WRN] ConfigStore: folders 为空 → 补默认文件夹 g-01
+2026-10-22 14:43:08.607 [INF] SettingsWindow: 已创建（B6b 设置面板；材质/主题归 B7a-2 / B7b）
+2026-10-22 14:43:08.607 [INF] [b6b] OK   B6b 设置窗口创建 
+2026-10-22 14:43:08.615 [INF] [b6b] OK   A24 分组 = 3 组（外观/行为/数据） 
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行数 = 9（导出/导入按 F12 不渲染） n=9
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[0] 主题
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[1] 折射强度
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[2] 默认网格容量
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[3] 启动后收起
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[4] 全局热键
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[5] 开机自启
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[6] 同类工具共存提示
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[7] 数据目录
+2026-10-22 14:43:08.616 [INF] [b6b] OK   A24 行文案[8] 便携模式
+2026-10-22 14:43:08.616 [INF] [b6b] OK   KI-084 四处「写而不读」被标注（theme/glass/coexist/portable） 
+2026-10-22 14:43:08.616 [INF] [b6b] OK   KI-084 提示文案含「写而不读」 
+2026-10-22 14:43:08.744 [INF] SettingsWindow: 显示 rect=(912,204) 396x486 @dpi96
+2026-10-22 14:43:08.745 [INF] [b6b] OK   UI-5 宽 = 396 DIP（96dpi ⇒ 396px） 396
+2026-10-22 14:43:08.746 [INF] [b6b] OK   A24 窗口高 = 三组九行的实际累计（>400px） 486
+2026-10-22 14:43:08.746 [INF] [b6b] OK   A24 九行自上而下不重叠且都在窗口内 
+2026-10-22 14:43:08.758 [INF] SettingsWindow: 已导出面板 PNG C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\settings\B6b-settings-96dpi.png（396x486）
+2026-10-22 14:43:08.758 [INF] [b6b] OK   B6b 面板 PNG 导出（96dpi） C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\settings\B6b-settings-96dpi.png
+2026-10-22 14:43:08.758 [INF] [b6b] OK   B6b PNG 非空（>10KB） size=39769
+2026-10-22 14:43:08.758 [INF] [b6b] OK   B6b 圆角外侧透明（(0,0) alpha ≈ 0） alpha=0
+2026-10-22 14:43:08.766 [INF] SettingsWindow: 显示 rect=(912,204) 594x729 @dpi144
+2026-10-22 14:43:08.766 [INF] [b6b] OK   B6b 150% DPI 宽度等比（594px） 594
+2026-10-22 14:43:08.783 [INF] SettingsWindow: 已导出面板 PNG C:\Users\19155\Desktop\MacFolder\docs\evidence\AUDIT-ui-20261022\settings\B6b-settings-144dpi.png（594x729）
+2026-10-22 14:43:08.783 [INF] [b6b] OK   B6b 面板 PNG 导出（144dpi） 
+2026-10-22 14:43:08.783 [INF] SettingsWindow: 显示 rect=(912,204) 396x486 @dpi96
+2026-10-22 14:43:08.783 [INF] SettingsWindow: theme 改变 → 通知落盘
+2026-10-22 14:43:08.791 [INF] [b6b] OK   A24 主题 → light light
+2026-10-22 14:43:08.791 [INF] SettingsWindow: theme 改变 → 通知落盘
+2026-10-22 14:43:08.799 [INF] [b6b] OK   A24 主题 → auto 
+2026-10-22 14:43:08.799 [INF] SettingsWindow: theme 改变 → 通知落盘
+2026-10-22 14:43:08.808 [INF] [b6b] OK   A24 主题 → dark 
+2026-10-22 14:43:08.808 [INF] SettingsWindow: grid 改变 → 通知落盘
+2026-10-22 14:43:08.816 [INF] [b6b] OK   A24 网格 → 4x4 4x4
+2026-10-22 14:43:08.816 [INF] SettingsWindow: grid 改变 → 通知落盘
+2026-10-22 14:43:08.824 [INF] [b6b] OK   A24 网格 → 5x4 
+2026-10-22 14:43:08.824 [INF] SettingsWindow: collapseAfterLaunch 改变 → 通知落盘
+2026-10-22 14:43:08.833 [INF] [b6b] OK   A24 启动后收起 → on 
+2026-10-22 14:43:08.833 [INF] SettingsWindow: autostart 改变 → 通知落盘
+2026-10-22 14:43:08.841 [INF] [b6b] OK   A24 自启 → on（仅内存；注册表由 main 的副作用负责） 
+2026-10-22 14:43:08.841 [INF] SettingsWindow: coexistWarn 改变 → 通知落盘
+2026-10-22 14:43:08.853 [INF] [b6b] OK   A24 共存提示 → off 
+2026-10-22 14:43:08.853 [INF] SettingsWindow: portable 改变 → 通知落盘
+2026-10-22 14:43:08.858 [INF] [b6b] OK   A24 便携模式 → on 
+2026-10-22 14:43:08.858 [INF] SettingsWindow: hotkey 改变 → Ctrl+Shift+F5（通知落盘 + 重新注册）
+2026-10-22 14:43:08.866 [INF] [b6b] OK   A24 热键 → Ctrl+Shift+F5 Ctrl+Shift+F5
+2026-10-22 14:43:08.866 [WRN] SettingsWindow: 热键 "Space" 不合法（需至少一个修饰键 + 主键）
+2026-10-22 14:43:08.866 [INF] [b6b] OK   A24 非法热键被拒绝且不改值 
+2026-10-22 14:43:08.866 [INF] [b6b] OK   A24 同值不重复落盘 
+2026-10-22 14:43:08.866 [INF] [b6b] OK   A24 数据目录「打开目录」可点击 
+2026-10-22 14:43:08.866 [INF] SettingsWindow: glassStrength 改变 → 通知落盘
+2026-10-22 14:43:08.875 [INF] [b6b] OK   A24 滑块 0 → 0.0 
+2026-10-22 14:43:08.875 [INF] SettingsWindow: glassStrength 改变 → 通知落盘
+2026-10-22 14:43:08.883 [INF] [b6b] OK   A24 滑块 37 → 0.37 0.370000
+2026-10-22 14:43:08.883 [INF] SettingsWindow: glassStrength 改变 → 通知落盘
+2026-10-22 14:43:08.891 [INF] [b6b] OK   A24 滑块 100 → 1.0 
+2026-10-22 14:43:08.891 [INF] [b6b] OK   A24 越界收窄到 100 → 1.0 
+2026-10-22 14:43:08.891 [INF] SettingsWindow: glassStrength 改变 → 通知落盘
+2026-10-22 14:43:08.899 [INF] [b6b] OK   A24 越界收窄到 0 → 0.0 
+2026-10-22 14:43:08.899 [INF] SettingsWindow: glassStrength 改变 → 通知落盘
+2026-10-22 14:43:08.908 [INF] [b6b] OK   A24 读回 50 50
+2026-10-22 14:43:08.908 [INF] ConfigStore: 已载入 1 个文件夹；schema=2；settings.theme=dark，hotkey=Ctrl+Shift+F5，autostart=true
+2026-10-22 14:43:08.908 [INF] [b6b] OK   A24 重新载入成功 
+2026-10-22 14:43:08.908 [INF] [b6b] OK   A24 九字段重启保持 theme=dark grid=5x4 hotkey=Ctrl+Shift+F5 glass=0.500000
+2026-10-22 14:43:08.908 [INF] [b6b] OK   A18 空间充足 → 在挂件右侧（+56） (952,304)
+2026-10-22 14:43:08.916 [INF] [b6b] OK   A18 右侧不够 → 翻转到左侧 (1348,304)
+2026-10-22 14:43:08.916 [INF] [b6b] OK   A18 两侧都不够 → 四边 clamp 后完整可见 (84,74)
+2026-10-22 14:43:08.916 [INF] [b6b] OK   A18 四角 + 中央锚点全部不越界 
+2026-10-22 14:43:08.916 [INF] [b6b] OK   A24 入口①：托盘 6 项含「设置」 
+2026-10-22 14:43:08.916 [INF] [b6b] OK   A24 入口②：面板 7 项含「设置」 
+2026-10-22 14:43:08.916 [INF] FolderWindow: RegisterClassExW atom=49686 lastErr=0 cls=MacFolder.FolderWidget hInst=00007FF69F210000
+2026-10-22 14:43:08.916 [INF] DesktopGrid: 实测步长 px=95x128 baseDpi=120 → 归一到 dpi=120 得 95x128
+2026-10-22 14:43:08.916 [INF] DesktopGrid: 挂件格口尺寸 px=95 fromShell=1 (dpi=120)
+2026-10-22 14:43:08.916 [INF] DesktopGrid: 挂件图形尺寸 px=60 fromRegistry=1 (spec=48@96 dpi=120)
+2026-10-22 14:43:08.916 [INF] FolderWindow: 准备 CreateWindowExW cls=MacFolder.FolderWidget hInst=00007FF69F210000 pos=(380,384) size=60 ex=0x08080080 style=0x80000000
+2026-10-22 14:43:08.916 [INF] DesktopGrid: 实测步长 px=95x128 baseDpi=120 → 归一到 dpi=120 得 95x128
+2026-10-22 14:43:08.916 [INF] DesktopGrid: 挂件格口尺寸 px=95 fromShell=1 (dpi=120)
+2026-10-22 14:43:08.924 [INF] DesktopGrid: 实测步长 px=95x128 baseDpi=120 → 归一到 dpi=120 得 95x128
+2026-10-22 14:43:08.925 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(380,384)-(475,479) anchor=(380,384)-(475,479) 目标包围盒=95x95 expanded=0 items=0 panel=(332,370)-(522,475) clamp(LTRB)=0000
+2026-10-22 14:43:08.925 [INF] Renderer: D2D/DWrite/WIC 就绪
+2026-10-22 14:43:08.933 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(380,387)-(475,482) anchor=(380,387)-(475,482) 目标包围盒=95x95 expanded=0 items=0 panel=(332,373)-(522,478) clamp(LTRB)=0000
+2026-10-22 14:43:08.933 [INF] FolderWindow: 已创建 60px @ dpi=120 pos=(380,384) blockFromRegistry=1 label="文件夹" expanded=0
+2026-10-22 14:43:08.933 [INF] [b6b] OK   A24 入口③前置：挂件窗口创建 
+2026-10-22 14:43:08.933 [INF] [b6b] OK   A24 入口②：面板「设置」真的派发到钩子 id=-2
+2026-10-22 14:43:08.933 [INF] [b6b] OK   A24 入口②：未接受的 id 不会冒充「设置」 id=-2
+2026-10-22 14:43:08.933 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(380,390)-(475,485) anchor=(380,384)-(475,479) 目标包围盒=95x95 expanded=0 items=0 panel=(332,370)-(522,475) clamp(LTRB)=0000
+2026-10-22 14:43:08.933 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(380,387)-(475,482) anchor=(380,384)-(475,479) 目标包围盒=95x95 expanded=0 items=0 panel=(332,370)-(522,475) clamp(LTRB)=0000
+2026-10-22 14:43:08.933 [INF] [b6b] OK   A24 入口③：收起态图标右键 → 面板菜单（与面板同源） 
+2026-10-22 14:43:08.941 [INF] [b6b] OK   A24 窗口外右键 → 无菜单 
+2026-10-22 14:43:08.941 [WRN] FolderWindow: 条目图标取不到（画占位，不标失效）: C:////Windows////System32////notepad.exe
+2026-10-22 14:43:08.942 [WRN] FolderWindow: 条目图标取不到（画占位，不标失效）: C:////Windows////System32////notepad.exe
+2026-10-22 14:43:08.942 [WRN] FolderWindow: 条目图标取不到（画占位，不标失效）: C:////Windows////System32////notepad.exe
+2026-10-22 14:43:08.942 [WRN] FolderWindow: 条目图标取不到（画占位，不标失效）: C:////Windows////System32////notepad.exe
+2026-10-22 14:43:08.942 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(380,387)-(475,482) anchor=(380,384)-(475,479) 目标包围盒=95x95 expanded=0 items=4 panel=(290,285)-(565,560) clamp(LTRB)=0000
+2026-10-22 14:43:08.942 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(380,387)-(475,482) anchor=(380,384)-(475,479) 目标包围盒=95x95 expanded=0 items=4 panel=(290,285)-(565,560) clamp(LTRB)=0000
+2026-10-22 14:43:08.942 [INF] FolderWindow: relayout dpi=120 work=(0,0)-(1920,1200) win=(380,387)-(475,482) anchor=(380,384)-(475,479) 目标包围盒=275x275 expanded=1 items=4 panel=(290,285)-(565,560) clamp(LTRB)=0000
+2026-10-22 14:43:08.942 [INF] SettingsWindow: 隐藏
+2026-10-22 14:43:08.950 [INF] SettingsWindow: 隐藏
+2026-10-22 14:43:08.953 [INF] FolderWindow: 展开获取交互 → 激活=成功（**无条件持有捕获**以可靠判定「面板外点击」）捕获=已拿到
+2026-10-22 14:43:08.953 [INF] FolderWindow: 展开态 → 展开 包围盒=275x275
+2026-10-22 14:43:09.376 [INF] FolderWindow: 动画结束 kind=1 时长=500ms frames=50 平均帧耗时=8.4ms 最大=10.2ms 平均间隔=8.4ms 最大=10.2ms 其中工作=2.7ms 等vsync=5.7ms 超预算=0 节拍源=WM_TIMER×0 样本=50 渲染=1.76ms 提交=0.28ms 泵消息=0.00ms 迭代=0.00ms
+2026-10-22 14:43:09.376 [INF] [b6b] OK   A24 展开态存在可命中的条目格（前置） 
+2026-10-22 14:43:09.376 [INF] [b6b] OK   A24 展开态：格上右键 → 条目菜单 
+2026-10-22 14:43:09.376 [INF] FolderWindow: 收到 WA_INACTIVE（**不收起**，仅记录）[新前台 cls=Chrome_WidgetWin_1 pid=9340 我们pid=7544 持有捕获=1]
+2026-10-22 14:43:09.381 [INF] FolderWindow: 收到 WM_KILLFOCUS（**不收起**，仅记录）
+2026-10-22 14:43:09.398 [INF] SettingsWindow: 显示 rect=(912,204) 396x486 @dpi96
+2026-10-22 14:43:09.401 [INF] SettingsWindow: 隐藏
+2026-10-22 14:43:09.405 [INF] SettingsWindow: 隐藏
+2026-10-22 14:43:09.406 [INF] [b6b] OK   A24 Esc 关闭面板 
+2026-10-22 14:43:09.426 [INF] test-settings 结束: checks=57 fail=0
+
+--- stderr ---
+
+--- end ---
