@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,10 @@ class FolderWindow {
     std::wstring name;       // 显示名（渲染器负责两行末尾截断，D5）
     std::wstring entryPath;  // 条目路径（交给 IconResolver）
     bool missing = false;    // A7：失效条目（灰显 + 徽标）
+    // B7b-3（F7）：被跟踪的 exe 文件名（小写；空 = **永不显示**指示点）。
+    //   留空时由 `SetItems` 按 `ProcessWatcher::TrackableExeName` 自动填 ——
+    //   夹具可显式给一个假名字来测"指示点会不会亮"，不必真的起进程。
+    std::wstring trackExe;
   };
 
   bool Create(HINSTANCE hInst, int x, int y);
@@ -131,6 +136,15 @@ class FolderWindow {
   //   （像素断言能证明"画了高光"，但证明不了"鼠标移上去会亮"）。
   int hoverIndexForTest() const { return hoverIndex_; }
   int pressIndexForTest() const { return pressIndex_; }
+
+  // ---- B7b-3（F7）：运行中指示点 ----
+  //   判定口径在 `ProcessWatcher`（exe 按文件名 / .lnk 解析目标 / 文档与 URL 不显示）；
+  //   本类只负责"什么时候刷新"与"把结果填进渲染输入"。
+  //   **刷新时机**（UI-v8 §11.2）：展开时立刻枚举一次 + 每 2s 轮询；收起即停（静止不占 CPU）。
+  void SetRunningSet(std::set<std::wstring> runningExeNames);   // 探针/产品共用
+  int RefreshRunningNow();          // 立即枚举一次，返回"在跑"的条目数（探针用）
+  bool processPollingForTest() const { return processPolling_; }
+  int runningCountForTest() const;
   // 探针直接喂一个**客户区坐标**（避免夹具自己算屏幕坐标，坐标系弄错会假红/假绿）
   void HoverAtForTest(POINT clientPt) { UpdateHover(clientPt); }
 
@@ -518,6 +532,11 @@ class FolderWindow {
   bool trackingLeave_ = false;   // 已投递 TrackMouseEvent(TME_LEAVE)
   void UpdateHover(POINT clientPt);   // 由 WM_MOUSEMOVE / 探针调用（客户区坐标）
   void ClearHoverAndPress();          // 收起、开始拖动、失焦时清
+  // B7b-3（F7）：2s 轮询生命周期
+  std::set<std::wstring> runningExe_;   // 最近一次快照（小写 basename）
+  bool processPolling_ = false;
+  void StartProcessPolling();
+  void StopProcessPolling();
   bool prewarmOnly_ = false;     // 启动预热：拿到首帧后背板即退订（不常驻抓帧）
   bool prewarmTried_ = false;
   RECT prewarmPanelRect_{};      // 预热时的面板几何；变了就允许再预热

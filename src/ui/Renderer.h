@@ -40,6 +40,10 @@ struct RenderItem {
   std::wstring name;       // 显示名（截断由渲染器按格子宽度处理）
   std::wstring iconPng;    // 图标 PNG 路径；空 → 画占位方块（不静默画成透明）
   bool missing = false;    // A7：失效条目（灰显 + 徽标）
+  // ---- B7b-3（F7 / D19）：运行中 ----
+  //   由调用方按 `ProcessWatcher` 的口径判定后填进来（渲染器不认识进程表）；
+  //   失效条目即使"在跑"也不画点（灰显优先）。
+  bool running = false;
 };
 
 // ---- D59（2026-10-21）：**浮点矩形**（屏幕坐标，物理像素）----

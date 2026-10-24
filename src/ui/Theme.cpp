@@ -71,6 +71,7 @@ Content ContentFor(bool dark) {
   c.hoverFill = MakeRgba(0.0f, 0.0f, 0.0f, 0.06f);
   c.hoverRim = MakeRgba(0.0f, 0.0f, 0.0f, 0.10f);
   c.pressFill = MakeRgba(0.0f, 0.0f, 0.0f, 0.11f);
+  c.runningDot = MakeRgba(0.0f, 113.0f / 255.0f, 227.0f / 255.0f, 1.0f);   // #0071e3
   return c;
 }
 

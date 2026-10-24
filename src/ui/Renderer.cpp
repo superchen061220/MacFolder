@@ -1871,6 +1871,14 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           rt->FillRoundedRectangle(
               D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
         }
+        // B7b-3：形变期的运行指示点（与静态同口径；图标与名称的几何差由 itemBoxAt 统一给）
+        if (it.running && !it.missing) {
+          const float rdot = 2.0f * scale;
+          brush->SetColor(paleCol(pale.runningDot, pale.runningDot.a));
+          rt->FillEllipse(
+              D2D1::Ellipse(D2D1::Point2F(x + sz / 2.0f, y + sz + 2.0f * scale), rdot, rdot),
+              brush.Get());
+        }
         if (nameAlpha > 0.01f && !it.name.empty()) {
           // ⚠ D50：位置与宽高**一律取自 `nameBoxAt`**（容器包络用的是同一个函数）——
           //   绝不能在这里再写一遍（两处各写一遍必然分叉：D48/D50 两次踩的都是这个）。
@@ -1985,6 +1993,22 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         // 没有图标也要**看得见东西**（不许静默画成透明 —— 那会让"缺图标"伪装成"渲染失败"）
         brush->SetColor(paleCol(pale.iconFallback, pale.iconFallback.a));
         rt->FillRoundedRectangle(iconRR, brush.Get());
+      }
+
+      // ---- B7b-3（F7 / D19）：运行中指示点 ----
+      //   位置：图标**底边中点、圆心距底 1.5 DIP**（直径 4 DIP）⇒ 占 [底−0.5, 底+3.5]。
+      //   为什么不按规格的"距图标底 4 DIP"：名称顶就在图标底 +4 DIP
+      //   （LayoutEngine::kContentNameGapDip），照抄会正压在名称首行上 ——
+      //   第一版就是这么写的，实测 4px 的点被随后绘制的名称盖掉一半（只剩 4 个纯色像素）。
+      //   本条同 B7b-2 的圆点：**按真实几何落位，而不是照抄版式假设**。
+      //   失效条目不画（灰显优先，避免"已失效但显示在运行"的自相矛盾）。
+      if (it.running && !it.missing) {
+        const float rdot = 2.0f * scale;
+        brush->SetColor(paleCol(pale.runningDot, pale.runningDot.a));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ix + iconPx / 2.0f,
+                                                    iy + iconPx + 1.5f * scale),
+                                      rdot, rdot),
+                        brush.Get());
       }
 
       // 失效徽标：右上角 15 DIP #ffb020 圆 + 深色 "!"

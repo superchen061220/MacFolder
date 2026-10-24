@@ -33,6 +33,8 @@
 #include "common/Util.h"
 #include "probe/DxgiCapture.h"
 #include "probe/Probes.h"
+
+#include "shell/ProcessWatcher.h"
 #include "probe/ShotCapture.h"
 #include "shell/IconService.h"
 #include "ui/DesktopGrid.h"
@@ -488,6 +490,47 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"B7b-2 鼠标移到面板留白处 ⇒ hoverIndex 清空", h2 == -1,
           L"hover=" + std::to_wstring(h2));
   }
+  // ---- B7b-3（F7 / D19）：运行中指示点 ----
+  //   分两层验：① 判定口径（纯函数，不依赖机器上真的在跑什么）；
+  //   ② 接线（快照 → RenderItem.running → 轮询生命周期）。
+  //   ⚠ 全部用**显式快照**喂进来，不依赖本机进程表 —— 否则门禁结果随"此刻开了什么程序"漂移。
+  {
+    // ① 口径：exe 按文件名（大小写不敏感）；文档 / URL / 无扩展名 ⇒ 不跟踪
+    const std::wstring kExePath = L"C:/Windows/System32/Notepad.EXE";
+    Check(L"F7 口径：.exe 取文件名（小写）",
+          mf::ProcessWatcher::TrackableExeName(kExePath) == L"notepad.exe",
+          mf::ProcessWatcher::TrackableExeName(kExePath));
+    Check(L"F7 口径：文档不跟踪", mf::ProcessWatcher::TrackableExeName(L"C:/a/b.txt").empty(),
+          L"");
+    Check(L"F7 口径：URL 不跟踪",
+          mf::ProcessWatcher::TrackableExeName(L"https://example.com/x").empty(), L"");
+    Check(L"F7 口径：文件夹不跟踪",
+          mf::ProcessWatcher::TrackableExeName(L"C:/Windows").empty(), L"");
+    Check(L"F7 匹配：大小写不敏感且空名恒 false",
+          mf::ProcessWatcher::IsRunning(L"CMD.EXE", {L"cmd.exe", L"explorer.exe"}) &&
+              !mf::ProcessWatcher::IsRunning(L"", {L"cmd.exe"}),
+          L"");
+
+    // ② 接线：探针条目里 cmd.exe / notepad.exe 都是"跟踪目标"（文档类条目不存在，属负向）
+    widget.SetRunningSet({L"cmd.exe"});
+    const int runningCmd = widget.runningCountForTest();
+    widget.SetRunningSet({});
+    const int runningNone = widget.runningCountForTest();
+    Check(L"F7 接线：快照含 cmd.exe ⇒ 恰好 1 个条目点亮", runningCmd == 1,
+          L"n=" + std::to_wstring(runningCmd));
+    Check(L"F7 接线：空快照 ⇒ 无指示点", runningNone == 0, L"n=" + std::to_wstring(runningNone));
+
+    // ③ 生命周期：展开时轮询开、收起即停（UI-v8 §11.2「静止停止」）
+    const bool pollingExpanded = widget.processPollingForTest();
+    widget.SetExpanded(false);
+    const bool stopped = !widget.processPollingForTest();
+    widget.SetExpanded(true);            // 复原，后续段落仍在展开态
+    const bool pollingAgain = widget.processPollingForTest();
+    Check(L"F7 生命周期：展开态在轮询", pollingExpanded, L"");
+    Check(L"F7 生命周期：收起后轮询停止", stopped, L"");
+    Check(L"F7 生命周期：再次展开恢复轮询", pollingAgain, L"");
+  }
+
   RECT r1 = widget.rect();
   // ---- 2026-10-15：本断言原先把 Down 方向的 324x440 写死 ⇒ 默认方向一改就假红（实测 535x420）。
   //   改为**两条方向无关 / 方向感知**的判据，既更严格也不再绑死某个默认值：

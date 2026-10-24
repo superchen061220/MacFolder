@@ -1,4 +1,6 @@
 #include "ui/FolderWindow.h"
+
+#include "shell/ProcessWatcher.h"
 #include <d3d11.h>   // G4：背板上传/玻璃 RTV
 #include "ui/GlassShader.h"
 #include "probe/ShotCapture.h"   // G4 临时：玻璃位图落盘
@@ -61,6 +63,10 @@ constexpr UINT kBackdropMsg = WM_APP + 12;   // B7a-2：抓帧线程 → UI 线�
 //   设置面板的滑块每移动一像素就写一次 config；若每次都重订阅抓帧，会连续触发帧泵/材质重建。
 //   改为 250ms 合并：最后一次改动落定后才重建位移场。
 constexpr UINT_PTR kGlassTimerId = 0x4D48;   // 'MH'
+// B7b-3（F7）：运行中指示点的轮询定时器（只展开期间存在；收起即 KillTimer）。
+//   2s 是 UI-v8 §11.2 的定稿值：足够「点了启动马上看到点」，又不至于让 EnumProcesses 变成常态功耗。
+constexpr UINT_PTR kProcessPollTimerId = 0x4D49;   // 'MI'
+constexpr UINT kProcessPollMs = 2000;
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
 //   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
 constexpr UINT kAnimTimerMs = 1;
@@ -330,6 +336,7 @@ void FolderWindow::SetLabel(const std::wstring& label) {
 }
 
 void FolderWindow::Destroy() {
+  StopProcessPolling();    // B7b-3：先摘轮询定时器（窗口销毁后 KillTimer 仍可用，但没必要留）
   StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
   if (hwnd_) {
     // ---- B7c 热点③：GDI 资源必须在窗口**销毁之前**释放 ----
@@ -434,6 +441,10 @@ void FolderWindow::SetItems(std::vector<Item> items) {
     RenderItem r;
     r.name = it.name;
     r.missing = it.missing;
+    // B7b-3（F7）：跟踪目标 exe 名（显式给的就用显式的；否则按口径自动判定）
+    const std::wstring track =
+        it.trackExe.empty() ? ProcessWatcher::TrackableExeName(it.entryPath) : it.trackExe;
+    r.running = ProcessWatcher::IsRunning(track, runningExe_);
     if (iconResolver_) r.iconPng = iconResolver_(it.entryPath);
     if (r.iconPng.empty() && !it.missing) {
       // 取不到图标 ≠ 失效：渲染器会画占位块；"失效"必须由调用方显式给
@@ -553,6 +564,53 @@ void FolderWindow::ClearHoverAndPress() {
   hoverIndex_ = -1;
   pressIndex_ = -1;
   RelayoutAndRedraw();
+}
+
+// ---- B7b-3（F7 / D19）：运行中指示点 ----
+//   口径在 ProcessWatcher；这里只管"刷新时机"与"把结果落到渲染输入"。
+void FolderWindow::SetRunningSet(std::set<std::wstring> runningExeNames) {
+  if (runningExeNames == runningExe_) return;   // 没变化 ⇒ 不重绘（每 2s 一次，别白烧 GPU）
+  runningExe_ = std::move(runningExeNames);
+  bool changed = false;
+  for (size_t i = 0; i < renderItems_.size() && i < items_.size(); ++i) {
+    const std::wstring& path = items_[i].entryPath;
+    const std::wstring track =
+        items_[i].trackExe.empty() ? ProcessWatcher::TrackableExeName(path) : items_[i].trackExe;
+    const bool run = ProcessWatcher::IsRunning(track, runningExe_);
+    if (renderItems_[i].running != run) {
+      renderItems_[i].running = run;
+      changed = true;
+    }
+  }
+  if (changed) RelayoutAndRedraw();
+}
+
+int FolderWindow::RefreshRunningNow() { return (SetRunningSet(ProcessWatcher::Snapshot()), runningCountForTest()); }
+
+int FolderWindow::runningCountForTest() const {
+  int n = 0;
+  for (const auto& r : renderItems_) {
+    if (r.running) ++n;
+  }
+  return n;
+}
+
+void FolderWindow::StartProcessPolling() {
+  if (!hwnd_ || processPolling_) return;
+  processPolling_ = true;
+  RefreshRunningNow();                                  // 展开那一刻先枚举一次（别等 2s）
+  SetTimer(hwnd_, kProcessPollTimerId, kProcessPollMs, nullptr);
+}
+
+void FolderWindow::StopProcessPolling() {
+  if (!processPolling_) return;
+  processPolling_ = false;
+  if (hwnd_) KillTimer(hwnd_, kProcessPollTimerId);
+  // 收起后指示点不再可见，但状态位留着没意义 ⇒ 清空（下次展开立刻重算）
+  if (!runningExe_.empty()) {
+    runningExe_.clear();
+    for (auto& r : renderItems_) r.running = false;
+  }
 }
 
 void FolderWindow::SetThemeMode(const std::wstring& mode) {
@@ -780,6 +838,9 @@ bool FolderWindow::SetExpanded(bool on) {
   //   必须显式激活；激活被系统拒绝时走 SetCapture 兜底（两条路都覆盖"面板外点击"）。
   if (on) PrepareForInteraction();
   else ReleaseInteraction();
+  // B7b-3（F7）：展开即开始 2s 轮询运行中状态，收起即停（UI-v8 §11.2「静止停止」）
+  if (on) StartProcessPolling();
+  else StopProcessPolling();
   // 动画帧定时器：只在动画期间存在（设计 §7.8）。
   // ⚠ 2026-10-15（B7c 帧节拍实验）：请求 **1ms** 而不是 16ms。原因（实测）：
   //   `SetTimer` 的**实际**节拍受系统定时器粒度限制（本机默认 ≈15.6ms），而请求值会被
@@ -2216,6 +2277,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_TIMER:
       // 动画帧驱动（设计 §7.8：SetTimer 只在动画期间存在 —— 结束时就 KillTimer）
+      // B7b-3（F7）：2s 轮询运行中状态（只展开时挂；收起时已在 StopProcessPolling 里摘掉）
+      if (wp == kProcessPollTimerId) {
+        RefreshRunningNow();
+        return 0;
+      }
       if (wp == kAnimTimerId) {
         // ---- D54（2026-10-16 用户：「让它每一帧都能平滑过渡」）：节拍改由 vsync 给，定时器只当"点火器" ----
         //   ⚠⚠ 前四代做法的取舍全部留痕在此（结论在最后；前几代只留否定数据，避免再走一遍）：

@@ -897,6 +897,34 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
     Check(L"B7b-2 悬停高光不许溢出到其它格（格外交差异 ≤2）", diffOutside <= 2,
           L"n=" + std::to_wstring(diffOutside));
 
+    // ---- F7（B7b-3）：运行中指示点（深色档 #0a84ff）----
+    //   只数"该格内接近 #0a84ff 的不透明像素"：0 个 = 没画；≥6 = 画了（4px 直径的圆约 12 像素）。
+    RenderInput idle = build(lay0), run = build(lay0);
+    if (!run.items.empty()) run.items[0].running = true;
+    RenderSurface si, sr;
+    const bool oki = ok0 && renderer.Render(idle, &si);
+    const bool okr = oki && renderer.Render(run, &sr);
+    Check(L"F7 两帧均已出图", okr, L"");
+    {
+      const RECT c0 = lay0.cells[0];
+      const int ax0 = (int)c0.left - (int)lay0.widget.left;
+      const int ax1 = (int)c0.right - (int)lay0.widget.left;
+      const int ay0 = (int)c0.top - (int)lay0.widget.top;
+      const int ay1 = (int)c0.bottom - (int)lay0.widget.top;
+      // tol 32：4 DIP 直径的小点，抗锯齿边缘本来就不是纯色；判据的鉴别力来自 idle 恒 0。
+      const int azureIdle = CountNearColor(si, ax0, ay0, ax1, ay1, 10, 132, 255, 32);
+      const int azureRun = CountNearColor(sr, ax0, ay0, ax1, ay1, 10, 132, 255, 32);
+      Row(L"     运行指示点：idle=" + std::to_wstring(azureIdle) + L" run=" +
+          std::to_wstring(azureRun));
+      Check(L"F7 running=false ⇒ 格内没有蓝色指示点", azureIdle == 0,
+            L"n=" + std::to_wstring(azureIdle));
+      Check(L"F7 running=true ⇒ 格内出现蓝色指示点（≥5 像素）", azureRun >= 5,
+            L"n=" + std::to_wstring(azureRun));
+      const std::wstring pf1 = dir + L"\\B7b3-f7-running-idle.png";
+      const std::wstring pf2 = dir + L"\\B7b3-f7-running-on.png";
+      Check(L"F7 对照图已写出", Renderer::SavePng(pf1, si) && Renderer::SavePng(pf2, sr), pf2);
+    }
+
     const std::wstring pv = dir + L"\\B7b2-dots-page0.png";
     const std::wstring pv1 = dir + L"\\B7b2-dots-page1.png";
     const std::wstring pv2 = dir + L"\\B7b2-hover-cell4.png";

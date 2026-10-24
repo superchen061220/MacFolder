@@ -162,6 +162,10 @@ struct Content {
   Rgba hoverRim = MakeRgba(1.0f, 1.0f, 1.0f, 0.16f);
   //   按压（UI-v8 §5.1：`--press-bg` .16）。缩放 .96 另议（见 B7b-2 的"不做"）。
   Rgba pressFill = MakeRgba(1.0f, 1.0f, 1.0f, 0.16f);
+  // ---- B7b-3（F7 / D19）：运行中指示点 ----
+  //   深色档 #0a84ff、浅色档 #0071e3（UI-v8 §11.2）。**不跟随 hover 的透明度**：
+  //   它是状态而非反馈，必须一直清晰（失效条目仍是灰的，那种情况下不画）。
+  Rgba runningDot = MakeRgba(10.0f / 255.0f, 132.0f / 255.0f, 255.0f / 255.0f, 1.0f);
 };
 
 // dark=true ⇒ 现有形态（白字，给"玻璃下面是暗背景"用）；false ⇒ 浅色主题（深字）。
