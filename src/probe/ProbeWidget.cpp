@@ -469,6 +469,25 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"SetExpanded(true) 生效", ch && isExp,
           std::wstring(L"changed=") + (ch ? L"1" : L"0"));
   }
+  // ---- B7b-2（2026-10-24）：悬停接线（鼠标消息 → 命中表 → 渲染输入）----
+  //   像素断言（`--test-render`）只能证明"给了 hoverIndex 会画高光"，
+  //   证明不了"鼠标移上去 hoverIndex 会被填" —— 这里补上后三跳。
+  {
+    const auto& L = widget.layout();
+    const RECT rr = widget.rect();
+    const RECT c1 = L.cells[1];
+    POINT inCell{(c1.left + c1.right) / 2 - rr.left, (c1.top + c1.bottom) / 2 - rr.top};
+    widget.HoverAtForTest(inCell);
+    const int h1 = widget.hoverIndexForTest();
+    // 面板左上角的内边距里（不在任何格子上）⇒ 必须清成 -1
+    POINT margin{L.panel.left + 3 - rr.left, L.panel.top + 3 - rr.top};
+    widget.HoverAtForTest(margin);
+    const int h2 = widget.hoverIndexForTest();
+    Check(L"B7b-2 鼠标移到条目格上 ⇒ hoverIndex 指向该格", h1 == 1,
+          L"hover=" + std::to_wstring(h1));
+    Check(L"B7b-2 鼠标移到面板留白处 ⇒ hoverIndex 清空", h2 == -1,
+          L"hover=" + std::to_wstring(h2));
+  }
   RECT r1 = widget.rect();
   // ---- 2026-10-15：本断言原先把 Down 方向的 324x440 写死 ⇒ 默认方向一改就假红（实测 535x420）。
   //   改为**两条方向无关 / 方向感知**的判据，既更严格也不再绑死某个默认值：

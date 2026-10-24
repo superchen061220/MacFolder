@@ -152,6 +152,16 @@ struct Content {
   Rgba emptyDash = MakeRgba(1.0f, 1.0f, 1.0f, 0.34f);
   Rgba emptyPrimary = MakeRgba(1.0f, 1.0f, 1.0f, 0.90f);
   Rgba emptySecondary = MakeRgba(1.0f, 1.0f, 1.0f, 0.62f);
+  // ---- B7b-2（2026-10-24）：分页圆点 + 悬停/按压 ----
+  //   圆点（UI-v8 §5）：当前页 .90、其余 .32；仅 pageCount>1 时出现。
+  Rgba dotActive = MakeRgba(1.0f, 1.0f, 1.0f, 0.90f);
+  Rgba dotInactive = MakeRgba(1.0f, 1.0f, 1.0f, 0.32f);
+  //   悬停：UI-v8 §5.1 第 4 行明确「条目已在玻璃面板内部，再叠一层半透明底违反 §4 硬规则 1；
+  //   改用**玻璃高光**表达反馈」⇒ 这里是"淡填充 + 1px 内描边"，不是第二层玻璃。
+  Rgba hoverFill = MakeRgba(1.0f, 1.0f, 1.0f, 0.10f);
+  Rgba hoverRim = MakeRgba(1.0f, 1.0f, 1.0f, 0.16f);
+  //   按压（UI-v8 §5.1：`--press-bg` .16）。缩放 .96 另议（见 B7b-2 的"不做"）。
+  Rgba pressFill = MakeRgba(1.0f, 1.0f, 1.0f, 0.16f);
 };
 
 // dark=true ⇒ 现有形态（白字，给"玻璃下面是暗背景"用）；false ⇒ 浅色主题（深字）。

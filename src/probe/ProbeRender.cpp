@@ -775,6 +775,137 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
           Renderer::SavePng(pd, sDark) && Renderer::SavePng(pl, sLight), pl);
   }
 
+  // ================= B7b-2：分页圆点 + 悬停高光 =================
+  //   两件事都曾被"算出来但没画"或"字段预留但没人填"：
+  //     · `LayoutEngine` 从 v1 起就算 `dotCenters`，渲染器**一次都没画过** ⇒ 满员时看不出还有第 2 页；
+  //     · `RenderInput::hoverIndex` 长期是注释里的"预留（B7b 悬停）；本切片忽略"。
+  //   判据都要求**几何**对上（不只是"多了点像素"），否则"画在错误位置"也会绿。
+  Row(L"\n## B7b-2 分页圆点与悬停");
+  {
+    LayoutInput li;
+    li.grid = GridSpec{3, 3};
+    li.itemCount = 20;                 // 20 项 / 每页 9 ⇒ 3 页（dotsVisible 才会为真）
+    li.anchor = MakeRect(200, 200, ScaleDipLocal(96, 96), ScaleDipLocal(96, 96));
+    li.workArea = MakeRect(0, 0, ScaleDipLocal(1920, 96), ScaleDipLocal(1080, 96));
+    li.dpi = 96;
+    li.currentPage = 0;
+    const LayoutResult lay0 = LayoutEngine::Compute(li);
+    li.currentPage = 1;
+    const LayoutResult lay1 = LayoutEngine::Compute(li);
+    Check(L"B7b-2 20 项 ⇒ 3 页且圆点可见",
+          lay0.ok && lay0.pageCount == 3 && lay0.dotsVisible && lay0.dotCount == 3,
+          L"pageCount=" + std::to_wstring(lay0.pageCount) +
+              L" dots=" + std::to_wstring(lay0.dotCount));
+
+    auto build = [&](const LayoutResult& lay) {
+      RenderInput in;
+      in.layout = lay;
+      in.dpi = 96;
+      in.collapsed = false;
+      in.expandProgress = 1.0;
+      in.viewportOverride = lay.widget;
+      for (int i = 0; i < lay.itemsOnPage && i < (int)icons.size(); ++i) {
+        RenderItem it;
+        it.name = icons[(size_t)i].name;
+        it.iconPng = icons[(size_t)i].png;
+        it.missing = icons[(size_t)i].missing;
+        in.items.push_back(it);
+      }
+      return in;
+    };
+
+    RenderSurface s0, s1;
+    const bool ok0 = renderer.Render(build(lay0), &s0);
+    const bool ok1 = ok0 ? renderer.Render(build(lay1), &s1) : false;
+    Check(L"B7b-2 两页均已出图", ok1, L"");
+
+    // 圆点带 = 面板底部 18 DIP 区域（区域高 18 / bottom 2，见 UI-v8 §5）
+    // 圆点带 = **真实的下留白**（M 高）。B7b-2 起圆点就画在这条留白里
+    //   （正方形面板没有 UI-v8 那条 18 DIP 圆点带 —— 见 LayoutEngine 的同名注释）。
+    const int bandTop = (int)lay0.panel.bottom - lay0.cellMarginYPx;
+    // ⚠ 全程在位图坐标里扫描：`panel` 是**屏幕坐标**，而 `RenderSurface` 是窗口位图。
+    //   第一版把两者混在一个循环里（`y < s.h` 却拿屏幕 y 起步）⇒ 一个像素都没扫到、
+    //   最亮点返回 (-1,-1)，三条断言当场假红。坐标空间必须显式换算一次。
+    const int bandX0 = (int)lay0.panel.left - (int)lay0.widget.left;
+    const int bandX1 = (int)lay0.panel.right - (int)lay0.widget.left;
+    const int bandY0 = std::max(0, bandTop - (int)lay0.widget.top);
+    double lastLum = -1.0;   // 最亮点的亮度（破坏模式实测：没有圆点时最亮点只有玻璃边 ~150）
+    auto brightestInDotBand = [&](const RenderSurface& s) -> POINT {
+      POINT best{-1, -1};
+      double bestLum = -1.0;
+      for (int y = bandY0; y < s.h; ++y) {
+        for (int x = bandX0; x < std::min(s.w, bandX1); ++x) {
+          const uint8_t* p = s.Px(x, y);
+          const double lum = 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+          if (lum > bestLum) {
+            bestLum = lum;
+            best = POINT{x, y};
+          }
+        }
+      }
+      lastLum = bestLum;
+      return best;
+    };
+    const POINT b0 = brightestInDotBand(s0);
+    const POINT b1 = brightestInDotBand(s1);
+    // 位图坐标 = 屏幕坐标 − 窗口原点
+    const int want0x = (int)lay0.dotCenters[0].x - (int)lay0.widget.left;
+    const int want1x = (int)lay1.dotCenters[1].x - (int)lay1.widget.left;
+    const int wantY = (int)lay0.dotCenters[0].y - (int)lay0.widget.top;
+    Row(L"     第 0 页最亮点=(" + std::to_wstring(b0.x) + L"," + std::to_wstring(b0.y) +
+        L") 期望 x=" + std::to_wstring(want0x) + L"," + std::to_wstring(wantY) +
+        L" · 第 1 页最亮点=(" + std::to_wstring(b1.x) + L"," + std::to_wstring(b1.y) +
+        L") 期望 x=" + std::to_wstring(want1x));
+    Check(L"B7b-2 第 0 页：活动圆点画在 dotCenters[0]（x 误差 ≤3px）",
+          b0.x >= 0 && std::abs(b0.x - want0x) <= 3, L"x=" + std::to_wstring(b0.x));
+    Check(L"B7b-2 第 1 页：活动圆点移到 dotCenters[1]（x 误差 ≤3px）",
+          b1.x >= 0 && std::abs(b1.x - want1x) <= 3, L"x=" + std::to_wstring(b1.x));
+    // 光有 y 位置不够：破坏模式实测"不画圆点"时，带里最亮的仍是玻璃边（y 恰好也落在 ±3 内）⇒ 假绿。
+    //   再加一条亮度判据：活动圆点是 .90 白，玻璃边远达不到 200。
+    Check(L"B7b-2 圆点画在 dotCenters 的 y 上（误差 ≤3px）且足够亮（>200）",
+          b0.y >= 0 && std::abs(b0.y - wantY) <= 3 && lastLum > 200.0,
+          L"y=" + std::to_wstring(b0.y) + L" lum=" + std::to_wstring((int)lastLum));
+
+    // ---- 悬停：只翻 hoverIndex，高光必须出现在**该格**内，且不许溢出到别的格 ----
+    RenderInput plain = build(lay0);
+    RenderInput hover = build(lay0);
+    hover.hoverIndex = 4;                 // 中间格，四周都有邻居，最容易看出越界
+    RenderSurface sp, sh;
+    const bool okp = ok0 && renderer.Render(plain, &sp);
+    const bool okh = okp && renderer.Render(hover, &sh);
+    Check(L"B7b-2 悬停两帧均已出图", okh, L"");
+    long long diffInside = 0, diffOutside = 0;
+    const RECT c4 = lay0.cells[4];
+    if (okh && sp.w == sh.w && sp.h == sh.h) {
+      for (size_t i = 0; i + 3 < sp.bgra.size(); i += 4) {
+        const int px = (int)(i / 4) % sp.w + lay0.widget.left;
+        const int py = (int)(i / 4) / sp.w + lay0.widget.top;
+        const bool same = sp.bgra[i] == sh.bgra[i] && sp.bgra[i + 1] == sh.bgra[i + 1] &&
+                          sp.bgra[i + 2] == sh.bgra[i + 2] && sp.bgra[i + 3] == sh.bgra[i + 3];
+        if (same) continue;
+        if (px >= c4.left - 1 && px <= c4.right + 1 && py >= c4.top - 1 && py <= c4.bottom + 1) {
+          ++diffInside;
+        } else {
+          ++diffOutside;
+        }
+      }
+    }
+    Row(L"     悬停格内差异=" + std::to_wstring(diffInside) + L" 格外交差异=" +
+        std::to_wstring(diffOutside));
+    Check(L"B7b-2 悬停高光必须画出来（格内差异 ≥500 像素）", diffInside >= 500,
+          L"n=" + std::to_wstring(diffInside));
+    Check(L"B7b-2 悬停高光不许溢出到其它格（格外交差异 ≤2）", diffOutside <= 2,
+          L"n=" + std::to_wstring(diffOutside));
+
+    const std::wstring pv = dir + L"\\B7b2-dots-page0.png";
+    const std::wstring pv1 = dir + L"\\B7b2-dots-page1.png";
+    const std::wstring pv2 = dir + L"\\B7b2-hover-cell4.png";
+    Check(L"B7b-2 圆点/悬停对照图已写出",
+          Renderer::SavePng(pv, s0) && Renderer::SavePng(pv1, s1) && Renderer::SavePng(pv2, sh),
+          pv2);
+  }
+
+  Row(L"\n## B7a-2 背板合成");
   Row(L"\n## B7a-2 背板合成");
   {
     LayoutInput li;

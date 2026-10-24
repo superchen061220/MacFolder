@@ -1929,6 +1929,25 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const float cellX = (float)(cell.left - origin.left);
       const float cellY = (float)(cell.top - origin.top);
 
+      // ---- B7b-2（2026-10-24）：悬停 / 按压反馈 ----
+      //   口径取自 UI-v8 §5.1 第 4 行：**不做第二层玻璃**（违反 §4 硬规则 1），
+      //   改用"淡填充 + 1px 内描边"表达高光。画在图标之前 ⇒ 天然是条目内容的底。
+      //   ⚠ 只画**展开态**（本分支）；收起态块不做条目级反馈（块本身是整体按下/拖动对象）。
+      if (i == in.pressIndex || i == in.hoverIndex) {
+        const bool pressed = (i == in.pressIndex);
+        const theme::Rgba& fill = pressed ? pale.pressFill : pale.hoverFill;
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+            RectF(cellX + vl, cellY + vt, cellX + vl + (cell.right - cell.left),
+                  cellY + vt + (cell.bottom - cell.top)),
+            (float)kTileRadiusDip * scale, (float)kTileRadiusDip * scale);
+        brush->SetColor(paleCol(fill, fill.a));
+        rt->FillRoundedRectangle(rr, brush.Get());
+        if (!pressed) {
+          brush->SetColor(paleCol(pale.hoverRim, pale.hoverRim.a));
+          rt->DrawRoundedRectangle(rr, brush.Get(), 1.0f);
+        }
+      }
+
       const RenderItem& it = in.items[(size_t)i];
       const float ix = cellX + iconOffX;
       const float iy = cellY + iconOffY;
@@ -2014,6 +2033,24 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout, brush.Get());
 
         }
+      }
+    }
+
+    // ================= B7b-2：分页圆点 =================
+    //   布局层（LayoutEngine::Compute）一直在算 `dotCenters`（UI-v8 §5：直径 6 DIP / 间距 8 /
+    //   区域高 18 / bottom 2），但**渲染器从来没画过** ⇒ 满员时用户根本看不出还有第 2 页。
+    //   口径：当前页 ×1.15，其余 .32；只在**完全展开的静止态**画 —— 形变期画会跟着目标矩形
+    //   浮在缩小的窗口里（那时 layout 是终态，不是当前容器）。
+    if (in.expandProgress >= 0.999 && in.layout.dotsVisible && in.layout.dotCount > 1) {
+      const float r0 = (float)in.layout.dotRadiusDip * scale;
+      for (int i = 0; i < in.layout.dotCount && i < 20; ++i) {
+        const bool active = (i == in.layout.page);
+        const float r = r0 * (active ? 1.15f : 1.0f);
+        const float cx = (float)(in.layout.dotCenters[i].x - origin.left) + vl;
+        const float cy = (float)(in.layout.dotCenters[i].y - origin.top) + vt;
+        const theme::Rgba& col = active ? pale.dotActive : pale.dotInactive;
+        brush->SetColor(paleCol(col, col.a));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush.Get());
       }
     }
 

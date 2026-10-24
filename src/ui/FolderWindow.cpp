@@ -527,6 +527,34 @@ bool SystemPrefersDarkApps() {
   return v == 0;  // 1 = 应用用浅色 ⇒ 内容要深字
 }
 
+// ---- B7b-2（2026-10-24）：悬停 / 按压 ----
+//   为什么用**命中表**而不是自己算格子：展开态的格子矩形只有 LayoutEngine 知道，
+//   而 `HitTestPart` 已经承担了「动画期只认当前玻璃」「圆角/面板口径」这些既有语义。
+//   自己再算一遍 = 两处必然分叉（KI-102 同族）。
+void FolderWindow::UpdateHover(POINT clientPt) {
+  if (!hwnd_ || !expanded_ || drag_.active || idrag_.active) return;
+  POINT p = clientPt;
+  ClientToScreen(hwnd_, &p);
+  int idx = -1;
+  const HitPart part = HitTestPart(p, &idx);
+  const int want = (part == HitPart::Cell) ? idx : -1;
+  if (want == hoverIndex_) return;
+  hoverIndex_ = want;
+  if (!trackingLeave_) {
+    // 只在"进入"时注册一次 TME_LEAVE：否则每帧一条，WM_MOUSELEAVE 会刷爆消息队列
+    TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+    if (TrackMouseEvent(&tme)) trackingLeave_ = true;
+  }
+  RelayoutAndRedraw();   // ULW 只有"重画"才会把高光送上去（没有局部失效机制）
+}
+
+void FolderWindow::ClearHoverAndPress() {
+  if (hoverIndex_ < 0 && pressIndex_ < 0) return;
+  hoverIndex_ = -1;
+  pressIndex_ = -1;
+  RelayoutAndRedraw();
+}
+
 void FolderWindow::SetThemeMode(const std::wstring& mode) {
   // 三档之外的值（含空串）按 auto：与 ConfigStore 的白名单口径一致（那边已把非法值回落成 auto）
   bool dark;
@@ -709,6 +737,9 @@ void FolderWindow::StopBackdropCapture() {
 
 bool FolderWindow::SetExpanded(bool on) {
   if (expanded_ == on) return false;
+  // B7b-2：状态切换先清悬停/按压（收起后条目不存在；展开后鼠标位置也已换坐标系）
+  hoverIndex_ = -1;
+  pressIndex_ = -1;
   const RECT beforeRect = rect();   // B7a-2：展开前窗口（行程包围盒要用）
   expanded_ = on;
   // 状态切换时取消挂起的"折射强度重建"（收起后不应再抓帧）。
@@ -782,6 +813,9 @@ bool FolderWindow::SetPage(int page) {
   if (p == currentPage_) return false;
   currentPage_ = p;
   focusedCell_ = -1;
+  // B7b-2：翻页后格子已经换了一批 ⇒ 悬停/按压索引失效（不清会高亮到同名格号的另一条）
+  hoverIndex_ = -1;
+  pressIndex_ = -1;
   // ---- 2026-10-21：生长/收缩中翻页，先把生长**落定** ----
   //   否则 `Start(Page)` 改掉 kind 之后，`RelayoutAndRedraw` 不再走 AnimatedWidgetRect，
   //   窗口会被直接设成"当前状态的终态包围盒"（展开→275×275、收起→95×95）——
@@ -1604,6 +1638,9 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.glassStrength = (float)glassStrength_;
   in.backdropBlur = (float)backdropBlur_;   // D67
   in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
+  // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
+  in.hoverIndex = expanded_ ? hoverIndex_ : -1;
+  in.pressIndex = expanded_ ? pressIndex_ : -1;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -1778,6 +1815,9 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.glassStrength = (float)glassStrength_;
   in.backdropBlur = (float)backdropBlur_;   // D67
   in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
+  // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
+  in.hoverIndex = expanded_ ? hoverIndex_ : -1;
+  in.pressIndex = expanded_ ? pressIndex_ : -1;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -2309,9 +2349,13 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       } else if (part == HitPart::Cell) {
         focusedCell_ = cell;
         lastActivated_ = cell;
+        // B7b-2：按压反馈（按下期间该格画 pressFill；松手/取消由 ClearHoverAndPress 清）
+        pressIndex_ = cell;
+        hoverIndex_ = cell;
         // ---- B5：条目格按下 = 内部排序的拖动候选（设计-v6 §7.9：不走 OLE，更跟手）----
         //   为什么不用图标块那条 drag_：那条是"搬窗口"，语义完全不同，共用会把两件事混起来。
         BeginInternalDrag(cell);
+        RelayoutAndRedraw();   // 让"按下"这一帧就亮起来（ULW 没有局部失效）
         Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5 键盘路径）");
       } else if (part == HitPart::Panel) {
         // 面板空白处单击 —— 设计-v4 §3 未定义动作，保持"不收起"（避免误触收起）。
@@ -2344,6 +2388,15 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
+    case WM_MOUSELEAVE:
+      // B7b-2：鼠标离开窗口 ⇒ 悬停高光必须消失（没有这条，高光会粘在最后一个格子上）
+      trackingLeave_ = false;
+      if (!drag_.active && !idrag_.active && hoverIndex_ >= 0) {
+        hoverIndex_ = -1;
+        RelayoutAndRedraw();
+      }
+      return 0;
+
     case WM_MOUSEMOVE: {
       // ---- B5：内部排序期间只更新插入位，不动窗口位置 ----
       if (idrag_.active) {
@@ -2352,7 +2405,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         UpdateInternalDrag(pt);
         return 0;
       }
-      if (!drag_.active) break;
+      if (!drag_.active) {
+        // B7b-2：非拖动态 ⇒ 更新悬停高光，然后照原样交给 DefWindowProc
+        UpdateHover(POINT{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
+        break;
+      }
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ClientToScreen(hwnd_, &pt);
       const int dx = pt.x - drag_.startScreen.x;
@@ -2381,6 +2438,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONUP: {
+      // B7b-2：松手即撤按压反馈（先撤再走各条语义，避免"提交排序"那条路径提前 return）
+      if (pressIndex_ >= 0) {
+        pressIndex_ = -1;
+        RelayoutAndRedraw();
+      }
       // ---- B5：内部拖动结束 —— 落点决定新顺序，改了顺序就落盘并记撤销 ----
       if (idrag_.active) {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};

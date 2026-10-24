@@ -125,6 +125,15 @@ class FolderWindow {
   int page() const { return currentPage_; }
   int pageCount() const { return layout_.pageCount; }
 
+  // ---- B7b-2（2026-10-24）：悬停 / 按压（只读探针接口）----
+  //   产品侧由 WM_MOUSEMOVE / WM_LBUTTONDOWN/UP / WM_MOUSELEAVE 驱动，渲染器只负责画。
+  //   为什么给探针读：悬停是"鼠标消息 → 命中表 → 渲染输入"三跳，任何一跳漏了都看不出来
+  //   （像素断言能证明"画了高光"，但证明不了"鼠标移上去会亮"）。
+  int hoverIndexForTest() const { return hoverIndex_; }
+  int pressIndexForTest() const { return pressIndex_; }
+  // 探针直接喂一个**客户区坐标**（避免夹具自己算屏幕坐标，坐标系弄错会假红/假绿）
+  void HoverAtForTest(POINT clientPt) { UpdateHover(clientPt); }
+
   // 命中测试（设计-v4 §7.6：自绘命中表，不用子窗口）
   enum class HitPart { None, IconTile, Panel, Cell };
   // ⚠ 2026-10-18（KI-187）：**布局口径** —— 认出"落在玻璃形状上"，**不**据「窗口矩形」判定。
@@ -503,6 +512,12 @@ class FolderWindow {
   double veilStrength_ = 0.5;    // G4：settings.veilStrength（白纱权重系数）
   double backdropBlur_ = 0.6;    // settings.backdropBlur（0–1，D67）
   bool contentDark_ = true;      // B7b-1：settings.theme 解析后的内容色档（true = 深色档/白字）
+  // ---- B7b-2：悬停/按压状态（-1 = 无）----
+  int hoverIndex_ = -1;
+  int pressIndex_ = -1;
+  bool trackingLeave_ = false;   // 已投递 TrackMouseEvent(TME_LEAVE)
+  void UpdateHover(POINT clientPt);   // 由 WM_MOUSEMOVE / 探针调用（客户区坐标）
+  void ClearHoverAndPress();          // 收起、开始拖动、失焦时清
   bool prewarmOnly_ = false;     // 启动预热：拿到首帧后背板即退订（不常驻抓帧）
   bool prewarmTried_ = false;
   RECT prewarmPanelRect_{};      // 预热时的面板几何；变了就允许再预热

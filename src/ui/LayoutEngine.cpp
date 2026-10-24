@@ -371,15 +371,27 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
     out.cellCount = i + 1;
   }
 
-  // ---- 分页圆点（UI-v3 §5：6 DIP / 间距 8 / 区域高 18 / bottom 2；仅页数>1）----
+  // ---- 分页圆点（UI-v8 §5：直径 6 / 间距 8；仅 pageCount>1）----
+  //   ⚠ 2026-10-24（B7b-2）：**纵坐标不能沿用 UI-v8 的「底部留白 10 + 圆点区 18」**。
+  //     那条公式属于"面板底留 28 DIP"的版式；而本产品 D32 起面板是**正方形**
+  //     （2M + rows×S），底部只有 M（≈8–10px）的留白 —— 18px 的圆点带**根本不存在**。
+  //     圆点从 v1 起就算好了却**从没被画过**，所以这个几何缺口一直没人发现：
+  //     按原公式画，三个圆点会正好压在最后一行格子的下沿上。
+  //   ⇒ 改为落在**真实的下留白**里：圆心 = panel.bottom − M/2，半径夹到 (M−1)/2
+  //     （既不碰格子也不溢出面板）。M ≥ 7 时仍是规格里的 6px 直径。
   out.dotsVisible = (out.pageCount > 1);
   if (out.dotsVisible) {
     const double ds = Scale((double)kDotsSizeDip, in.dpi);
     const double dg = Scale((double)kDotsGapDip, in.dpi);
     const double totalW = out.pageCount * ds + (out.pageCount - 1) * dg;
     const double cx0 = (panel.l + panel.r) / 2.0 - totalW / 2.0 + ds / 2.0;
-    const double cy = panel.b - Scale((double)kDotsBottomDip, in.dpi) - Scale((double)kDotsBandDip, in.dpi) / 2.0;
-    out.dotRadiusDip = kDotsSizeDip / 2.0;
+    const double bottomMargin = (double)out.cellMarginYPx;
+    const double cy = panel.b - bottomMargin / 2.0;
+    // 半径（px）→ 夹到留白内 → 折回 DIP（`dotRadiusDip` 的语义保持"由渲染器乘 scale"）
+    double rpx = Scale(kDotsSizeDip / 2.0, in.dpi);
+    const double maxRpx = (bottomMargin - 1.0) / 2.0;
+    if (rpx > maxRpx) rpx = (maxRpx > 0.5 ? maxRpx : 0.5);
+    out.dotRadiusDip = rpx * 96.0 / (double)(in.dpi ? in.dpi : 96);
     out.dotCount = out.pageCount;
     for (int i = 0; i < out.pageCount && i < 20; ++i) {
       out.dotCenters[i].x = (LONG)std::floor(cx0 + i * (ds + dg) + 0.5);
