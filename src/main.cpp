@@ -746,9 +746,15 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
     ApplyAutostart(app.store);
   }
 
-  // 迁移（KI-032）：备份已在 Load 里做好，这里把 schema 2 写回
-  if (app.store.migratedFromV1()) {
-    mf::Log::Info(L"schema 1→2 迁移：备份 " + app.store.migrationBackupPath() + L"，写回 schema 2");
+  // 迁移（KI-032 / D73）：备份已在 Load 里做好（仅 1→2 有备份），这里把 schema 3 写回
+  if (app.store.migratedFromV1() || app.store.migratedFromV2()) {
+    if (app.store.migratedFromV1()) {
+      mf::Log::Info(L"schema 1→2 迁移：备份 " + app.store.migrationBackupPath() +
+                    L"，写回 schema 3");
+    }
+    if (app.store.migratedFromV2()) {
+      mf::Log::Info(L"schema 2→3 迁移：settings.theme 已归正为 dark，写回 schema 3");
+    }
     Persist(&app, L"schema 迁移写回");
   }
 
