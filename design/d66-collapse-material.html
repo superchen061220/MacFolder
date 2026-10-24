@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>D66 · 收起端材质对照</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 28px 32px 40px;
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: #f4f5f7; color: #1b1f27;
+  }
+  h1 { font-size: 19px; margin: 0 0 6px; letter-spacing: .2px; }
+  .sub { color: #5d6675; font-size: 13px; margin-bottom: 22px; }
+  .grid { display: flex; gap: 18px; flex-wrap: wrap; }
+  .card {
+    background: #fff; border: 1px solid #e3e6ec; border-radius: 14px;
+    padding: 14px 16px 16px; box-shadow: 0 1px 2px rgba(16,24,40,.04);
+  }
+  .card h2 { font-size: 13px; margin: 0 0 2px; font-weight: 650; }
+  .card .meta { font-size: 11.5px; color: #6b7482; margin-bottom: 10px; font-variant-numeric: tabular-nums; }
+  .stage { display: grid; gap: 10px; }
+  .on-light, .on-dark {
+    border-radius: 10px; position: relative; overflow: hidden;
+    width: 250px; height: 290px;
+  }
+  .on-light { background: linear-gradient(135deg, #dfe9f3, #f7f3ea); }
+  .on-dark  { background: linear-gradient(135deg, #1d2530, #2b2430); }
+  img {
+    position: absolute; left: 50%; top: 50%;
+    transform-origin: center; image-rendering: auto;
+  }
+  table { border-collapse: collapse; margin-top: 26px; font-variant-numeric: tabular-nums; }
+  th, td { border-bottom: 1px solid #e6e9ef; padding: 7px 14px 7px 0; text-align: left; font-size: 13px; }
+  th { color: #5d6675; font-weight: 600; font-size: 12px; }
+  td.num { font-family: ui-monospace, Consolas, monospace; }
+  .ok { color: #16794a; font-weight: 600; }
+  .warn { color: #a4510b; }
+  .note { margin-top: 22px; color: #4e5766; font-size: 12.5px; max-width: 980px; }
+  .note b { color: #1b1f27; }
+</style>
+</head>
+<body>
+<h1>D66 · 收起端材质对照（同一份渲染器，浅底/深底各一遍）</h1>
+<div class="sub">四帧都由 <code>--dump-widget</code> 出图：展开态 / 展开起点 p=0.02 / 收起末段 p=0.99 / 静止收起 p=1。浅底与深底各一遍，用来看“到底还透不透”。</div>
+
+<div class="grid" id="grid"></div>
+
+<table>
+  <tr><th>帧</th><th>平均 alpha</th><th>预乘 RGB</th><th>结论</th></tr>
+  <tr><td>展开态（面板）</td><td class="num">—</td><td class="num">—</td><td>基准：透明玻璃</td></tr>
+  <tr><td>展开起点 p=0.02</td><td class="num">138.0</td><td class="num">222.6, 213.4, 207.9</td><td class="ok">与静止收起一致</td></tr>
+  <tr><td>收起末段 p=0.99</td><td class="num">144.1</td><td class="num">222.5, 213.4, 207.2</td><td class="ok">差 2.5%</td></tr>
+  <tr><td>静止收起 p=1.00</td><td class="num">137.7</td><td class="num">223.5, 214.4, 209.0</td><td class="ok">终点</td></tr>
+  <tr><td>修复前的收起块</td><td class="num">245.3</td><td class="num">138.2, 135.6, 131.2</td><td class="warn">几乎不透明（变黑）</td></tr>
+</table>
+
+<div class="note">
+  <b>怎么读：</b>alpha 是“这块玻璃有多不透”：245 ≈ 实心灰块，138 ≈ 半透明玻璃。预乘 RGB 三者相差 ≤2 个灰阶，
+  说明末段与终点是<b>同一种材质、同一个透明度</b>，所以最后一帧不会再“换脸”。<br>
+  <b>还剩下的：</b>形变中段仍是“把面板那张大玻璃贴图裁到当前容器”，收缩时边缘质感会被裁掉（KI-214，连续、不是跳变）。
+</div>
+
+<script>
+const frames = [
+  { t: '展开态',           m: '面板 · 275×275',    f: '_d66c/widget-backdrop.png',     z: 0.86 },
+  { t: '展开起点 p=0.02',  m: 'blockPass · 97×98', f: '_d66c/widget-expand-head.png',  z: 2.6 },
+  { t: '收起末段 p=0.99',  m: '形变路径 · 97×98',  f: '_d66c/widget-collapse-tail.png', z: 2.6 },
+  { t: '静止收起 p=1.00',  m: '静止路径 · 95×95',  f: '_d66c/widget-collapsed.png',    z: 2.6 },
+];
+const grid = document.getElementById('grid');
+for (const fr of frames) {
+  const el = document.createElement('div');
+  el.className = 'card';
+  el.innerHTML = `
+    <h2>${fr.t}</h2>
+    <div class="meta">${fr.m} · ${fr.z}×</div>
+    <div class="stage">
+      <div class="on-light"><img src="${fr.f}" alt="" style="transform:translate(-50%,-50%) scale(${fr.z})"></div>
+      <div class="on-dark"><img src="${fr.f}" alt="" style="transform:translate(-50%,-50%) scale(${fr.z})"></div>
+    </div>`;
+  grid.appendChild(el);
+}
+</script>
+</body>
+</html>

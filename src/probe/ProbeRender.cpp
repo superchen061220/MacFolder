@@ -23,9 +23,11 @@
 #include "common/Util.h"
 #include "probe/Probes.h"
 #include "shell/IconService.h"
+#include "ui/GlassShader.h"
 #include "ui/LayoutEngine.h"
 #include "ui/Material.h"
 #include "ui/Renderer.h"
+#include "ui/Theme.h"
 
 namespace mf {
 namespace {
@@ -389,6 +391,8 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
     {
       const int cx = (want.left + want.right) / 2;
       const int cy = (want.top + want.bottom) / 2;
+      // 2026-10-22：本轮试过"中心近乎全透"（用户要"不要白色底"），随纯 alpha 方案一并回退。
+      //   原因与去处见 `theme::Tint::baseAlpha` 注释：那种观感要靠 GPU 折射撑，不是削 alpha。
       Check(L"中心像素不透明且 alpha 合理", s.InBounds(cx, cy) && s.AlphaAt(cx, cy) >= 40,
             L"alpha=" + std::to_wstring(s.AlphaAt(cx, cy)));
     }
@@ -479,6 +483,37 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       Check(L"12 项时 `9+` 角标出现（角标区比对照区亮）", badgeMean > ctrlMean + 8.0,
             L"角标区均值=" + std::to_wstring((int)badgeMean) + L" 对照区均值=" +
                 std::to_wstring((int)ctrlMean));
+      // ---- D66（2026-10-22）：收起块必须是**玻璃**，不能退回"不透明瓦片" ----
+      //   用户实测（截图）：「展开是透明玻璃，收起后整块变成不透明、变黑」。
+      //   机理：收起端原来画的是预热 blur 背板 + Rgba(16,17,22,.24→.10) 深色渐变 + 白纱，
+      //   与面板的 ComposeGlass 不是同一种材质 ⇒ p≥0.999 切静止路径时整套互换。
+      //   判据用**区间**（两侧都要判）：
+      //     · 下限：必须"看得出是一个块"（不是全透的空框）；
+      //     · 上限：必须"透得过去"（旧路径在没有背板时接近全透、有背板时接近全不透，
+      //       而玻璃的 alpha 落在 ~0.5 这一档）。
+      //   ⚠ 量的是**块的上半部**（避开下方标签），且只统计 a>8 的像素。
+      {
+        const int ax = want.left + 6, ay = want.top + 6;
+        const int aw = (want.right - want.left) - 12;
+        const int ah = (int)((double)(want.bottom - want.top) * 0.55);
+        long long sum = 0;
+        int cnt = 0;
+        for (int y = ay; y < ay + ah && y < s.h; ++y) {
+          for (int x = ax; x < ax + aw && x < s.w; ++x) {
+            const int a = s.bgra[((size_t)y * (size_t)s.w + (size_t)x) * 4 + 3];
+            if (a > 8) {
+              sum += a;
+              ++cnt;
+            }
+          }
+        }
+        const double ma = (cnt > 0) ? (double)sum / (double)cnt : 0.0;
+        Check(L"D66 收起块是玻璃（内部平均 alpha 落在 110–230，既非「全透」也非「不透明瓦片」）",
+              cnt > 200 && ma >= 110.0 && ma <= 230.0,
+              L"平均 alpha=" + std::to_wstring((int)(ma + 0.5)) + L" 采样=" +
+                  std::to_wstring(cnt) +
+                  L"（上限 230：旧叠层实测 ≈245 = 不透明；下限 110：不许退化成空框）");
+      }
     }
   }
 
@@ -564,6 +599,50 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
   // ---- B7a-2 背板（合成输入；不抓屏）----
   //   判据：① 容器中心从"深色 tint"变成"品红 tint"；② 四角仍透明（圆角裁剪生效）；
   //   ③ 不给背板时与旧行为一致（中心仍是深色）。用**纯色合成图**，避免依赖真实桌面。
+  // ---- iOS 26（2026-10-22）：玻璃对背景明暗的自适应 ----
+  //   用户上报「玻璃效果在暗处变黑」。根因有两条，都有断言守：
+  //     ① 抓帧侧 HDR 线性值没做 linear→sRGB ⇒ 暗部塌黑（`--test-capture` 的四条解码断言）；
+  //     ② 材质侧原先只做**单向**压暗 ⇒ 暗色壁纸下玻璃=黑，面板失去边界（本节）。
+  //   这里用纯色合成背板直接测 GlassShader，不需要窗口/桌面。
+  Row(L"\n## iOS 26 玻璃：背景明暗自适应");
+  {
+    const theme::GlassLook look = theme::DefaultLook();
+    auto centerLuma = [&](int v) -> double {
+      const int W = 120, H = 120;
+      std::vector<uint8_t> bg((size_t)W * (size_t)H * 4, 0);
+      for (size_t i = 0; i < bg.size(); i += 4) {
+        bg[i + 0] = bg[i + 1] = bg[i + 2] = (uint8_t)v;
+        bg[i + 3] = 255;
+      }
+      BackdropView bv;
+      bv.bgra = bg.data();
+      bv.w = W;
+      bv.h = H;
+      bv.stride = W * 4;
+      bv.screenRect = RECT{0, 0, W, H};
+      PlateSpec spec;
+      spec.w = W;
+      spec.h = H;
+      spec.panelScreen = RECT{0, 0, W, H};
+      spec.radiusPx = 24.0f;
+      spec.scale = 1.0f;
+      spec.look = look;
+      std::vector<uint8_t> out;
+      if (!ComposeGlass(bv, spec, &out) || out.size() < bg.size()) return -1.0;
+      const uint8_t* p = out.data() + ((size_t)(H / 2) * (size_t)W + (size_t)(W / 2)) * 4;
+      return 0.2126 * p[2] + 0.7152 * p[1] + 0.0722 * p[0];
+    };
+    const double dark = centerLuma(18);     // 近黑壁纸
+    const double bright = centerLuma(235);  // 亮壁纸
+    Check(L"暗背景：玻璃不许塌成黑（中心亮度 > 60）", dark > 60.0,
+          L"lum=" + std::to_wstring((int)dark) +
+              L"（背景 18。破坏性验证实测：关掉抬升分支只有 42 ⇒ 阈值取 60，两侧余量都够）");
+    Check(L"亮背景：玻璃必须比背景压暗（保白字可读）", bright < 235.0 * 0.92,
+          L"lum=" + std::to_wstring((int)bright) + L"（背景 235）");
+    Check(L"明暗自适应方向正确（暗处抬升、亮处压暗）", dark > 60.0 && bright < 216.0,
+          L"dark=" + std::to_wstring((int)dark) + L" bright=" + std::to_wstring((int)bright));
+  }
+
   Row(L"\n## B7a-2 背板合成");
   {
     LayoutInput li;
@@ -615,9 +694,20 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       Check(L"B7a-2 背板：中心被背板染色（品红透出）", reddish,
             L"rgb=(" + std::to_wstring(p1[2]) + L"," + std::to_wstring(p1[1]) + L"," +
                 std::to_wstring(p1[0]) + L")");
-      Check(L"B7a-2 背板：不给背板时中心仍为深色 tint", p0[2] < 80 && p0[1] < 80 && p0[0] < 80,
+      // ---- iOS 26（2026-10-22）：判据从"深色 tint"改成"中性玻璃" ----
+      //   旧合同锁的是旧材质的字面值（rgba(16,17,22,.30) 压暗后 <80）。全盘重做后
+      //   保底玻璃是**浅色中性**的（D62 口径），字面值必然变。
+      //   但这条断言的**意图**仍然有效且重要：没有背板时，画面里不能出现背板内容
+      //   （否则说明抓帧/背板接线串了）。故改为断言"三个通道接近（无色偏）+ 不透明"，
+      //   再加一条"绝不可能是品红"，比原来的阈值更能表达意图。
+      const int spread = (p0[2] > p0[1] ? p0[2] - p0[1] : p0[1] - p0[2]) +
+                         (p0[1] > p0[0] ? p0[1] - p0[0] : p0[0] - p0[1]);
+      // 2026-10-22：曾改成「中心近乎全透」以配合"不要白色底"，**已回退** ——
+      //   纯 alpha 方案里中心必须有底色，否则面板等于没有材质（真正的透明折射归 GPU 链路）。
+      Check(L"B7a-2 背板：不给背板时是中性玻璃（无色偏、不透出背板）",
+            spread < 24 && p0[2] > 60 && p0[2] < 220,
             L"rgb=(" + std::to_wstring(p0[2]) + L"," + std::to_wstring(p0[1]) + L"," +
-                std::to_wstring(p0[0]) + L")");
+                std::to_wstring(p0[0]) + L") 通道差和=" + std::to_wstring(spread));
       // 四角：背板是方的，但容器是圆角 ⇒ 角点必须仍然透明
       const bool cornersClear =
           withBd.AlphaAt(lay.panel.left - lay.widget.left, lay.panel.top - lay.widget.top) == 0 &&
@@ -875,20 +965,51 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
           Check(L"C Apple 试验：顶缘方向性高光（边缘比内侧亮）", rim > inner + 2.0,
                 L"rim=" + std::to_wstring((int)rim) + L" inner=" +
                     std::to_wstring((int)inner));
-          double sumA = 0, sumD = 0;
-          long long n = 0;
+          // ---- iOS 26（2026-10-22）：原「Apple 风格比默认更暗」的 A/B **作废** ----
+          //   两种 glassStyle 已合并到同一条逐像素玻璃层（GlassShader），差异不再存在：
+          //   断言"A 比 D 暗"变成恒假，"A 等于 D"又是恒真（同义反复，KI-092 同族）。
+          //   改为守**真正会被改坏的性质**：玻璃必须**保留背板的色度**。
+          //   ⚠ 这条不是凑数：首轮出图就是被自己抓到的 —— 白纱调厚（0.14/0.07）把中心
+          //     洗成奶白，色度塌掉，观感从"玻璃"退化成"磨砂塑料"。背板是品红高对比图，
+          //     中心色度（最大通道 − 最小通道）必须保持很大。
+          //   ⚠ 判据必须是**相对**的：这张对照图本身就很灰（实测背板色度只有 ~25），
+          //     写死"色度 > 60"会直接判红（我第一版就是这么错的）。改为与背板自身比。
+          double sumChroma = 0.0;
+          double sumBgChroma = 0.0;
+          long long m = 0;
           for (int y = lay.panel.top - oy + 6; y < lay.panel.bottom - oy - 6; ++y) {
             for (int x = lay.panel.left - ox + 6; x < lay.panel.right - ox - 6; ++x) {
-              if (!sVA.InBounds(x, y) || !sV.InBounds(x, y)) continue;
-              sumA += luma(sVA.Px(x, y));
-              sumD += luma(sV.Px(x, y));
-              ++n;
+              if (!sV.InBounds(x, y)) continue;
+              const uint8_t* q = sV.Px(x, y);
+              int mx = q[2];
+              int mn = q[2];
+              if (q[1] > mx) mx = q[1];
+              if (q[0] > mx) mx = q[0];
+              if (q[1] < mn) mn = q[1];
+              if (q[0] < mn) mn = q[0];
+              sumChroma += (double)(mx - mn);
+              // 背板同位像素（backdrop.screenRect == lay.panel，见上面的构造）
+              const int bx = x + ox - lay.panel.left;
+              const int by = y + oy - lay.panel.top;
+              if (bx >= 0 && by >= 0 && bx < pw && by < ph) {
+                const uint8_t* g = visSmooth.data() + ((size_t)by * (size_t)pw + (size_t)bx) * 4;
+                int gx = g[2];
+                int gn = g[2];
+                if (g[1] > gx) gx = g[1];
+                if (g[0] > gx) gx = g[0];
+                if (g[1] < gn) gn = g[1];
+                if (g[0] < gn) gn = g[0];
+                sumBgChroma += (double)(gx - gn);
+              }
+              ++m;
             }
           }
-          Check(L"C Apple 试验：玻璃体略暗于默认（浅色清透）",
-                n > 0 && sumA < sumD * 0.98,
-                L"apple=" + std::to_wstring((int)(sumA / (double)n)) +
-                    L" default=" + std::to_wstring((int)(sumD / (double)n)));
+          const double glassChroma = m > 0 ? sumChroma / (double)m : 0.0;
+          const double bgChroma = m > 0 ? sumBgChroma / (double)m : 0.0;
+          Check(L"C Apple 试验：玻璃保留背板色度（不被白纱洗成灰）",
+                bgChroma > 1.0 && glassChroma > bgChroma * 0.55,
+                L"glass=" + std::to_wstring((int)glassChroma) + L" backdrop=" +
+                    std::to_wstring((int)bgChroma) + L"（<55% ⇒ 白纱/染色调厚了）");
         }
         const std::wstring p3 = dir + L"\\B7a2C-parity-default.png";
         const std::wstring p4 = dir + L"\\B7a2C-parity-apple.png";

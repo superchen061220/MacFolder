@@ -1,0 +1,92 @@
+// MacFolder · ui/Theme.cpp
+// 令牌的换算与几何辅助。**不含绘制、不含 D2D 调用** —— 纯数值，可在任何线程/探针里跑。
+
+#include "ui/Theme.h"
+
+#include <cmath>
+
+namespace mf {
+namespace theme {
+
+namespace {
+float Clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+}  // namespace
+
+void GlassLook::ApplyStrength(float s01) {
+  const float s = Clamp01(s01);
+  // 0 不是"关掉折射"（D62 起产品语义如此）：最薄的一档仍然看得出玻璃边。
+  //   ⚠ 这四条**会覆盖** Lens/Frost 结构体的默认值 —— 改默认值时两处都要改，
+  //     否则改了个寂寞（首轮就是这样：默认值改了、被这里盖回去，出图一点没变）。
+  lens.bandDip = 18.0f + s * 8.0f;      // 0.5 → 22 DIP
+  lens.peakDispDip = 10.0f + s * 5.0f;  // 0.5 → 12.5 DIP
+  lens.chroma = 0.030f + s * 0.040f;
+  // 折射越强，中心越"通透"一点（强透镜把注意力吸到边缘，中间压太多会脏）
+  frost.blurSigmaDip = 0.80f - s * 0.40f;   // 0.5 → 0.6 DIP
+}
+
+GlassLook LookForStrength(float s01) {
+  GlassLook look = DefaultLook();
+  look.ApplyStrength(s01);
+  return look;
+}
+
+GlassLook DefaultLook() {
+  GlassLook look;
+  // 默认折射强度 0.5（与 settings.glassStrength 默认一致）
+  look.ApplyStrength(0.5f);
+  return look;
+}
+
+// ---- D67：背景模糊的换算（**唯一一处**把 0–1 变成 σ）----
+//   平方而不是线性：低端（0–0.3）必须给足分辨率 —— 用户在这个区间调的是"要不要一点点磨砂"，
+//   线性映射会让前 30% 的行程全挤在 1px 以内，感觉滑块没用。
+//   上限 12 DIP：再大背景就只剩色块，玻璃里"什么都认不出来"，与"要透明"相反。
+Frost FrostForBlur(float b01) {
+  const float b = Clamp01(b01);
+  Frost f;
+  f.blurSigmaDip = 12.0f * b * b;
+  // 饱和：以**既有默认 1.12 为锚**（b=0.6 时逐值一致，避免顺手改了既有观感），
+  //   两端各偏 ±0.12：b=0 时不补饱和（背后是原图，补了会失真），b=1 时补 1.24（糊开要回一点色）。
+  f.saturate = 1.12f + 0.20f * (b - 0.6f);
+  f.brightness = 1.02f;
+  return f;
+}
+
+GlassLook LookForStrengthAndBlur(float s01, float b01) {
+  // 顺序不能反：ApplyStrength 会覆盖 frost（"强折射更通透"），必须让它先跑完再套 blur。
+  GlassLook look = LookForStrength(s01);
+  look.frost = FrostForBlur(b01);
+  // 配色：模糊越强，玻璃体越需要一点底色把"糊开的背景"压回可读；但**仍然半透**。
+  //   b=0.6 → 0.42（与 D66 之前的可交付值逐值一致，避免"顺手改了既有观感"）。
+  look.tint.baseAlpha = 0.30f + 0.20f * Clamp01(b01);
+  return look;
+}
+
+float SquircleSdf(float x, float y, float w, float h, float r, float power) {
+  if (w <= 0.0f || h <= 0.0f) return -1.0e9f;
+  const float half = (w < h ? w : h) * 0.5f;
+  if (r > half) r = half;
+  if (r < 0.0f) r = 0.0f;
+
+  const float hx = w * 0.5f;
+  const float hy = h * 0.5f;
+  // 核心矩形（内缩 r）之外的偏移量；两轴都可能为负（= 落在直边带里）
+  const float qx = std::fabs(x - hx) - (hx - r);
+  const float qy = std::fabs(y - hy) - (hy - r);
+  const float px = qx > 0.0f ? qx : 0.0f;
+  const float py = qy > 0.0f ? qy : 0.0f;
+
+  // 角部用超椭圆范数代替欧氏范数 ⇒ 连续圆角；直边带（px/py 至少一个为 0）时
+  // 该范数退化为一次式，结果与普通圆角矩形的 SDF 一致。
+  float corner;
+  if (power <= 2.001f || px <= 0.0f || py <= 0.0f) {
+    corner = std::sqrt(px * px + py * py);
+  } else {
+    corner = std::pow(std::pow(px, power) + std::pow(py, power), 1.0f / power);
+  }
+  const float longest = qx > qy ? qx : qy;
+  return corner + (longest < 0.0f ? longest : 0.0f) - r;
+}
+
+}  // namespace theme
+}  // namespace mf

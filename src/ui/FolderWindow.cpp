@@ -1,7 +1,12 @@
 #include "ui/FolderWindow.h"
+#include <d3d11.h>   // G4：背板上传/玻璃 RTV
+#include "ui/GlassShader.h"
+#include "probe/ShotCapture.h"   // G4 临时：玻璃位图落盘
+#include "ui/GlassShader.h"   // PlateSpec / ParamsFromLook
 
 #include "capture/CaptureService.h"
 #include "ui/Material.h"
+#include "ui/Theme.h"   // iOS 26（2026-10-22）：玻璃令牌（模糊/饱和度的唯一真源）
 
 #include <dwmapi.h>
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM
@@ -20,7 +25,20 @@
 #pragma comment(lib, "gdi32.lib")
 
 namespace mf {
+
+bool FolderWindow::sDCompEnabled_ = false;   // G2：DComp 呈现开关（--dcomp）
 namespace {
+
+// D67：读屏期间必须把**挂件自己**从抓帧里排除，否则玻璃里会看到自己的上一帧（无限镜）。
+//   只在"有订阅"的窗口上生效 —— 空闲时恢复 WDA_NONE，用户的截图/录屏/远程桌面照常能拍到挂件
+//   （这是 D63 期间用户实际抱怨过的问题，别为了省事一开机就永久排除）。
+void SetCaptureExclusion(HWND h, bool on) {
+  if (!h) return;
+  if (!SetWindowDisplayAffinity(h, on ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE)) {
+    Log::Warn(std::wstring(L"Frost: 抓帧排除设置失败 err=") + std::to_wstring(GetLastError()) +
+              L"（玻璃可能抓到自己）");
+  }
+}
 
 constexpr wchar_t kClassName[] = L"MacFolder.FolderWidget";
 
@@ -208,15 +226,33 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   //   B4k：初值 = 块边长（标签会把包围盒向下加高，Relayout 会再改，不在这里精算）。
   int px = blockPx_;
 
+  // ---- 层级定位（2026-10-22 定稿）：**桌面图标之上** ----
+  //   桌面图标（SHELLDLL_DefView 里的 SysListView32）是桌面窗口的**子窗口** ⇒
+  //   普通顶层窗口天然就落在图标之上，**不需要任何层级 hack**。
+  //   ⚠ 不要 HWND_BOTTOM：Progman/WorkerW 覆盖全屏，落到它下面 = 真机一个像素都看不到
+  //     （"程序跑起来了、日志正常、屏幕上就是没有"）。
+  //   ⚠ 也**先不要**把 Progman 传成 owner(hWndParent) 来"钉在桌面之上"：owner 销毁时
+  //     owned 窗口会被连带销毁 ⇒ explorer 重启就把挂件带走了，而本项目**没有**
+  //     TaskbarCreated 重建路径。要加这层保险，前提是重建先做成可反复执行的路径。
+  // ⚠ ex-style 必须与呈现路径**配套**：NOREDIRECTIONBITMAP 配 DComp（G1 已证明可见），
+  //   LAYERED 配 ULW —— 错配 = 窗口既没有 redirection bitmap 又没有 DComp 内容 = 不可见
+  //   （G2 首轮实测：开关关了样式没跟着回退 ⇒ 首绘帧数 0，全门禁连崩 5 条）。
+  const UINT exStyle = DCompPresentationEnabled()
+                           ? (WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
+                           : (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
   wchar_t pre[256]{};
   _snwprintf_s(pre, _TRUNCATE,
                L"FolderWindow: 准备 CreateWindowExW cls=%s hInst=%p pos=(%d,%d) size=%d ex=0x%08IX style=0x%08IX",
-               kClassName, (void*)hInst, x, y, px,
-               (UINT_PTR)(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE), (UINT_PTR)WS_POPUP);
+               kClassName, (void*)hInst, x, y, px, (UINT_PTR)exStyle, (UINT_PTR)WS_POPUP);
   mf::Log::Info(pre);
 
   hwnd_ = CreateWindowExW(
-      WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+      // ---- G2（2026-10-23）：D64 的退回已解封 —— `--probe-dcomp-show` 10/10 证明
+      //      NOREDIRECTIONBITMAP + DComp 像素真实上屏（含逐像素 alpha 圆角），
+      //      且与 ULW 对照窗逐像素同效。当初"真机不可见"的真凶是
+      //      PresentContent 用 UpdateSubresource 直写虚拟化 surface（静默丢弃），
+      //      见 CompositionHost.cpp 的 staging 修复记录。
+      exStyle,
       kClassName, L"MacFolder",
       WS_POPUP,
       x, y, px, px,
@@ -233,6 +269,38 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     return false;
   }
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+
+  // ---- G2（2026-10-23）：DComp 呈现层，**仅 `--dcomp` 时启用**（默认 ULW，见头文件说明）----
+  if (DCompPresentationEnabled()) {
+    comp_ = std::make_unique<CompositionHost>();
+    std::wstring cerr2;
+    if (!comp_->Init(hwnd_, &cerr2)) {
+      Log::Warn(L"FolderWindow: DComp 初始化失败，退回 ULW 路径: " + cerr2);
+      comp_.reset();
+    } else {
+      Log::Info(L"FolderWindow: DComp 呈现层已启用（--dcomp）");
+      // G4：GPU 玻璃用**私有设备**。DComp 绑定设备上直接渲染触发 DEVICE_RESET
+      //   （实测 0x887A0020，SEH 定位 d3d11.dll AV）⇒ 渲染与呈现分设备，桥接走 CPU 字节。
+      std::wstring gerr2;
+      if (!gpu_.Init(&gerr2)) {
+        Log::Warn(L"FolderWindow: GpuGlass 初始化失败（玻璃层退回内容层）: " + gerr2);
+      }
+      // ---- G2 节拍实验：DComp 模式停用 DwmFlush 配帧 ----
+      //   DwmFlush 等"下一次合成完成"，而 DComp Commit 本身就是合成触发器：
+      //   实测两者叠加会把循环锁在 2×vsync（工作 6.5ms + 合成完成 ε≈2ms > 8.33ms 周期，
+      //   每帧错过一个边界）。DComp 原生节拍 = Commit 直接触发合成，不再等 flush。
+      dwmFlushDisabled_ = true;
+    }
+  }
+
+  // ---- 2026-10-22 19:02：**桌面层挂载已整体移除**（用户裁定「改成图标上」）----
+  //   旧实现：`MountToDesktopLayer(hwnd_)` = SetParent 到桌面那个 WorkerW，
+  //   落点＝壁纸之上、**图标之下**（ProbeShots 的 B1-shot-03 实测：该处被桌面图标铺满时
+  //   挂件在抓帧里一个像素都测不到，A/B = 0/35344）。现在改用 owner(Progman) 落在图标之上。
+  //   代价（用户已接受）：Win+D / 点桌面不再"赶不走"它，会跟着一起隐藏。
+  //   ⚠ 别再搬回来：一旦 SetParent，窗口坐标变成 WorkerW 客户区坐标，而拖动路径
+  //     （WM_MOUSEMOVE 里 ClientToScreen + SetWindowPos）用的是屏幕坐标 ——
+  //     单屏等价，多显示器（主屏不在虚拟桌面最左）会整体错位。
 
   ApplyDpiForWindow();
 
@@ -269,6 +337,9 @@ void FolderWindow::Destroy() {
     //   （实测教训同族：KI-055 的"资源生命周期与句柄顺序"）。故顺序固定为
     //   先放 GDI 资源 → 再 DestroyWindow → 再 Shutdown 渲染器。
     ReleaseSubmitResources();
+    // G4：GPU 玻璃资源（窗口销毁即释放；BGRA 字节序纹理不跨窗口复用）
+    if (gpuBgTex_) { gpuBgTex_->Release(); gpuBgTex_ = nullptr; }
+    if (gpuBgSrv_) { gpuBgSrv_->Release(); gpuBgSrv_ = nullptr; }
     DestroyWindow(hwnd_);
     hwnd_ = nullptr;
   }
@@ -386,6 +457,57 @@ void FolderWindow::SetGlassStrength(double s) {
   SetTimer(hwnd_, kGlassTimerId, 250, nullptr);   // 同 id 再次调用会重置，天然去抖
 }
 
+void FolderWindow::SetBackdropBlur(double b) {
+  const double nv = std::clamp(b, 0.0, 1.0);
+  if (std::fabs(nv - backdropBlur_) < 1e-9) return;
+  backdropBlur_ = nv;
+  // 与 SetGlassStrength 同构：σ 是在**抓帧线程的回调里捕获**的（lambda 按值捕获 gp），
+  //   不重订阅就永远是旧半径 —— 所以这里必须重订阅，不能只改成员。
+  if (!expanded_ || !capture_ || !hwnd_) return;
+  SetTimer(hwnd_, kGlassTimerId, 250, nullptr);
+}
+
+// ---- D70（2026-10-23）：拖动跟随 —— 订阅区挪到覆盖当前面板 + 提前量，再主动逼一帧 ----
+//   为什么不能只 UpdateRegion：挂件被 WDA 排除（自己移动不产生桌面变化），
+//   桌面静止时 duplication 不送帧 ⇒ 必须帧泵（B7a-1 的 4×4 小窗手法）。
+//   提前量让连续拖动时不必每条鼠标消息都重请求（覆盖判定按已请求区域 ⇒ 天然节流）；
+//   泵出的帧走抓帧线程模糊 → 回 UI 线程重画，玻璃内容随位置连续更新，不再 clamp 出拉丝。
+void FolderWindow::FollowBackdrop() {
+  if (!capture_ || !backdropToken_ || !hwnd_) return;
+  RECT panel = layout_.panel;     // 屏幕坐标（layout 全是屏幕坐标）
+  if (panel.right <= panel.left || panel.bottom <= panel.top) return;
+  const int margin = DipToPx(24, dpi_);
+  InflateRect(&panel, margin, margin);
+  if (hasBackdropWant_ && panel.left >= backdropWantRect_.left &&
+      panel.top >= backdropWantRect_.top && panel.right <= backdropWantRect_.right &&
+      panel.bottom <= backdropWantRect_.bottom) {
+    return;                       // 已请求区域仍覆盖面板（含提前量）⇒ 不动
+  }
+  RECT want = panel;
+  InflateRect(&want, DipToPx(56, dpi_), DipToPx(56, dpi_));   // 拖动提前量
+  capture_->UpdateRegion(backdropToken_, want);
+  capture_->RequestPump(want);
+  backdropWantRect_ = want;
+  hasBackdropWant_ = true;
+  Log::Info(L"B7a-2: 拖动跟随 → 订阅区挪到 " + std::to_wstring(want.left) + L"," +
+            std::to_wstring(want.top) + L" " + std::to_wstring(want.right - want.left) +
+            L"x" + std::to_wstring(want.bottom - want.top) + L"（已帧泵逼一帧）");
+}
+
+void FolderWindow::SetGlassOpacity(double v) {
+  const double nv = std::clamp(v, 0.0, 1.0);
+  if (std::fabs(nv - glassOpacity_) < 1e-9) return;
+  glassOpacity_ = nv;
+  RelayoutAndRedraw();   // GPU 玻璃下一帧直接用新值（无需重订阅）
+}
+
+void FolderWindow::SetVeilStrength(double v) {
+  const double nv = std::clamp(v, 0.0, 1.0);
+  if (std::fabs(nv - veilStrength_) < 1e-9) return;
+  veilStrength_ = nv;
+  RelayoutAndRedraw();
+}
+
 void FolderWindow::RestartBackdropForGlass() {
   if (!expanded_ || !capture_ || !hwnd_) return;
   RECT travel = rect();
@@ -395,7 +517,8 @@ void FolderWindow::RestartBackdropForGlass() {
   travel.bottom = std::max({travel.bottom, layout_.widget.bottom, layout_.panel.bottom});
   StopBackdropCapture();
   StartBackdropCapture(travel);
-  Log::Info(L"B7a-2: 折射强度 → " + std::to_wstring(glassStrength_) + L"（已重订阅背板）");
+  Log::Info(L"B7a-2: 折射强度 → " + std::to_wstring(glassStrength_) + L" / 背景模糊 → " +
+            std::to_wstring(backdropBlur_) + L"（已重订阅背板）");
 }
 
 void FolderWindow::MaybePrewarmBackdrop() {
@@ -435,6 +558,40 @@ void FolderWindow::MaybePrewarmBackdrop() {
 }
 
 void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) {
+  // ============================================================================
+  // D67（2026-10-23，用户裁定「恢复读屏，要可调背景模糊」）——**推翻 D63 的 early-return**。
+  //
+  // 为什么改回来（用户原话：「iOS 样式的液态玻璃感，要透明，可以自己调节背景模糊度」）：
+  //   D63 取消读屏后，玻璃是"半透明纸"+ 边缘镜面环 —— 看得见背后，但背后**是清晰的**，
+  //   所以"模糊"这个旋钮根本不存在。而 iOS 的"透明"是「背后先糊/掰弯再填进玻璃体」，
+  //   模糊量为 0 时才等于 D63 那个形态。⇒ 要满足"可调"，必须重新读屏，没有第二条路
+  //   （Windows 不给分层窗 backdrop-filter；系统 Mica/Acrylic 与 squircle + ULW 不兼容）。
+  //
+  // 保留 D63 的**全部成果**，不为读屏再交一次学费：
+  //   · 只订阅"整段动画行程的外接矩形"、无订阅者即释放 duplication、30fps 上限、
+  //     只按包围盒拷、不落盘 —— 见 `CaptureService.h`；
+  //   · HDR scrgb→sRGB OETF 已在 B7a-1 修好（`CaptureReadPixel` 有 4 条纯函数断言守着）；
+  //   · 静态桌面必须帧泵（挂件被 WDA 排除，自己移动不产生新帧）；
+  //   · 参数只在这里定：模糊半径来自 `theme::FrostForBlur`（**唯一换算点**）。
+  //
+  // D71（2026-10-23，用户裁定「只保留玻璃的透明感」）——**再次停用读屏**，恢复 D63 形态。
+  //   理由（用户原话：「背景依旧有问题，为什么要加背景这个东西」）：模糊 = 必须读屏，
+  //   而读屏带来整条问题链（陈旧背板/拖动跟随/帧泵/WDA 排除/不透明体）。用户最终取舍：
+  //   透明感（alpha 直接透）> 模糊感（读屏烘焙）。玻璃的透镜带/镜面环/内阴影都不需要背板，
+  //   全部保留；`hasBg=false` 路径走 tint.baseAlpha（≈0.42）的透明玻璃。
+  //   ⚠ 恢复方法 = 删掉下面这个 return（整条链路原样保留：Legacy / FollowBackdrop /
+  //     SetBackdropBlur / FrostForBlur / RequestPump，D67→D70 的学费没有白交）。
+  // ============================================================================
+  // D71：ULW 模式不读屏（D63 形态）；G4：DComp 模式恢复读屏（GPU 玻璃需要背板——
+  //   背板 = 本链路 PrepareBackdrop 的输出（模糊+未饱和），着色器自己做 saturate；
+  //   D67/D70 时代的成本教训（CPU 逐帧合成/缓存陈旧）在 GPU 路径不成立，见 §73/§74）。
+  if (!DCompPresentationEnabled()) return;
+  if (!capture_) return;
+  StartBackdropCaptureLegacy(travelScreen, oneShot);
+}
+
+void FolderWindow::StartBackdropCaptureLegacy(const RECT& travelScreen, bool oneShot) {
+  // D63 的"取消读屏"短路已按 D67 移除；下面的 body 是 B7a-2 的实现，原样复用。
   if (!capture_ || backdropToken_ || !hwnd_) return;
   prewarmOnly_ = oneShot;
   RECT r = travelScreen;
@@ -445,19 +602,25 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) 
   r.bottom += margin;
   GlassParams gp = GlassParamsForStrength(glassStrength_);
   gp.dpi = dpi_;
+  // iOS 26（2026-10-22）：抓帧线程只负责"中心磨砂"这一层 —— 参数取 Theme，
+  //   不再用 Material 的 soft 预设（0.32px 几乎等于不模糊，白字在花壁纸上会糊）。
+  //   饱和度改由 GlassShader 在折射之后做（顺序：blur → 折射 → saturate），这里置 1 免得做两遍。
+  // D67：模糊半径来自**唯一换算点** `theme::FrostForBlur`（0–1 → σ DIP）。
+  //   ⚠ 这里曾经写死 `DefaultLook().frost.blurSigmaDip`（= 0.6 DIP）——
+  //     那是"几乎没有模糊"，等于 D63 之后玻璃里没有模糊可言。滑块要从这里进。
+  gp.blur = theme::FrostForBlur((float)backdropBlur_).blurSigmaDip;
+  gp.saturation = 1.0f;
   // ---- C 段（2026-10-22）：折射强度不再"写而不读" ----
   //   映射在 `GlassParamsForStrength`（UI-v8 §5 的唯一换算点，`--test-material` 有数值断言）。
 
-  // ---- 位移场：**按抓帧服务实际给出的区域**惰性构建（只建一次，之后跨帧复用）----
-  //   ⚠ 不能在 Subscribe 之前用请求矩形预建：服务会把订阅并集**裁剪到桌面**
-  //     （本机实测：请求 321×321、首帧只有 303×298），预建场会因尺寸/原点不符而永远退回只模糊。
-  //     回调只由抓帧线程调用，故惰性构建无需加锁。
-  //   ⚠ 采样一律向内 ⇒ 不需要为位移扩大抓帧区域；18 DIP 余量仍只服务模糊。
-  auto field = std::make_shared<GlassField>();
-  auto fieldRegion = std::make_shared<RECT>(RECT{});
-  const RECT panelScreen = layout_.panel;
-  const float radiusPx = (float)DipToPx(Renderer::kPanelRadiusDip, dpi_);
+  // ---- 2026-10-22 iOS 26：抓帧线程**只做模糊**，折射交给渲染器侧的 GlassShader ----
+  //   为什么把折射从这一层删掉：透镜位移必须按"这块玻璃的精确几何 + 每点法线"算，
+  //   而几何（面板矩形/圆角/形变进度）只有渲染器在出图那一刻知道。
+  //   在抓帧线程按订阅区域算一遍，等于让几何在两处各算一份（KI-102 同族），
+  //   且渲染器再折射一次会让边缘被掰两次（观感：折射带翻倍、发虚）。
+  //   ⇒ 这里只留 PrepareBackdrop（blur + saturation），是 GlassShader 的输入。
   // 同一位置再次展开：复用上一帧，避免"面板先是一块灰、~100ms 后背板突然出现"的突变。
+  //   ⚠ 位置变了必须作废（KI-212/213）：否则新位置会先画上一处桌面的玻璃。
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
     if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
@@ -469,36 +632,11 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) 
   std::wstring err;
   backdropToken_ = capture_->Subscribe(
       r,
-      [this, gp, field, fieldRegion, panelScreen, radiusPx](const CaptureFrame& f) {
+      [this, gp](const CaptureFrame& f) {
         if (!f.bgra || f.w <= 0 || f.h <= 0 || f.stride < f.w * 4) return;
-        std::vector<uint8_t> out;
         // ⚠ 这是**抓帧线程**：只做纯 CPU 计算 + 换缓冲 + 投消息，绝不碰 D2D / 窗口
-        if (fieldRegion->right <= fieldRegion->left ||
-            !EqualRect(&f.regionPx, fieldRegion.get())) {
-          const RECT panelLocal{panelScreen.left - f.regionPx.left,
-                                panelScreen.top - f.regionPx.top,
-                                panelScreen.right - f.regionPx.left,
-                                panelScreen.bottom - f.regionPx.top};
-          if (!BuildGlassFieldSmooth(f.w, f.h, panelLocal, radiusPx, field.get())) {
-            field->w = 0;
-            field->h = 0;
-            field->dx.clear();
-            field->dy.clear();
-            Log::Warn(L"B7a-2: 位移场构建失败（退化为只模糊） w=" + std::to_wstring(f.w) +
-                      L" panelLocal=" + std::to_wstring(panelLocal.left) + L"," +
-                      std::to_wstring(panelLocal.top) + L"," + std::to_wstring(panelLocal.right) +
-                      L"," + std::to_wstring(panelLocal.bottom));
-          }
-          *fieldRegion = f.regionPx;
-        }
-        bool ok = false;
-        if (field->valid() && f.w == field->w && f.h == field->h) {
-          ok = PrepareGlassBackdrop(f.bgra, f.w, f.h, f.stride, *field, gp, &out);
-        } else {
-          // 面板被裁剪 / 尺寸不符：宁可只模糊，也不要按错的几何去折射。
-          ok = PrepareBackdrop(f.bgra, f.w, f.h, f.stride, gp, &out);
-        }
-        if (!ok) return;
+        std::vector<uint8_t> out;
+        if (!PrepareBackdrop(f.bgra, f.w, f.h, f.stride, gp, &out)) return;
         auto buf = std::make_shared<std::vector<uint8_t>>(std::move(out));
         uint64_t seq = 0;
         {
@@ -509,9 +647,7 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) 
         }
         if (seq == 1) {
           Log::Info(L"B7a-2: 首帧背板 " + std::to_wstring(f.w) + L"x" + std::to_wstring(f.h) +
-                    L" fmt=" + std::to_wstring((int)f.format) +
-                    (field && f.w == field->w && f.h == field->h ? L"（折射场已启用）"
-                                                                 : L"（无折射场）"));
+                    L" fmt=" + std::to_wstring((int)f.format) + L"（模糊就绪，折射由 GlassShader 做）");
         }
         if (hwnd_) PostMessageW(hwnd_, kBackdropMsg, 0, 0);
       },
@@ -521,15 +657,21 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) 
     prewarmOnly_ = false;
     prewarmTried_ = false;
   } else {
+    SetCaptureExclusion(hwnd_, true);
+    backdropWantRect_ = r;          // D70：拖动跟随的覆盖判定基准
+    hasBackdropWant_ = true;
     Log::Info(L"B7a-2: 背板订阅 " + std::to_wstring(r.right - r.left) + L"x" +
-              std::to_wstring(r.bottom - r.top) + L" n=" + std::to_wstring(gp.refractiveIndex) +
-              L" bezel=" + std::to_wstring(gp.bezelDip) + L"DIP");
+              std::to_wstring(r.bottom - r.top) + L" σ=" + std::to_wstring(gp.blur) +
+              L"DIP blur=" + std::to_wstring(backdropBlur_));
   }
 }
 
 void FolderWindow::StopBackdropCapture() {
   if (capture_ && backdropToken_) capture_->Unsubscribe(backdropToken_);
   backdropToken_ = 0;
+  hasBackdropWant_ = false;       // D70
+  // 没有订阅就不再读屏 ⇒ 立刻解除自我排除，恢复"能被截图拍到"。
+  SetCaptureExclusion(hwnd_, false);
   // ⚠ 刻意**不清** backdropCur_：同位置再次展开可立即复用（消除背板晚到的突变）。
   //   位置变化时由 StartBackdropCapture 的中心距判据作废旧背板。
 }
@@ -552,11 +694,16 @@ bool FolderWindow::SetExpanded(bool on) {
   if (on) {
     // B7a-2：按**整个行程**订阅（图标 → 面板）。挂件被 WDA 排除 ⇒ 自己移动不产生新帧，
     //   所以必须一次订够，再在帧里滑动取窗（见 CaptureService.h 文件头）。
+    //   ⚠ G4 修复（2026-10-23）：收起态的**预热订阅**（MaybePrewarmBackdrop，区域只有
+    //     收起块+边距 ≈236×158）还在 ⇒ StartBackdropCaptureLegacy 见 token 就跳过，
+    //     背板永远停在预热区，展开玻璃采样大面积越界 clamp（实拍：玻璃右下透出锐利桌面）。
+    //     ⇒ 订阅前先退订，保证区域是行程级。
     RECT travel = beforeRect;
     travel.left = std::min({travel.left, layout_.widget.left, layout_.panel.left});
     travel.top = std::min({travel.top, layout_.widget.top, layout_.panel.top});
     travel.right = std::max({travel.right, layout_.widget.right, layout_.panel.right});
     travel.bottom = std::max({travel.bottom, layout_.widget.bottom, layout_.panel.bottom});
+    StopBackdropCapture();
     StartBackdropCapture(travel);
   }
   // D58：重排之后 `layout_` 才是**本次状态**的包围盒 ⇒ 此刻才算得出正确的视觉行程。
@@ -795,19 +942,11 @@ void FolderWindow::PumpMessagesDuringAnimation() {
 //        补丁已撤除，只留下本段注释作为记录。）
 //    ⚠ 与之配套的断言（D34/D38 当时**都没有**这类断言）：`GrowRect(0) == from`、
 //      `GrowRect(1) == to`（逐值）—— 见 --test-widget 的「D38 端点保真」一组。
-namespace {
-// 两端矩形的**单一等比因子** s0（contain 口径）。
-//   ⚠ D58：`GrowRect`（决定几何）与 `TravelPx`（决定何时停）**必须**用同一个式子 ——
-//     两处各写一遍必然分叉（KI-102 同族），症状是"判停以为还剩 1px、实际跳了 3px"。
-double EndpointScale(const RECT& from, const RECT& to) {
-  const double w0 = (double)(from.right - from.left);
-  const double h0 = (double)(from.bottom - from.top);
-  const double w1 = (double)(to.right - to.left);
-  const double h1 = (double)(to.bottom - to.top);
-  if (w0 <= 0 || h0 <= 0 || w1 <= 0 || h1 <= 0) return 1.0;   // 异常兜底：当作无行程
-  return std::min(w0 / w1, h0 / h1);
-}
-}  // namespace
+// ---- D65（2026-10-22）：`EndpointScale` / 唯一等比因子 **已删除** ----
+//   D39 的修法是"把收起态做成正方形让两端同比"—— 那对 3×3 成立，但**面板不保证是正方形**
+//   （空态 190×109、非方形 445×360），于是 `s0 = min(...)` 在 p→0⁺ 与 from 不闭合
+//   （KI-169 登记、审计 P1-1 实测 40px 跳变）。逐轴插值后"等比因子"不复存在，
+//   函数一并删除 —— 留着等于给"重新引入等比"开口子。
 
 // ---- D59（2026-10-21）：**精确（浮点）生长矩形** = 唯一几何真源 ----
 //   为什么要拆成"浮点算法 + 整数取整"两层（known-issues §57.3「末段整数台阶」）：
@@ -819,6 +958,27 @@ double EndpointScale(const RECT& from, const RECT& to) {
 //     这样"内容永远完整落在这张位图里"，任何一帧都不会被窗口边界切掉 0.4px 的抗锯齿边；
 //     代价是窗口最多比内容大 1px（整幅透明区不参与合成 ⇒ 观感无代价）。
 //     端点仍**逐值**返回 `from` / `to`（它们是整数）⇒ D38/D43 的端点保真不受影响。
+// ---- D65（2026-10-22）：**逐轴插值**（"一个窗口"口径）----
+//   用户口径（本轮原话）：「缩放动画本质只是一个窗口的放大缩小，并不是两个窗口，所以所有的改动
+//   应该是同步的」。诊断见设计笔记：同一个 p 曾同时驱动三条互不相同的几何链
+//   （窗口=等比 s、玻璃容器=逐轴 lerp、内容=contain 等比），三者在同一帧给出三个不同矩形
+//   ⇒ 屏幕上就是"外框已到位、玻璃还在收敛、内容又是另一个比例"。
+//
+//   ⚠ 为什么必须放弃"单一等比因子"（原 `s0 + (1−s0)p`，w/h 共用一个 s）：
+//     端点宽高比不同时（收起 95×95 vs 空态 190×109 / 非方形 445×360），
+//     **"等比缩放"与"端点精确闭合"在数学上不可兼得**。旧式取 `s0 = min(...)` 保等比，
+//     代价是 p→0+ 的矩形不等于 from：
+//       空态  s0 = min(95/190, 95/109) = 0.5 ⇒ GrowRectF(0⁺) = 95×54.5，而 GrowRectF(0) = 95×95
+//       ⇒ **首帧高度跳 40px**（审计 P1-1 实测 97×55 vs 95×95）；5×4 跳 16~17px；3×3 因面板恰好
+//       正方形而不暴露（历史门禁夹具只有 3×3，所以长期没被抓到，KI-169）。
+//     逐轴后 w(0)=w0、h(0)=h0 **逐值等于 from**，h(1)=h1 ⇒ 端点天然闭合，不需要任何特判。
+//
+//   代价（如实登记）：形变期窗口的宽高比不再恒定 —— 它从"收起端的比例"连续走到"面板的比例"。
+//     这就是用户要的"一个窗口在放大"，而不是"一个窗口被拉伸到另一个比例再跳一下"。
+//     内容侧的交接由渲染器负责（逐条目飞位，D31 的 `morphT`），本函数不再掺内容的事。
+//
+//   ⚠ 中心仍然**线性插值**（与旧式一致）：端点中心不同（面板在块的右下方），中心若钉死在块中心
+//     终态窗口就无法与包围盒重合；"中心铺开"是用户已验收的观感，本轮不动。
 FloatRect FolderWindow::GrowRectF(double p, RECT from, RECT to) {
   FloatRect r{};
   const double w0 = (double)(from.right - from.left);
@@ -836,10 +996,9 @@ FloatRect FolderWindow::GrowRectF(double p, RECT from, RECT to) {
   const double c0y = (from.top + from.bottom) / 2.0;
   const double c1x = (to.left + to.right) / 2.0;
   const double c1y = (to.top + to.bottom) / 2.0;
-  const double s0 = EndpointScale(from, to);
-  const double s = s0 + (1.0 - s0) * p;
-  const double w = w1 * s;
-  const double h = h1 * s;
+  // 逐轴：宽、高各自线性（p 允许 >1 = 弹簧过冲，线性外推同样成立）
+  const double w = w0 + (w1 - w0) * p;
+  const double h = h0 + (h1 - h0) * p;
   const double cx = c0x + (c1x - c0x) * p;
   const double cy = c0y + (c1y - c0y) * p;
   r.left = (float)(cx - w / 2.0);
@@ -876,18 +1035,24 @@ RECT FolderWindow::GrowRect(double p, RECT from, RECT to) {
   return r;
 }
 
-// ---- D58：本段动画的**视觉行程**（px）----
-//   `GrowRect` 里 `s` 从 `s0` 走到 1，尺寸 = `max(w1,h1)·s` ⇒ 全程的尺寸变化量就是我们想要的
-//   "用户看得见的最大边行程"。判停判据用它把"progress 残差/速度"换算成**像素**：
-//     275px 面板行程 ≈ 180px、445px 面板 ≈ 350px —— 同一套阈值下，两者停在**同样的可见位移**上。
-//   ⚠ 这里与 `GrowRect` 共用 `EndpointScale`（单一实现），否则判停会与实际几何分叉。
+// ---- D58 / D65：本段动画的**视觉行程**（px）----
+//   判停判据需要把"progress 残差/速度"换算成**像素**，否则 275px 与 445px 面板会停在
+//   差出 60ms 以上的不同可见位移上（用户要"效果一致"，不是"进度一致"）。
+//   ⚠ D65 逐轴后，位移不再是"max(w1,h1)·Δs"，而是宽、高**各自的**变化量：
+//     Δw = |w1−w0|、Δh = |h1−h0|，同一帧里看得见的位移取二者**较大值**。
+//     取 max 而不是 max(w1,h1)·Δp 的意义：判停阈值（0.12px/帧、剩余 1px）本来就是"最大可见位移"
+//     的口径 —— 哪条边动得多，用户就看哪条边。
+//   ⚠ 必须与 `GrowRectF` 同源（KI-102 同族）：两处各写一份必然分叉，症状是"判停以为还剩 1px、
+//     实际跳了 3px"。旧实现与 GrowRectF 共用 `EndpointScale`；现在共用"逐轴差值"。
 double FolderWindow::TravelPx() const {
   RECT from{}, to{};
   WidgetEndpoints(&from, &to);
+  const double w0 = (double)(from.right - from.left);
+  const double h0 = (double)(from.bottom - from.top);
   const double w1 = (double)(to.right - to.left);
   const double h1 = (double)(to.bottom - to.top);
-  if (w1 <= 0 || h1 <= 0) return 0.0;   // 终点异常：不启用像素判停（退回 dur + 值残差）
-  return (1.0 - EndpointScale(from, to)) * std::max(w1, h1);
+  if (w0 <= 0 || h0 <= 0 || w1 <= 0 || h1 <= 0) return 0.0;   // 终点异常：不启用像素判停
+  return std::max(std::fabs(w1 - w0), std::fabs(h1 - h0));
 }
 
 // 两端矩形：收起态包围盒（引擎恒提供）与**展开态包围盒**。
@@ -950,11 +1115,24 @@ bool FolderWindow::TickAnimation() {
   const bool changed = anim_.Advance();
   if (!changed) return false;   // 未运行或无变化 → 不重绘（零重绘的判据）
 
+  // ---- D67（2026-10-23）修正「收起末帧圆角跳变」：终态帧必须**先重排、再按静止路径画** ----
+  //   实测（`MF_TRACE_RADIUS=1`，收起末帧）：
+  //     倒数第二帧  hasFill=1 morphT=0.004 conv=1 rDip=15.10 rect=59.4x59.4 vp=95.8x95.8
+  //     **最后一帧  hasFill=0 morphT=0     conv=0 rDip=30.00 rect=**275**x275   vp=95x95**
+  //   ⇒ 窗口已经缩到 95（= 块），但 `layout_` 仍是**展开态那一份**（LayoutEngine 只算展开包围盒，
+  //     `layout.panel` 恒为 275），于是这一帧把 275 的面板容器塞进 95 的窗口：容器的圆角
+  //     整个跑到窗口外，屏幕上看到的是**方角**（实测轮廓 i1=2/i3=1/i6=0，而正常帧是 9/6/3）。
+  //   为什么直到现在才暴露：D66 之后收起端也画 ComposeGlass 贴图，玻璃在"方角"上更显眼；
+  //     而且这条只在**动画结束那一帧**成立，逐帧采样一旦跳过末帧就永远看不到。
+  //   修法：动画停下的这一帧不再走"动画路径"，改成先 `RelayoutAndRedraw()`（它按终态
+  //     `expanded_` 重排，然后以静止路径画 1.0）—— 保持"一帧只画一次"，不增加提交。
+  const bool justFinished = !anim_.running();
+
   // ---- 窗口生长（2026-10-15）：每帧把**窗口矩形**从块插值到展开包围盒 ----
   // 顺序很关键：**先改窗口尺寸/位置，再渲染** —— 否则这一帧会按旧尺寸出图，
   //   表现为"内容先变、窗口后跳"，观感上是一顿一顿的。
   // 只有展开/收起生长；翻页（Page）不动窗口（尺寸不变，只换内容）。
-  {
+  if (!justFinished) {
     const AnimKind k = anim_.kind();
     if (k == AnimKind::Expand || k == AnimKind::Collapse) {
       const RECT r = AnimatedWidgetRect(anim_.progress());
@@ -968,8 +1146,12 @@ bool FolderWindow::TickAnimation() {
     }
   }
 
-  // 本帧按动画进度重绘
-  UpdateLayeredContent(anim_.progress());
+  // 本帧按动画进度重绘（终态帧改由 RelayoutAndRedraw 走静止路径，见上）
+  if (justFinished) {
+    RelayoutAndRedraw();
+  } else {
+    UpdateLayeredContent(anim_.progress());
+  }
 
   // ---- 帧对齐（设计 §7.8 / UI-v4 §7「动画期间 DwmFlush() 对齐垂直同步」）----
   // ⚠ 2026-10-14 如实记录一条**存疑项**（调研所得，非本机实测结论）：
@@ -1368,6 +1550,7 @@ void FolderWindow::DragBy(POINT screenDelta) {
   lastPos_ = ClampAnchorToWorkArea(want, iconPx, work);
   hasLastPos_ = true;
   RelayoutAndRedraw();
+  FollowBackdrop();               // D70：与鼠标拖动同一条跟随逻辑
 }
 
 bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface) {
@@ -1381,6 +1564,14 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.expandProgress = expandProgress;
   // 2026-10-22：直接对齐样板（Avenra 位移 + specular 镜面层 + 样板 CSS 边线/内阴影）。
   in.glassStyle = RenderInput::GlassStyle::Sample;
+  // ---- G4：DComp 模式内容层不画玻璃体（GPU 玻璃层提供）；morph 期间仍用 CPU 玻璃 ----
+  const bool morphingNow = anim_.running() &&
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse);
+  in.noGlassBody = (comp_ && comp_->ready() && !morphingNow);
+  // iOS 26（2026-10-22）：折射强度交给渲染器 —— 它在出图那一刻才知道这块玻璃的精确几何，
+  //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
+  in.glassStrength = (float)glassStrength_;
+  in.backdropBlur = (float)backdropBlur_;   // D67
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -1388,11 +1579,16 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
+  uint64_t backdropSeq = 0;
   if (capture_) {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
     backdropRect = backdropRect_;
+    backdropSeq = backdropSeq_;
   }
+  // iOS 26（2026-10-22）：把序号交给渲染器 —— 玻璃贴图按它精确失效，
+  //   否则"背后有窗口在动但没碰到稀疏采样点"时玻璃会停在旧画面（用户感知=不实时）。
+  in.backdropSeq = backdropSeq;
   if (backdropKeep && !backdropKeep->empty() && backdropRect.right > backdropRect.left) {
     in.backdrop.bgra = backdropKeep->data();
     in.backdrop.w = backdropRect.right - backdropRect.left;
@@ -1426,7 +1622,111 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   return renderer_.Render(in, surface);
 }
 
+// ---- G4（2026-10-23）：GPU 玻璃帧（仅 DComp 模式、静止态调用）----
+//   v1 = GpuGlass::RenderToCpu（GPU 渲 + 回读 ~2ms，静态帧专用）+ UpdateSubresource 上屏。
+//   直渲 DComp tile（RenderToRtv 路线）在本机 d3d11.dll AV（SEH 定位 d3d11+0x151A5A），
+//   待归因后再切回零拷贝。背板 = backdropCur_（模糊+未饱和），着色器自己做 saturate。
+void FolderWindow::RenderGpuGlassFrame() {
+  if (gpuDisabled_ || !comp_ || !comp_->ready() || !hwnd_ || !gpu_.ready()) return;
+
+  // 1. 背板快照（互锁）
+  std::vector<uint8_t> bytes;
+  RECT bdRect{};
+  {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
+      bytes = *backdropCur_;
+      bdRect = backdropRect_;
+    }
+  }
+  const int bw = bdRect.right - bdRect.left;
+  const int bh = bdRect.bottom - bdRect.top;
+  if (bytes.empty() || bw <= 0 || bh <= 0) return;   // 无背板帧：玻璃暂缺（首帧短暂）
+
+  // 2. 几何（与 CPU 玻璃同源口径）
+  RECT glassRect;
+  float radiusPx;
+  const float scale = (float)dpi_ / 96.0f;
+  if (expanded_) {
+    glassRect = layout_.panel;
+    radiusPx = (float)Renderer::kPanelRadiusDip * scale;
+  } else {
+    glassRect = layout_.icon;
+    radiusPx = (float)(glassRect.right - glassRect.left) / 4.0f;
+  }
+  const int gw = glassRect.right - glassRect.left;
+  const int gh = glassRect.bottom - glassRect.top;
+  if (gw <= 8 || gh <= 8) return;
+
+  // ⚠ G4 覆盖守卫：背板矩形盖不住玻璃 ⇒ 着色器采样越界 clamp（玻璃内容错位/拉丝）。
+  //   触发 FollowBackdrop 自愈（挪订阅区+帧泵），本帧跳过（玻璃用上一帧，下一帧到位）。
+  if (!(glassRect.left >= bdRect.left && glassRect.top >= bdRect.top &&
+        glassRect.right <= bdRect.right && glassRect.bottom <= bdRect.bottom)) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      Log::Warn(L"G4: 背板 " + std::to_wstring(bw) + L"x" + std::to_wstring(bh) +
+                L" 盖不住玻璃 " + std::to_wstring(gw) + L"x" + std::to_wstring(gh) +
+                L"（跳过本帧，已触发重订阅）");
+    }
+    FollowBackdrop();
+    return;
+  }
+
+  // 3. 参数 + GPU 渲（回读 CPU）
+  PlateSpec spec;
+  spec.w = gw;
+  spec.h = gh;
+  spec.radiusPx = radiusPx;
+  spec.scale = scale;
+  spec.look = theme::LookForStrengthAndBlur(glassStrength_, backdropBlur_);
+  GpuGlassParams p = ParamsFromLook(spec, glassRect, bdRect);
+  // 透明度口径：全部由设置面板滑块驱动（G4；默认 0.68 / 0.5 = 用户迭代出的起点）。
+  //   baseAlpha = 玻璃体不透明度（越低越透，rim 公式下边缘仍加深）；veil = 白纱权重系数。
+  p.baseAlpha = (float)glassOpacity_;
+  p.tintTopA *= (float)veilStrength_;
+  p.tintBottomA *= (float)veilStrength_;
+  std::vector<uint8_t> glassBgra;
+  std::wstring err;
+  if (!gpu_.RenderToCpu(p, bytes.data(), bw, bh, (int)bw * 4, &glassBgra, &err)) {
+    Log::Warn(L"G4: GPU 玻璃渲染失败: " + err);
+    return;
+  }
+
+  // 4. 上屏（内容层同款安全路径）+ 定位
+  if (!comp_->PresentGlassFrame(glassBgra.data(), gw, gh)) {
+    Log::Warn(L"G4: 玻璃呈现失败: " + comp_->lastError());
+    return;
+  }
+  const RECT win = rect();
+  comp_->SetGlassOffset(glassRect.left - win.left, glassRect.top - win.top);
+}
+
+static DWORD RenderGpuGlassFrameGuard(FolderWindow* self, void** faultAddr) {
+  __try {
+    self->RenderGpuGlassFrame();
+    *faultAddr = nullptr;
+    return 0;
+  } __except ((*faultAddr = GetExceptionInformation()->ExceptionRecord->ExceptionAddress),
+              EXCEPTION_EXECUTE_HANDLER) {
+    // 定位所属模块（G4 诊断）：从出错地址反查模块 + 偏移
+    HMODULE mod = nullptr;
+    char name[MAX_PATH] = {0};
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)*faultAddr, &mod) && mod) {
+      GetModuleFileNameA(mod, name, MAX_PATH);
+      const char* base = strrchr(name, '\\');
+      fprintf(stderr, "G4[SEH] module=%s offset=0x%llX\n",
+              base ? base + 1 : name,
+              (unsigned long long)((uintptr_t)*faultAddr - (uintptr_t)mod));
+    }
+    return GetExceptionCode();
+  }
+}
+
 void FolderWindow::UpdateLayeredContent(double progress) {
+  const bool trace = std::getenv("MF_TRACE_G4") != nullptr;
   if (!hwnd_) return;
   // ---- 渲染（B4 切片 2 的 Renderer：D2D → 预乘 BGRA 缓冲）----
   RenderInput in;
@@ -1437,6 +1737,14 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.label = label_;             // B4k：收起态标签
   in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
   in.glassStyle = RenderInput::GlassStyle::Sample;
+  // ---- G4：DComp 模式内容层不画玻璃体（GPU 玻璃层提供）；morph 期间仍用 CPU 玻璃 ----
+  const bool morphingNow = anim_.running() &&
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse);
+  in.noGlassBody = (comp_ && comp_->ready() && !morphingNow);
+  // iOS 26（2026-10-22）：折射强度交给渲染器 —— 它在出图那一刻才知道这块玻璃的精确几何，
+  //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
+  in.glassStrength = (float)glassStrength_;
+  in.backdropBlur = (float)backdropBlur_;   // D67
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -1444,11 +1752,16 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
+  uint64_t backdropSeq = 0;
   if (capture_) {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
     backdropRect = backdropRect_;
+    backdropSeq = backdropSeq_;
   }
+  // iOS 26（2026-10-22）：把序号交给渲染器 —— 玻璃贴图按它精确失效，
+  //   否则"背后有窗口在动但没碰到稀疏采样点"时玻璃会停在旧画面（用户感知=不实时）。
+  in.backdropSeq = backdropSeq;
   if (backdropKeep && !backdropKeep->empty() && backdropRect.right > backdropRect.left) {
     in.backdrop.bgra = backdropKeep->data();
     in.backdrop.w = backdropRect.right - backdropRect.left;
@@ -1486,6 +1799,29 @@ void FolderWindow::UpdateLayeredContent(double progress) {
 
   const int w = s.w;
   const int h = s.h;
+
+  // ---- G2（2026-10-23）：DComp 呈现路径（G1 可见性证明通过，D64 解封）----
+  //   渲染器输出已是预乘 BGRA（与 ULW 同一份），直接进 DComp surface。
+  //   失败退回下面的 ULW 路径（记日志，不静默 —— "黑窗不许被当成本来就这样"）。
+  if (comp_ && comp_->ready() && !s.bgra.empty()) {
+      if (!morphingNow) {
+      void* fault = nullptr;
+      const DWORD code = RenderGpuGlassFrameGuard(this, &fault);
+      if (code != 0) {
+        Log::Error(L"G4: GPU 玻璃渲染异常 code=" + std::to_wstring((unsigned long)code) +
+                   L"（本帧起停用玻璃层，内容层不受影响）");
+        gpuDisabled_ = true;   // SEH 捕获后停用玻璃层，避免每帧异常
+      }
+    }
+    if (comp_->PresentContent(s.bgra.data(), w, h)) {
+      ++frames_;
+      sumSubmitMs_ += (anim_.Now() - tSubmit0);
+      return;
+    }
+    Log::Error(std::wstring(L"FolderWindow: DComp 呈现失败，本帧退回 ULW: ") +
+               comp_->lastError());
+  }
+
   // ---- B7c 热点③（2026-10-20）：按**尺寸**复用 DC + DIB section ----
   //   原先每帧 GetDC + CreateCompatibleDC + CreateDIBSection + 整幅 memcpy + 三个删除。
   //   实测这段合计只有 **0.33ms**（提交=字段），所以本条的收益上限就是那 0.33ms；
@@ -2006,6 +2342,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         lastPos_ = tgt;
         hasLastPos_ = true;
         RelayoutAndRedraw();
+        FollowBackdrop();         // D70：玻璃内容跟着拖动走
       }
       return 0;
     }

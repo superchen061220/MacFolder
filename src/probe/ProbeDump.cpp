@@ -1,4 +1,5 @@
 #include "probe/Probes.h"
+#include "probe/ShotCapture.h"
 
 #include <windows.h>
 
@@ -31,7 +32,7 @@ int RunDumpWidget(const std::wstring& outDir) {
   }
 
   FolderWindow w;
-  if (!w.Create(GetModuleHandleW(nullptr), 700, 820)) {
+  if (!w.Create(GetModuleHandleW(nullptr), 120, 120)) {   // G4：左上空白区（实拍对照）
     Log::Error(L"dump-widget: 窗口创建失败");
     svc.Stop();
     return 2;
@@ -68,12 +69,64 @@ int RunDumpWidget(const std::wstring& outDir) {
   w.SetItems(std::move(items));
 
   w.SetExpanded(true);
+  // 展开**起点**：p≤0.02 走的是收起趟（blockPass）。D66 起那里也画玻璃贴图，
+  //   若漏了，"静止是玻璃、展开头两帧是旧深色瓦片"就会在起点闪一下。
+  if (w.animating()) {
+    w.TickAnimation();
+    RenderSurface head;
+    if (w.RenderToSurface(0.02, &head)) {
+      Renderer::SavePng(dir + L"\\widget-expand-head.png", head);
+      Log::Info(L"dump-widget: 展开起点帧 " + std::to_wstring(head.w) + L"x" +
+                std::to_wstring(head.h));
+    }
+  }
   for (int i = 0; i < 800 && w.animating(); ++i) {
     w.TickAnimation();
     Sleep(1);
   }
   Sleep(700);   // 等背板帧（帧泵 + 材质）
 
+  // G4 验证：**实拍真实窗口**（GPU 玻璃 visual 只存在于实屏合成，RenderToSurface 不含）
+  {
+    // G4 取证：WDA_EXCLUDEFROMCAPTURE 会让 BitBlt 抓屏剔除本窗口（订阅背板时设置的自排除）。
+    //   实拍前临时关掉，拍完恢复——否则拍到的是"窗口下面的桌面"而非窗口本身。
+    SetWindowDisplayAffinity(w.hwnd(), WDA_NONE);
+    // 实拍前提顶：探针窗口无 TOPMOST，会被其他前台窗口盖住（实测拍到的是盖窗者）
+    SetWindowPos(w.hwnd(), HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    Sleep(200);   // 等 DWM 合成
+    const RECT wr = w.rect();
+    const int cwx = wr.right - wr.left, cwy = wr.bottom - wr.top;
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = cwx;
+    bi.bmiHeader.biHeight = -cwy;   // top-down
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HGDIOBJ old0 = SelectObject(mem, dib);
+    BitBlt(mem, 0, 0, cwx, cwy, screen, wr.left, wr.top, SRCCOPY);
+    SelectObject(mem, old0);
+    std::vector<unsigned char> sb((size_t)cwx * cwy * 4);
+    memcpy(sb.data(), bits, sb.size());
+    DeleteDC(mem);
+    DeleteObject(dib);
+    ReleaseDC(nullptr, screen);
+    // BitBlt 出的是不透明 BGRA（alpha=0）——补 alpha=255 后落盘
+    for (size_t i = 3; i < sb.size(); i += 4) sb[i] = 255;
+    SetWindowDisplayAffinity(w.hwnd(), WDA_EXCLUDEFROMCAPTURE);   // 恢复自排除
+    std::wstring se;
+    if (mf::WriteBgraToPng(sb, cwx, cwy, dir + L"\\live-glass.png", &se)) {
+      Log::Info(L"dump-widget: 实拍窗口 " + std::to_wstring(cwx) + L"x" + std::to_wstring(cwy) +
+                L" ok=1（GPU 玻璃层验证，BitBlt）");
+    } else {
+      Log::Warn(L"dump-widget: 实拍落盘失败 " + se);
+    }
+  }
   RenderSurface withBd;
   const bool ok1 = w.RenderToSurface(1.0, &withBd);
   if (ok1) Renderer::SavePng(dir + L"\\widget-backdrop.png", withBd);
@@ -86,6 +139,36 @@ int RunDumpWidget(const std::wstring& outDir) {
   const bool ok2 = w.RenderToSurface(1.0, &noBd);
   if (ok2) Renderer::SavePng(dir + L"\\widget-nobackdrop.png", noBd);
   Log::Info(L"dump-widget: 对照帧 ok=" + std::to_wstring(ok2 ? 1 : 0) + L" 输出=" + dir);
+
+  // ---- D66（2026-10-22）：收起端两帧，用来判"由透变不透"有没有消掉 ----
+  //   user 实测截图：展开是透明玻璃、收起后整块不透明。修法（块也走 ComposeGlass）是否成立，
+  //   只能靠这两帧对比：`collapse-tail` = 形变末段（仍是面板贴图裁出来的），
+  //   `collapsed` = 静止收起态（块自己的贴图）。两帧的**块内平均色/alpha** 必须接近。
+  w.SetCaptureService(&svc);
+  w.SetExpanded(false);
+  // 形变末段：让动画真的在跑（morphReversed 由 anim 状态决定），再按 p=0.99 出图。
+  for (int i = 0; i < 2 && w.animating(); ++i) {
+    w.TickAnimation();
+    Sleep(1);
+  }
+  if (w.animating()) {
+    RenderSurface tail;
+    if (w.RenderToSurface(0.99, &tail)) {
+      Renderer::SavePng(dir + L"\\widget-collapse-tail.png", tail);
+      Log::Info(L"dump-widget: 收起末段帧 " + std::to_wstring(tail.w) + L"x" +
+                std::to_wstring(tail.h));
+    }
+  }
+  for (int i = 0; i < 800 && w.animating(); ++i) {
+    w.TickAnimation();
+    Sleep(1);
+  }
+  Sleep(500);   // 等收起态的背板帧
+  RenderSurface col;
+  const bool ok3 = w.RenderToSurface(1.0, &col);
+  if (ok3) Renderer::SavePng(dir + L"\\widget-collapsed.png", col);
+  Log::Info(L"dump-widget: 收起态帧 " + std::to_wstring(col.w) + L"x" + std::to_wstring(col.h) +
+            L" ok=" + std::to_wstring(ok3 ? 1 : 0));
 
   w.Destroy();
   svc.Stop();

@@ -111,6 +111,11 @@ class CaptureService {
   void Unsubscribe(uint64_t token);
   void UpdateRegion(uint64_t token, const RECT& regionPx);
 
+  // D70：挪完订阅矩形后**主动逼一帧**。挂件被 WDA 排除 ⇒ 它自己移动不产生桌面变化，
+  //   桌面静止时 duplication 不送帧 ⇒ 只 UpdateRegion 永远拿不到新区域的像素。
+  //   （PumpDesktopOnce 是 private 的实现细节；这是给"拖动跟随"用的公开入口。）
+  void RequestPump(const RECT& avoid) { PumpDesktopOnce(avoid); }
+
   // 手动暂停（自动暂停之外还有测试/产品需要）；暂停时释放 duplication。
   void Suspend();
   void Resume();

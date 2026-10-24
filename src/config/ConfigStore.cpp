@@ -153,6 +153,12 @@ Settings ParseSettings(const mf::json::Value* obj) {
   Settings s;
   s.theme = PickEnum(obj, "theme", s.theme, {L"dark", L"light", L"auto"});
   s.glassStrength = PickUnit(obj, "glassStrength", s.glassStrength);
+  // D67：背景模糊（0–1 → σ）。缺省字段时**不回落到 0**：0 意味着"背后像素原样透上来"，
+  //   那是上一版的观感；老配置里没有这个键，升级后应当直接落到新默认（0.6），
+  //   而不是把用户的玻璃变成"没模糊"。区间/类型校验沿用 PickUnit（非法值记日志 + 回落）。
+  s.backdropBlur = PickUnit(obj, "backdropBlur", s.backdropBlur);
+  s.glassOpacity = PickUnit(obj, "glassOpacity", s.glassOpacity);
+  s.veilStrength = PickUnit(obj, "veilStrength", s.veilStrength);
   s.grid = PickEnum(obj, "grid", s.grid, {L"3x3", L"4x4", L"5x4"});
   s.collapseAfterLaunch = PickBool(obj, "collapseAfterLaunch", s.collapseAfterLaunch);
   s.hotkey = PickHotkey(obj, s.hotkey);
@@ -176,6 +182,9 @@ mf::json::Value SettingsToJson(const Settings& s) {
   mf::json::Object o;
   o["theme"] = mf::json::Value(mf::json::ToUtf8(s.theme));
   o["glassStrength"] = mf::json::Value(s.glassStrength);
+  o["backdropBlur"] = mf::json::Value(s.backdropBlur);
+  o["glassOpacity"] = mf::json::Value(s.glassOpacity);
+  o["veilStrength"] = mf::json::Value(s.veilStrength);
   o["grid"] = mf::json::Value(mf::json::ToUtf8(s.grid));
   o["collapseAfterLaunch"] = mf::json::Value(s.collapseAfterLaunch);
   o["hotkey"] = mf::json::Value(mf::json::ToUtf8(s.hotkey));

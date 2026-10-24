@@ -106,6 +106,11 @@ int RunTestCapture(const std::wstring& outDir, bool injectBreak = false);
 //   饱和度（1.0 不变 / 0 灰度 / 1.45 增彩）、圆角距离、三尺寸耗时（96/524×436/580×492）。
 //   退出码 0 = 全过；2 = 有 FAIL。injectBreak（`--test-material-break`）= 门禁 0。
 int RunTestMaterial(const std::wstring& outDir, bool injectBreak = false);
+// 2026-10-22：GPU 液态玻璃内核的出图对照探针（CPU 版 vs GPU 版 vs 无折射版）
+int RunProbeGpuGlass(const std::wstring& outDir);
+
+// --probe-dcomp-show=<目录>：DComp 可见性证明（D64 遗留门禁；G1）。
+int RunProbeDcompShow(const std::wstring& outDir);
 
 // ---- B7a-2 复检：用真实抓帧服务 + 真实渲染器出一帧 PNG（不依赖屏幕 Z 序）----
 // --dump-widget=<目录>：输出 widget-backdrop.png / widget-nobackdrop.png

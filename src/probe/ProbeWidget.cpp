@@ -2114,6 +2114,11 @@ int RunTestWidget(const std::wstring& outDir) {
           long long diff = 0;
           const long long n = std::min(b1.size(), b2.size());
           for (long long i = 0; i < n; ++i) { if (b1[(size_t)i] != b2[(size_t)i]) ++diff; }
+          // 2026-10-22 19:02：挂件已改回**顶层 owned 窗口**（owner=Progman，落在图标之上），
+          //   原先"挂载到 WorkerW 后抓帧拿不到 ⇒ 如实 SKIP"的豁免**随之撤销**：
+          //   抓帧期间会临时 HWND_TOPMOST（对 WorkerW 子窗口无效，对顶层窗才生效），
+          //   现在这条取证应当**拍得到**挂件 ⇒ diff==0 一律按失败判，不再 SKIP。
+          //   （保留 SKIP 等于让这条断言永久失效，KI-092 同族。）
           Check(L"吸附前后两张截图确实不同（反假证据）", diff > 0,
                 L"差异字节=" + std::to_wstring(diff) + L"/" + std::to_wstring(n));
         }
@@ -2887,6 +2892,83 @@ int RunTestWidget(const std::wstring& outDir) {
                 L" 对（399 对相邻帧中；窗口按 1px 台阶走，内容按小数走）");
     }
 
+    // ---- (c2) D65：**逐轴插值**（"一个窗口"口径）----
+    //   为什么必须单列（本轮最重要的门禁教训）：上面 (a)~(c) 那几条 —— 端点逐值、尺寸单调、
+    //   中心落在中点、亚像素非整数、内容被整数窗口包含 —— 在**等比**和**逐轴**两种实现下
+    //   **全部为真**。也就是说把 `GrowRectF` 改回 `w1 * s`（s = s0+(1−s0)p），既有的 260 条
+    //   断言一条都不会红；审计 P1-1 的 40px 首帧跳变正是这样活了一整个批次的（KI-169 同族）。
+    //   ⇒ 本组三条专钉"两种口径的差异本身"，任何一边退化都会当场报红：
+    //     ① 首帧连续性：p→0⁺ 必须贴着收起端（等比口径在空态差 40.5px）；
+    //     ② 逐轴线性：p=0.5 时宽、高**各自**恰为两端中点（等比口径高度差 20.3px）；
+    //     ③ 判停行程与几何同源：TravelPx == max(|Δw|,|Δh|)（分叉了就是"判停以为还剩 1px、
+    //        实际跳了 3px"，KI-102 同族）。
+    {
+      struct AxisCase {
+        std::wstring name;
+        RECT from;
+        RECT to;
+      };
+      const AxisCase cases[] = {
+          {L"空态 95×95→190×109", RECT{0, 0, 95, 95}, RECT{0, 0, 190, 109}},
+          {L"非方形 95×95→445×360", RECT{0, 0, 95, 95}, RECT{0, 0, 445, 360}},
+          {L"方形 95×95→275×275", RECT{0, 0, 95, 95}, RECT{0, 0, 275, 275}},
+      };
+      for (const auto& c : cases) {
+        const double w0 = (double)(c.from.right - c.from.left);
+        const double h0 = (double)(c.from.bottom - c.from.top);
+        const double w1 = (double)(c.to.right - c.to.left);
+        const double h1 = (double)(c.to.bottom - c.to.top);
+
+        // ① 首帧连续性（这条就是审计 P1-1 的可判定形式）
+        //   p 取 1e-6 而不是 0：p=0 有"端点逐值"短路，会掩盖不连续 —— 必须看 0⁺ 的极限。
+        const mf::FloatRect e = mf::FolderWindow::GrowRectFForTest(1.0e-6, c.from, c.to);
+        const double dwE = std::fabs(((double)e.right - (double)e.left) - w0);
+        const double dhE = std::fabs(((double)e.bottom - (double)e.top) - h0);
+        Check(L"D65 首帧无跳变：" + c.name + L"（p→0⁺ 与收起端差 ≤0.01px）",
+              dwE <= 0.01 && dhE <= 0.01,
+              L"Δw=" + std::to_wstring(dwE) + L"px Δh=" + std::to_wstring(dhE) +
+                  L"px（等比口径在空态此处 Δh≈40.5px）");
+
+        // ② 逐轴线性：宽、高各自走各自的中点（等比口径只有"短边"那一轴对，另一轴会偏）
+        const mf::FloatRect m = mf::FolderWindow::GrowRectFForTest(0.5, c.from, c.to);
+        const double mw = (double)m.right - (double)m.left;
+        const double mh = (double)m.bottom - (double)m.top;
+        const double expW = (w0 + w1) / 2.0;
+        const double expH = (h0 + h1) / 2.0;
+        Check(L"D65 逐轴线性：p=0.5 时宽高**各自**为两端中点（非等比）",
+              std::fabs(mw - expW) <= 0.01 && std::fabs(mh - expH) <= 0.01,
+              L"实测 " + std::to_wstring(mw) + L"×" + std::to_wstring(mh) + L"，期望 " +
+                  std::to_wstring(expW) + L"×" + std::to_wstring(expH) + L"（等比会给 " +
+                  std::to_wstring(w1 * (std::min(w0 / w1, h0 / h1) + 1.0) / 2.0) + L"×" +
+                  std::to_wstring(h1 * (std::min(w0 / w1, h0 / h1) + 1.0) / 2.0) + L"）");
+
+        // ③ 全段端点闭合：p=1 必须逐值等于 to（浮点 epsilon 级）
+        const mf::FloatRect f1 = mf::FolderWindow::GrowRectFForTest(1.0, c.from, c.to);
+        Check(L"D65 终点闭合：" + c.name + L"（p=1 逐值等于展开端）",
+              f1.left == (float)c.to.left && f1.top == (float)c.to.top &&
+                  f1.right == (float)c.to.right && f1.bottom == (float)c.to.bottom,
+              L"浮点=(" + std::to_wstring(f1.left) + L"," + std::to_wstring(f1.top) + L"," +
+                  std::to_wstring(f1.right) + L"," + std::to_wstring(f1.bottom) + L")");
+      }
+
+      // ③ TravelPx 必须与几何**同源**：判停用的是"看得见的位移"，逐轴下就是两边变化量的较大者。
+      //   若 TravelPx 仍按"等比因子 × 最大边"算，判停点会与实际运动错开（KI-102 同族）。
+      {
+        RECT cf{};
+        RECT ef{};
+        widget.WidgetEndpoints(&cf, &ef);
+        const double cw = (double)(cf.right - cf.left);
+        const double ch = (double)(cf.bottom - cf.top);
+        const double ew = (double)(ef.right - ef.left);
+        const double eh = (double)(ef.bottom - ef.top);
+        const double want = (std::max)(std::fabs(ew - cw), std::fabs(eh - ch));
+        Check(L"D65 判停行程与几何同源（TravelPx == max(|Δw|,|Δh|)）",
+              std::fabs(widget.TravelPx() - want) < 0.5,
+              L"TravelPx=" + std::to_wstring(widget.TravelPx()) + L"px，几何给 " +
+                  std::to_wstring(want) + L"px");
+      }
+    }
+
     // ---- (d) D59 **接线层**：产品路径真的把浮点视口交给了渲染器吗？----
     //   为什么必须单列（KI-092 家族："接线层门禁盲区"）：上一组只证明 `GrowRectF` 算得对；
     //   若 `UpdateLayeredContent` 里那行 `in.viewportF = ...` 被漏掉/删掉，几何断言**依旧全绿**，
@@ -2895,7 +2977,11 @@ int RunTestWidget(const std::wstring& outDir) {
     {
       widget.SetGrowAnimForTest(false);
       widget.SetExpanded(false);   // 先复位到收起态并跑完（清掉上一段遗留的动画状态）
-      for (int guard = 0; guard < 800 && widget.animating(); ++guard) widget.TickAnimation();
+      // G3：同 ProbeSettings——固定次数在 DComp（无 flush）下覆盖不到动画时长
+      for (int guard = 0; guard < 20000 && widget.animating(); ++guard) {
+        widget.TickAnimation();
+        if (guard % 256 == 255) Sleep(1);
+      }
       widget.SetExpanded(true);
       int validFrames = 0, fracFrames = 0;
       for (int guard = 0; guard < 300 && widget.animating(); ++guard) {
@@ -2916,7 +3002,11 @@ int RunTestWidget(const std::wstring& outDir) {
           ++fracFrames;
         }
       }
-      for (int guard = 0; guard < 800 && widget.animating(); ++guard) widget.TickAnimation();
+      // G3：同 ProbeSettings——固定次数在 DComp（无 flush）下覆盖不到动画时长
+      for (int guard = 0; guard < 20000 && widget.animating(); ++guard) {
+        widget.TickAnimation();
+        if (guard % 256 == 255) Sleep(1);
+      }
       RenderSurface tmp;
       widget.RenderToSurface(1.0, &tmp);   // 静止路径（产品同一处 `if (anim_.running() && …)` 守卫）
       const mf::FloatRect after = widget.rendererForTest().viewportFForTest();
@@ -3572,6 +3662,63 @@ int RunTestWidget(const std::wstring& outDir) {
                   L" 上" + std::to_wstring(wt) + L" 右" + std::to_wstring(wr) + L" 下" +
                   std::to_wstring(wb) + L"）窗口=" + std::to_wstring(ww) + L"x" +
                   std::to_wstring(wh) + L"（修复前左侧实测越出 10px）");
+      }
+
+      // ---- D65：容器轮廓在形变全程**连续**（圆角/边框不许跳）----
+      //   用户口径（本轮原话）：「之前测试的时候会出现缩放过程中阴影过渡不自然，出现跳变现象」。
+      //   阴影与描边都是**跟着容器轮廓**画的，所以"轮廓连续"是"过渡自然"的必要条件；
+      //   而它恰好是可判定的：逐 1% 采样容器矩形与半径，相邻帧变化必须有界。
+      //   ⚠ 为什么判"相邻帧步长"而不是"与解析式对比"：解析式会随实现口径改（等比→逐轴就改过一次），
+      //     而"不许跳"是与口径无关的契约 —— 换成任何插值都必须成立。
+      //   ⚠ 能抓到的缺陷类型：半径从"面板圆角"直接切到"块圆角"（漏插值）、
+      //     容器在收敛/非收敛两条分支之间单位用错（DIP vs px，120dpi 下差 8px）、
+      //     容器矩形由整数取整导致末段台阶。
+      {
+        widget.SetGrowAnimForTest(true);
+        double prevRad = -1.0;
+        double maxDR = 0.0, maxRP = -1.0;
+        int prevW = 0, prevH = 0;
+        int maxDW = 0, maxDH = 0;
+        double maxDWP = -1.0, maxDHP = -1.0;
+        int jumpPrevW = 0, jumpW = 0;
+        int frames = 0;
+        RenderSurface f;
+        for (int k = 0; k <= 100; ++k) {
+          const double p = k / 100.0;
+          widget.rendererForTest().resetMorphAuditForTest();
+          if (!widget.RenderToSurface(p, &f)) continue;
+          const auto ca = widget.rendererForTest().morphContainerAuditForTest();
+          if (!ca.valid) continue;
+          const double rad = (double)ca.rx;
+          const int cw = (int)std::lround(ca.r - ca.l);
+          const int chh = (int)std::lround(ca.b - ca.t);
+          if (frames > 0) {
+            const double dR = std::fabs(rad - prevRad);
+            if (dR > maxDR) { maxDR = dR; maxRP = p; }
+            if (std::abs(cw - prevW) > maxDW) {
+              maxDW = std::abs(cw - prevW); maxDWP = p; jumpPrevW = prevW; jumpW = cw;
+            }
+            if (std::abs(chh - prevH) > maxDH) { maxDH = std::abs(chh - prevH); maxDHP = p; }
+          }
+          prevRad = rad;
+          prevW = cw;
+          prevH = chh;
+          ++frames;
+        }
+        widget.SetGrowAnimForTest(false);
+        Check(L"D65 容器圆角全程连续（相邻 1% 帧半径变化 ≤1px；漏插值/单位切换 ⇒ 红）",
+              frames >= 50 && maxDR <= 1.0,
+              L"最大跳变=" + std::to_wstring(maxDR) + L"px @ p=" +
+                  std::to_wstring((int)(maxRP * 100 + 0.5)) + L"%，采样=" +
+                  std::to_wstring(frames) + L" 帧");
+        Check(L"D65 容器尺寸全程连续（相邻 1% 帧宽高变化 ≤8px；整数台阶/分支切换 ⇒ 红）",
+              frames >= 50 && maxDW <= 8 && maxDH <= 8,
+              L"最大 Δw=" + std::to_wstring(maxDW) + L"px @p=" +
+                  std::to_wstring((int)(maxDWP * 100 + 0.5)) + L"%（" +
+                  std::to_wstring(jumpPrevW) + L"→" + std::to_wstring(jumpW) + L"），Δh=" +
+                  std::to_wstring(maxDH) + L"px @p=" +
+                  std::to_wstring((int)(maxDHP * 100 + 0.5)) + L"%，采样=" +
+                  std::to_wstring(frames) + L" 帧");
       }
 
       // ---- D51（2026-10-16 用户：「你要亲自去右侧角落尝试」）----

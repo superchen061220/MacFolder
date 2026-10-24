@@ -43,6 +43,8 @@ struct ConfigItem {
 //   · theme          → 待 **B7b**（主题渲染）
 //   · glassStrength  → **已消费（B7a-2 C，2026-10-22）**：`Material::GlassParamsForStrength`
 //                       把 0–1 换算成 n / bezel；UI 滑块 0–100 ↔ 0–1 的换算只在 UI 层
+//   · backdropBlur   → **已消费（D67，2026-10-23）**：`theme::FrostForBlur` 把 0–1 换算成
+//                       σ(DIP) 与 saturate，交给抓帧线程的 `PrepareBackdrop`
 //   · coexistWarn    → 随 **F20 缓议**预留
 //   · portable       → 随 **F13 缓议**预留（B6 不切数据根，见 DataRoot()）
 //   · onboardingDone → 随 **F10 缓议**预留
@@ -58,6 +60,14 @@ struct ConfigItem {
 struct Settings {
   std::wstring theme = L"auto";              // dark | light | auto
   double glassStrength = 0.5;                // 0–1 归一化
+  // D67（2026-10-23）：背景模糊度（0–1）。0 = 背后像素原样透上来（上一版的观感），
+  //   1 = σ≈12 DIP（背景只剩色块）。默认 0.6 → σ≈4.3 DIP，是"看得出玻璃、又认得出背后"的档。
+  double backdropBlur = 0.6;
+  // G4（2026-10-23）：GPU 玻璃观感滑块（--dcomp 模式生效；ULW 走 CPU 链不受影响）。
+  //   glassOpacity = 玻璃体不透明度（0–1；越低越透，0.68 = 32% 真透）。
+  //   veilStrength = 顶部白纱权重系数（0–1；1 = theme 原值，0.5 = 减半）。
+  double glassOpacity = 0.68;
+  double veilStrength = 0.5;
   std::wstring grid = L"3x3";                // 3x3 | 4x4 | 5x4（仅新建文件夹默认值）
   bool collapseAfterLaunch = false;          // D20：默认不收起
   std::wstring hotkey = L"Ctrl+Alt+Space";   // D15

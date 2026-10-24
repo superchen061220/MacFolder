@@ -51,8 +51,21 @@ compile_commands.json
 !docs/evidence/**
 
 # ---- 探针输出目录（2026-10-21）----
-# `--test-render` / `--test-widget` 每次运行都会覆写这两个目录（约定见 docs/README §5 证据规范）：
+# `--test-<gate>=<dir>` 每次运行都会覆写对应目录（约定见 docs/README §5 证据规范）：
 #   它们是**本机一次运行**的中间产物，不是里程碑证据 —— 需要留痕时把具体文件按命名规范
 #   `<BATCH>-<slug>-<yyyyMMdd-HHmm>.<ext>` 拷进 `docs/evidence/`，不要整目录入库。
+# 2026-10-24 补齐：此前只列了 render/widget，B6 之后新增的六支门禁与探针转储目录
+#   一直以未跟踪状态摆在根目录（`git status` 长期被噪声占满）。
 /render-out/
 /widget-out/
+/layout-out/
+/config-out/
+/app-out/
+/crash-out/
+/settings-out/
+/drop-out/
+/undo-out/
+/material-out/
+/capture-out/
+/dump-out/
+/gpu-glass-out/

@@ -1,0 +1,559 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>缩放动画 · 三种口径对照</title>
+<style>
+  :root{
+    --bg:#0a0d13; --card:#11161f; --line:#1e2633; --txt:#e7ebf2;
+    --dim:#8b95a7; --dim2:#5d6675; --accent:#6ea8fe;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:var(--bg); color:var(--txt);
+    font:13px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+    padding:24px 28px 32px;
+  }
+  h1{font-size:15px;font-weight:500;margin:0 0 4px;}
+  .sub{color:var(--dim);font-size:12px;margin-bottom:18px;}
+  .bar{display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin-bottom:18px;}
+  .grp{display:flex;align-items:center;gap:8px;}
+  .lbl{color:var(--dim2);font-size:12px;}
+  .seg{display:flex;background:#141a24;border:1px solid var(--line);border-radius:8px;overflow:hidden;}
+  .seg button{
+    background:none;border:0;color:var(--dim);font:inherit;font-size:12px;
+    padding:5px 11px;cursor:pointer;
+  }
+  .seg button+button{border-left:1px solid var(--line);}
+  .seg button.on{background:#1e2b40;color:var(--txt);}
+  .btn{
+    background:#1d6ef5;border:0;color:#fff;font:inherit;font-size:12px;
+    padding:6px 14px;border-radius:8px;cursor:pointer;
+  }
+  .btn.ghost{background:#18202c;color:var(--txt);border:1px solid var(--line);}
+  .chk{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:12px;cursor:pointer;user-select:none;}
+  .chk input{accent-color:var(--accent);}
+
+  main{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;}
+  .col{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 10px 12px;}
+  .col.ctrl{border-color:#25324a;}
+  .hd{display:flex;align-items:baseline;justify-content:space-between;padding:0 4px 8px;}
+  .nm{font-size:13px;font-weight:500;}
+  .tag{font-size:11px;color:var(--dim2);}
+  canvas{width:100%;height:304px;display:block;border-radius:8px;}
+  .ft{display:flex;justify-content:space-between;padding:8px 4px 0;font-size:11px;color:var(--dim);}
+  .dim-read{font-family:ui-monospace,Consolas,monospace;color:var(--txt);}
+  .dim-read.jump{color:#ff7a7a;}
+  .note{padding:6px 4px 0;font-size:11px;color:var(--dim2);line-height:1.5;min-height:32px;}
+  .note b{color:var(--dim);font-weight:500;}
+
+  footer{margin-top:20px;padding-top:14px;border-top:1px solid var(--line);
+    color:var(--dim2);font-size:12px;line-height:1.75;}
+  footer b{color:var(--dim);font-weight:500;}
+  kbd{background:#1a2130;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:11px;}
+</style>
+</head>
+<body>
+
+<h1>缩放动画 · 三种口径对照</h1>
+<div class="sub">四列的收起端/展开端完全一致（95×95 + 3×3 微预览 ↔ 同一套网格），只有“框怎么算”和“内容怎么交接”不同。建议 0.3× 慢放看首末帧。</div>
+
+<div class="bar">
+  <div class="grp">
+    <span class="lbl">场景</span>
+    <div class="seg" id="sceneSeg">
+      <button data-s="grid5" class="on">非方形 445×360 · 9 项</button>
+      <button data-s="grid3">方形 275×275</button>
+      <button data-s="empty">空文件夹 190×109</button>
+    </div>
+  </div>
+  <div class="grp">
+    <span class="lbl">速度</span>
+    <div class="seg" id="speedSeg">
+      <button data-v="1" class="on">1×</button>
+      <button data-v="0.3">0.3×</button>
+      <button data-v="0.12">0.12×</button>
+    </div>
+  </div>
+  <button class="btn" id="playBtn">展开</button>
+  <label class="chk"><input type="checkbox" id="loopChk" checked> 自动循环</label>
+</div>
+
+<main id="grid"></main>
+
+<footer>
+  <div><b>四列的端点完全一致</b>：收起端都是 95×95 方块 + 3×3 微预览 + 标签，展开端都是同一套网格；差别只在框的口径与内容交接方式。</div>
+  <div><b>当前实现</b>：框用单一等比因子（`s = s0 + (1−s0)p`），端点靠 `p=0` 特判兜住 ⇒ <b>末帧那一下就是跳变</b>（空态 95px → 55px）。</div>
+  <div><b>A · 两趟交叉淡变</b>：块趟与面板趟各自逐轴铺满再交叉淡变 ⇒ 两套布局重影、图标被框拉成竖条。</div>
+  <div><b>B · 逐条目飞位</b>：单趟，9 个图标各自从微预览位飞到网格位、尺寸一起长大；框逐轴、端点闭合、全程同步。</div>
+  <div><b>C · 缩小-交换-长大</b>：内容在 p=0.5 附近缩到 0 再换一套，没有重影，但中点会空一下。</div>
+  <div style="margin-top:6px;color:#4e5766">A/B/C 三列用的是同一个逐轴矩形，读数全程连续；只有灰色列会标红。</div>
+</footer>
+
+<script>
+const DPR = Math.max(1, Math.min(devicePixelRatio || 1, 2));
+window.onerror = (m,s,l) => { document.title = 'ERR ' + m + ' @line ' + l; };
+const SPRING_K = 8.782929110;
+const DUR_EXPAND = 500, DUR_COLLAPSE = 360;
+
+const SCENES = {
+  grid5: { from:{w:95,h:95}, to:{w:445,h:360}, cols:4, rows:3, n:9,  empty:false },
+  grid3: { from:{w:95,h:95}, to:{w:275,h:275}, cols:3, rows:3, n:9,  empty:false },
+  empty: { from:{w:95,h:95}, to:{w:190,h:109}, cols:0, rows:0, n:0,  empty:true  },
+};
+
+const MODES = [
+  { id:'cur', name:'当前实现', tag:'', ctrl:true,
+    note:'等比框（单一 s）+ p=0 特判；内容逐条目插值。两端不闭合 ⇒ 收起/展开的末帧跳一下。',
+    cost:'末帧跳 40px（空态）' },
+  { id:'A', name:'A · 两趟交叉淡变', tag:'',
+    note:'块趟（源=块）与面板趟（源=面板）各自逐轴铺满并交叉淡变。两套布局叠在一起。',
+    cost:'重影 + 图标被拉伸' },
+  { id:'B', name:'B · 逐条目飞位', tag:'',
+    note:'单趟：每个图标从 3×3 微预览位飞到网格位，尺寸同步长大。苹果的做法。',
+    cost:'条目中途会交叉' },
+  { id:'C', name:'C · 缩小-交换-长大', tag:'',
+    note:'内容在 p=0.5 处缩到 0，换成另一套再长大，用消失避开重影。',
+    cost:'中点附近内容空白' },
+];
+
+const ICONS = ['#5b8cff','#37c98b','#f2a33c','#e8668a','#9b7bff',
+               '#28b8d4','#f0c53d','#e85d5d','#6a8cff'];
+
+let sceneKey = 'grid5';
+let speed = 1;
+let loop = true;
+let p = 0;                       // 0 = 收起，1 = 展开
+let anim = { active:false, t:0, dur:0, startP:0, target:0 };
+let holdUntil = 0;
+let running = false;
+let playBtnMode = 'expand';
+
+const grid = document.getElementById('grid');
+const cols = [];
+
+function springAt(tMs, durMs){
+  const w0 = SPRING_K / durMs;      // ζ=1 临界阻尼
+  const x = w0 * tMs;
+  return 1 - Math.exp(-x) * (1 + x);
+}
+function lerp(a,b,t){ return a + (b-a)*t; }
+
+class Column{
+  constructor(mode){
+    this.mode = mode;
+    const el = document.createElement('div');
+    el.className = 'col' + (mode.ctrl ? ' ctrl' : '');
+    el.innerHTML =
+      '<div class="hd"><span class="nm">' + mode.name + '</span>' +
+      '<span class="tag">' + mode.tag + '</span></div>' +
+      '<canvas></canvas>' +
+      '<div class="ft"><span class="note" style="min-height:0;padding:0"></span>' +
+      '<span class="dim-read">—</span></div>' +
+      '<div class="note"></div>';
+    grid.appendChild(el);
+    this.el = el;
+    this.cv = el.querySelector('canvas');
+    this.ctx = this.cv.getContext('2d');
+    this.tagEl = el.querySelector('.tag');
+    this.readEl = el.querySelector('.dim-read');
+    this.noteEl = el.querySelector('.note');
+    this.noteEl.innerHTML = '<b>' + mode.cost + '</b> · ' + mode.note;
+    this.lastTxt = '';
+    this.jumpUntil = 0;
+    this.lastDims = null;
+  }
+
+  resize(){
+    const r = this.cv.getBoundingClientRect();
+    this.cw = Math.max(120, r.width);
+    this.ch = Math.max(120, r.height);
+    this.cv.width = Math.round(this.cw * DPR);
+    this.cv.height = Math.round(this.ch * DPR);
+  }
+
+  calc(p){
+    const S = SCENES[sceneKey];
+    const f = { w:S.from.w, h:S.from.h };
+    const t = { w:S.to.w, h:S.to.h };
+    const m = this.mode.id;
+
+    if (m === 'cur'){
+      const s0 = Math.min(f.w/t.w, f.h/t.h);
+      if (p <= 0.0008) return { w:f.w, h:f.h, radius:24, glass:0.52 };
+      const s = s0 + (1 - s0) * p;
+      return { w:t.w*s, h:t.h*s, radius:lerp(24,26,p), glass:lerp(0.52,0.12,p) };
+    }
+    // A / B / C：三者共用同一个**逐轴**矩形（端点闭合、无跳变），差异只在内容交接
+    return { w:lerp(f.w,t.w,p), h:lerp(f.h,t.h,p), radius:lerp(24,26,p), glass:lerp(0.52,0.12,p) };
+  }
+
+  draw(p){
+    const ctx = this.ctx, cw = this.cw, ch = this.ch;
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+    ctx.clearRect(0,0,cw,ch);
+
+    // 桌面感背景
+    const g = ctx.createLinearGradient(0,0,cw,ch);
+    g.addColorStop(0,'#161d2b'); g.addColorStop(1,'#0d1219');
+    ctx.fillStyle = g; ctx.fillRect(0,0,cw,ch);
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
+    for (let y=12; y<ch; y+=22) for (let x=12; x<cw; x+=22){
+      ctx.beginPath(); ctx.arc(x,y,0.8,0,6.283); ctx.fill();
+    }
+
+    // 统一缩放：四列同场景用同一 scale，尺寸可比
+    const S = SCENES[sceneKey];
+    const bboxW = Math.max(S.from.w, S.to.w), bboxH = Math.max(S.from.h, S.to.h);
+    const s = Math.min((cw-46)/bboxW, (ch-46)/bboxH, 1.15);
+    const ox = cw/2, oy = ch/2;
+
+    const r = this.calc(p);
+    const W = r.w*s, H = r.h*s, X = ox - W/2, Y = oy - H/2;
+
+    // 玻璃框
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,0.55)';
+    ctx.shadowBlur = 18*s;
+    ctx.shadowOffsetY = 6*s;
+    rr(ctx, X, Y, W, H, Math.min(r.radius*s, W/2, H/2));
+    ctx.fillStyle = 'rgba(255,255,255,' + r.glass.toFixed(3) + ')';
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    rr(ctx, X+0.5, Y+0.5, W-1, H-1, Math.min(r.radius*s, W/2, H/2));
+    ctx.strokeStyle = 'rgba(255,255,255,0.42)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+
+    // 内容裁剪
+    ctx.save();
+    rr(ctx, X, Y, W, H, Math.min(r.radius*s, W/2, H/2));
+    ctx.clip();
+    this.drawContent(ctx, X, Y, W, H, s, p, S);
+    ctx.restore();
+
+    // 收起态标签
+    const la = Math.max(0, 1 - p*3.2);
+    if (la > 0.01){
+      ctx.globalAlpha = la*la;
+      ctx.fillStyle = 'rgba(255,255,255,0.92)';
+      ctx.font = (11*s).toFixed(1) + 'px -apple-system,"Segoe UI","Microsoft YaHei",sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillText('文件夹', ox, Y+H+8*s);
+      ctx.globalAlpha = 1;
+    }
+
+    // 读数
+    const start = this.calc(0);
+    let tagTxt = '起点 ' + Math.round(start.w) + '×' + Math.round(start.h);
+    if (DEBUG && this.dbg) tagTxt = this.dbg;
+    if (tagTxt !== this.lastTag){ this.tagEl.textContent = tagTxt; this.lastTag = tagTxt; }
+
+    const txt = Math.round(r.w) + '×' + Math.round(r.h);
+    if (txt !== this.lastTxt){
+      if (this.lastDims){
+        const dw = Math.abs(r.w - this.lastDims.w), dh = Math.abs(r.h - this.lastDims.h);
+        if (dw > 4 || dh > 4) this.jumpUntil = performance.now() + 260;
+      }
+      this.lastDims = { w:r.w, h:r.h };
+      this.readEl.textContent = txt;
+      this.lastTxt = txt;
+      this.readEl.classList.toggle('jump', performance.now() < this.jumpUntil);
+    } else {
+      this.readEl.classList.toggle('jump', performance.now() < this.jumpUntil);
+    }
+  }
+
+  drawContent(ctx, X, Y, W, H, s, p, S){
+    const m = this.mode.id;
+    const cx = X + W/2, cy = Y + H/2;
+    let cMinY = 1e9, cMaxY = -1e9;
+    const mark = (r) => { if (r.y < cMinY) cMinY = r.y; if (r.y+r.h > cMaxY) cMaxY = r.y+r.h; };
+
+    if (S.empty){
+      // 空态：虚线框从“块内小框”长成“面板大框”，三种口径共用（差异只在框）
+      const k0 = Math.min(W, H);
+      const dw = lerp(k0*0.62, W*0.58, p);
+      const dh = lerp(k0*0.58, H*0.54, p);
+      const dy0 = lerp(cy - H*0.06, cy, p);
+      ctx.save();
+      ctx.setLineDash([5*s, 4*s]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.30)';
+      ctx.lineWidth = 1;
+      rr(ctx, cx - dw/2, dy0 - dh/2, dw, dh, 10*s);
+      ctx.stroke();
+      ctx.restore();
+      if (p > 0.30){
+        ctx.globalAlpha = Math.min(1, (p-0.30)/0.35);
+        ctx.fillStyle = 'rgba(255,255,255,0.62)';
+        ctx.font = (10*s).toFixed(1) + 'px -apple-system,"Segoe UI",sans-serif';
+        ctx.textAlign='center'; ctx.textBaseline='middle';
+        ctx.fillText('此文件夹为空', cx, cy);
+        ctx.globalAlpha = 1;
+      }
+      return;
+    }
+
+    const n = S.n;
+    const slots = panelSlots(S);
+    const sx = W/S.to.w, sy = H/S.to.h;
+    const kIso = Math.min(sx, sy);
+
+    // 收起端：块内 3×3 微预览（iso=true ⇒ 图标保持方形）
+    const blk = (i, iso) => {
+      const c = i%3, r = Math.floor(i/3);
+      const uw = iso ? Math.min(W,H) : W;
+      const uh = iso ? Math.min(W,H) : H;
+      const bw = uw*0.152, bh = uh*0.152;
+      const stX = uw*0.212, stY = uh*0.212;
+      // 内容中心必须与框中心重合：标签画在框外下方，不占框内空间
+      const midY = Y + H*0.5;
+      return { x: X + W/2 + (c-1)*stX - bw/2, y: midY + (r-1)*stY - bh/2, w: bw, h: bh };
+    };
+    // 展开端：面板格位映射到当前框（配对表避免轨迹大交叉）
+    const mp = mapToTarget(S);
+    const pan = (i, iso) => {
+      const sl = slots[mp[i]];
+      const kx = iso ? kIso : sx, ky = iso ? kIso : sy;
+      const iw = sl.w*kx, ih = sl.h*ky;
+      return { x: X + sl.cx*sx - iw/2, y: Y + sl.cy*sy - ih/2, w: iw, h: ih };
+    };
+
+    if (m === 'A'){
+      // 两趟交叉淡变：块趟（源=块）与面板趟（源=面板）各自逐轴铺满 ⇒ 重影 + 尺寸不一致
+      const ba = Math.max(0, 1 - p/0.32);
+      const pa = Math.max(0, Math.min(1, (p-0.26)/0.34));
+      if (ba > 0.01){
+        ctx.globalAlpha = ba;
+        for (let i=0;i<n;i++){ const b = blk(i, false); mark(b); drawIcon(ctx, b.x, b.y, b.w, b.h, ICONS[i%9], 1); }
+        ctx.globalAlpha = 1;
+      }
+      if (pa > 0.01){
+        ctx.globalAlpha = pa;
+        for (let i=0;i<n;i++){ const q = pan(i, false); mark(q); drawIcon(ctx, q.x, q.y, q.w, q.h, ICONS[i%9], 1); }
+        ctx.globalAlpha = 1;
+      }
+    } else if (m === 'C'){
+      // 缩小-交换-长大：内容在 p=0.5 处缩到 0 再换一套，避开重影
+      const k = Math.abs(2*p - 1);
+      if (k >= 0.02){
+        ctx.save();
+        ctx.translate(cx, cy); ctx.scale(k, k); ctx.translate(-cx, -cy);
+        const src = (p < 0.5);
+        for (let i=0;i<n;i++){
+          const r = src ? blk(i, true) : pan(i, true); mark(r);
+          drawIcon(ctx, r.x, r.y, r.w, r.h, ICONS[i%9], 1);
+        }
+        ctx.restore();
+      }
+    } else {
+      // cur / B：单趟逐条目插值（收起 3×3 → 面板格位）
+      for (let i=0;i<n;i++){
+        const b = blk(i, true), q = pan(i, true);
+        const x = lerp(b.x, q.x, p), y = lerp(b.y, q.y, p);
+        const w = lerp(b.w, q.w, p);
+        mark({ y, h: w });
+        drawIcon(ctx, x, y, w, w, ICONS[i%9], 1);
+      }
+    }
+    if (DEBUG && cMaxY > cMinY){
+      const cc = (cMinY + cMaxY)/2, bc = Y + H/2;
+      this.dbg = 'dY=' + ((cc - bc)*1000 | 0)/1000 + ' H=' + (H*1000|0)/1000 +
+                 ' boxH=' + ((cMaxY-cMinY)*1000|0)/1000;
+    }
+  }
+}
+
+// 面板坐标系下的格位（中心 + 尺寸，单位 = 真实 px）
+function panelSlots(S){
+  const { to, cols, rows, n } = S;
+  const padX = to.w * 0.09, padY = to.h * 0.10;
+  const gapX = to.w * 0.045, gapY = to.h * 0.06;
+  const cellW = (to.w - padX*2 - gapX*(cols-1)) / cols;
+  const cellH = (to.h - padY*2 - gapY*(rows-1)) / rows;
+  const size = Math.min(60, cellW*0.86, cellH*0.72);
+  const out = [];
+  for (let i=0;i<n;i++){
+    const c = i % cols, r = Math.floor(i / cols);
+    out.push({
+      cx: padX + c*(cellW+gapX) + cellW/2,
+      cy: padY + r*(cellH+gapY) + cellH/2,
+      w: size, h: size,
+    });
+  }
+  return out;
+}
+
+// 收起端 3×3 → 目标网格的**配对表**：先按行对齐，溢出的再填右侧空位。
+//   不做这个的话，行优先 index 映射会让第 4 个条目从右中飞到左上，轨迹大交叉 ⇒ 观感像乱撒。
+function mapToTarget(S){
+  const n = S.n, cols = S.cols;
+  const dstRows = Math.ceil(n / cols);
+  const cap = [];
+  for (let r=0;r<dstRows;r++) cap[r] = Math.min(cols, n - r*cols);
+  const used = new Array(n).fill(false);
+  const out = new Array(n).fill(-1);
+  for (let r=0;r<3;r++){
+    const src = [];
+    for (let c=0;c<3;c++){ const id = r*3+c; if (id < n) src.push(id); }
+    const take = Math.min(src.length, cap[r] || 0);
+    for (let k=0;k<take;k++){ out[src[k]] = r*cols + k; used[r*cols+k] = true; }
+  }
+  const free = [];
+  for (let i=0;i<n;i++) if (!used[i]) free.push(i);
+  let fi = 0;
+  for (let i=0;i<n;i++) if (out[i] < 0) out[i] = free[fi++];
+  return out;
+}
+
+function drawIcon(ctx, x, y, w, h, color, scaleHint){
+  if (w < 1.2 || h < 1.2) return;
+  const rad = Math.min(w,h) * 0.26;
+  rr(ctx, x, y, w, h, rad);
+  ctx.fillStyle = color;
+  ctx.fill();
+  ctx.save();
+  rr(ctx, x, y, w, h, rad);
+  ctx.clip();
+  ctx.fillStyle = 'rgba(255,255,255,0.16)';
+  ctx.fillRect(x, y, w, h*0.42);
+  ctx.restore();
+  const rr2 = Math.min(w,h)*0.17;
+  if (rr2 > 0.4) {
+    ctx.beginPath();
+    ctx.arc(x+w/2, y+h/2, rr2, 0, 6.2832);
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.fill();
+  }
+}
+
+function rr(ctx, x, y, w, h, r){
+  r = Math.max(0, Math.min(r, w/2, h/2));
+  ctx.beginPath();
+  ctx.moveTo(x+r, y);
+  ctx.arcTo(x+w, y,   x+w, y+h, r);
+  ctx.arcTo(x+w, y+h, x,   y+h, r);
+  ctx.arcTo(x,   y+h, x,   y,   r);
+  ctx.arcTo(x,   y,   x+w, y,   r);
+  ctx.closePath();
+}
+
+// ---------- 控制器 ----------
+function startTo(target){
+  const cur = p;
+  const dur = (target > cur ? DUR_EXPAND : DUR_COLLAPSE) * Math.abs(target - cur);
+  anim.startP = cur;
+  anim.target = target;
+  anim.dur = Math.max(dur, 16);
+  anim.t = 0;
+  anim.active = true;
+  holdUntil = 0;
+  playBtnMode = target > 0.5 ? 'collapse' : 'expand';
+  document.getElementById('playBtn').textContent = playBtnMode === 'collapse' ? '收起' : '展开';
+  if (!running){ running = true; last = performance.now(); requestAnimationFrame(frame); }
+}
+
+document.getElementById('playBtn').onclick = () => {
+  if (playBtnMode === 'collapse') startTo(0);
+  else startTo(1);
+};
+
+document.getElementById('loopChk').onchange = e => {
+  loop = e.target.checked;
+  if (loop) scheduleNext();
+};
+
+document.querySelectorAll('#sceneSeg button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#sceneSeg button').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    sceneKey = b.dataset.s;
+    cols.forEach(c => { c.lastTxt=''; c.lastDims=null; });
+  };
+});
+
+document.querySelectorAll('#speedSeg button').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('#speedSeg button').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    speed = parseFloat(b.dataset.v);
+  };
+});
+
+function scheduleNext(){
+  if (!loop) return;
+  holdUntil = performance.now() + 700;
+  anim.active = false;
+}
+
+let last = performance.now();
+function frame(now){
+  running = true;
+  const dt = Math.min(now - last, 60);
+  last = now;
+
+  if (anim.active){
+    anim.t += dt * speed;
+    if (anim.t >= anim.dur){
+      p = anim.target;
+      anim.active = false;
+      scheduleNext();
+    } else {
+      const k = springAt(anim.t, anim.dur);
+      p = anim.startP + (anim.target - anim.startP) * k;
+    }
+  } else if (loop && now >= holdUntil && holdUntil > 0){
+    if (p > 0.5) startTo(0); else startTo(1);
+  }
+
+  cols.forEach(c => c.draw(p));
+  requestAnimationFrame(frame);
+}
+
+function build(){
+  grid.innerHTML = ''; cols.length = 0;
+  MODES.forEach(m => cols.push(new Column(m)));
+  cols.forEach(c => c.resize());
+  p = 0;
+  document.getElementById('playBtn').textContent = '展开';
+  playBtnMode = 'expand';
+  holdUntil = performance.now() + 500;
+  cols.forEach(c => c.draw(0));
+}
+
+// ?p=0.45 可冻结在指定进度，?scene=empty 可指定场景
+const QS = new URLSearchParams(location.search);
+if (QS.get('scene') && SCENES[QS.get('scene')]){
+  sceneKey = QS.get('scene');
+  document.querySelectorAll('#sceneSeg button').forEach(b => {
+    b.classList.toggle('on', b.dataset.s === sceneKey);
+  });
+}
+const DEBUG = QS.has('debug');
+const FROZEN = QS.has('p')
+  ? Math.max(0, Math.min(1, parseFloat(QS.get('p')) || 0))
+  : null;
+
+window.addEventListener('resize', () => {
+  cols.forEach(c => c.resize());
+  if (FROZEN !== null) cols.forEach(c => c.draw(FROZEN));
+});
+build();
+if (FROZEN !== null){
+  p = FROZEN;
+  anim.active = false; holdUntil = 0; loop = false;
+  document.getElementById('loopChk').checked = false;
+  document.getElementById('playBtn').textContent = FROZEN > 0.5 ? '收起' : '展开';
+  playBtnMode = FROZEN > 0.5 ? 'collapse' : 'expand';
+  cols.forEach(c => c.draw(FROZEN));
+  cols.forEach(c => c.draw(FROZEN));
+} else {
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

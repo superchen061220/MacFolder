@@ -24,6 +24,8 @@
 #include "b5/UndoStack.h"
 #include "config/ConfigStore.h"
 #include "ui/Animator.h"
+#include "ui/CompositionHost.h"   // D64：DComp 呈现层
+#include "ui/GpuGlass.h"           // G4：GPU 玻璃（直渲 DComp surface）
 #include "ui/LayoutEngine.h"
 #include "ui/Material.h"
 #include "ui/Renderer.h"
@@ -33,6 +35,15 @@ namespace mf {
 class CaptureService;   // B7a-2：抓帧服务（SetCaptureService 注入）
 
 class FolderWindow {
+
+ public:  // ---- G2（2026-10-23）：DComp 呈现层实验开关（`--dcomp`），**默认关（走 ULW）** ----
+  //   为什么默认关：DComp 提交段 +1.5ms 把自走循环的工作时长顶过 8.3ms 合成边界，
+  //   D54 平滑度实测抖动 3% 上界 → 57%、节拍 90fps → 52fps（数据见 known-issues §73）。
+  //   ULW 时代的中位数 9.7ms 本来就贴着 9.6ms 门限 —— 节拍系统需要一次专门的
+  //   DComp 原生改造（Commit 语义与 DwmFlush 的配帧关系），不是顺手能修的。
+  static void EnableDCompPresentation(bool on) { sDCompEnabled_ = on; }
+  static bool DCompPresentationEnabled() { return sDCompEnabled_; }
+  static bool sDCompEnabled_;
  public:
   // ---- B4k（D23 · 2026-10-15，用户截图诉求）收起态尺寸语义（取代 B4j 的"格口=块"）----
   //   · **块**（用户看得见的圆角玻璃块）= 桌面图标**图形**尺寸：注册表 IconSize
@@ -63,6 +74,24 @@ class FolderWindow {
   //   改动后**若面板正展开**，立即重订阅抓帧（位移场按新参数重建），否则下次展开生效。
   void SetGlassStrength(double s);
   double glassStrength() const { return glassStrength_; }
+
+  // ---- D67（2026-10-23）：背景模糊度（settings.backdropBlur，0–1）----
+  //   换算点只有一处：`theme::FrostForBlur`（0 → 清晰、1 → σ12 DIP）。
+  //   它直接决定**抓帧线程**的模糊半径（`PrepareBackdrop` 在后台线程跑），
+  //   所以改它必须重订阅（旧订阅的回调里捕获的是旧 σ），而不是只改一个渲染参数。
+  void SetBackdropBlur(double b);
+  // G4：GPU 玻璃观感滑块。改值后静止态下一帧直接生效（不需要重订阅抓帧）。
+  void SetGlassOpacity(double v);
+  void SetVeilStrength(double v);
+  double backdropBlur() const { return backdropBlur_; }
+
+  // ---- D70（2026-10-23）：拖动时让背板订阅区**跟着窗口走** ----
+  //   旧口径只按"展开行程"订一次；拖出该矩形后采样越界被 clamp 成拉丝错位，
+  //   且挂件被 WDA 排除、桌面静止 ⇒ duplication 不送帧，背板永远追不上（用户实测"拖动跳变"）。
+  //   覆盖判定按"已请求区域"（含提前量），天然节流；挪完矩形必须 RequestPump 逼一帧。
+  void FollowBackdrop();
+  RECT backdropWantRect_{};      // 最近一次请求的订阅区域（屏幕 px，含提前量）
+  bool hasBackdropWant_ = false;
 
   HWND hwnd() const { return hwnd_; }
   bool visible() const { return show_; }
@@ -439,15 +468,39 @@ class FolderWindow {
   CaptureService* capture_ = nullptr;
   uint64_t backdropToken_ = 0;
   std::mutex backdropMu_;
+  // D64（2026-10-22）：DComp 呈现层（内容层；玻璃层 S3 叠在它下面）
+  std::unique_ptr<CompositionHost> comp_;
+
+  // ---- G4（2026-10-23）：GPU 玻璃层（仅 --dcomp）----
+  //   背板 = backdropCur_（PrepareBackdrop：模糊+未饱和，着色器自己做 saturate），
+  //   按 seq 上传到共享设备纹理；玻璃几何 = 静止态（panel / icon）+ 插值半径。
+  //   morph 期间不用 GPU 玻璃（内容层 CPU 玻璃接管，端点由 D68 连续性保证）。
+  GpuGlass gpu_;
+  ID3D11Texture2D* gpuBgTex_ = nullptr;          // 背板（R8G8B8A8 装 BGRA 字节）
+  ID3D11ShaderResourceView* gpuBgSrv_ = nullptr;
+  uint64_t gpuBgSeq_ = 0;                        // 已上传的背板序号
+  int gpuBgW_ = 0, gpuBgH_ = 0;
+  void RenderGpuGlassFrame();
+  bool gpuDisabled_ = false;   // G4：SEH 捕获到渲染异常后停用玻璃层（内容层照常）   // G4：GPU 渲 + 回读（静态帧专用，v1；直渲待查 d3d11 AV）
+  friend DWORD RenderGpuGlassFrameGuard(FolderWindow* self, void** faultAddr);
+
+  // 2026-10-22：`desktopMounted_` 已随桌面层挂载一起移除（产品改为 owner(Progman) 落在图标之上）。
   std::shared_ptr<std::vector<uint8_t>> backdropCur_;
   RECT backdropRect_{};
   uint64_t backdropSeq_ = 0;
   GlassParams backdropParams_{};
   double glassStrength_ = 0.5;   // settings.glassStrength（0–1）
+  double glassOpacity_ = 0.68;   // G4：settings.glassOpacity（GPU 玻璃体不透明度）
+  double veilStrength_ = 0.5;    // G4：settings.veilStrength（白纱权重系数）
+  double backdropBlur_ = 0.6;    // settings.backdropBlur（0–1，D67）
   bool prewarmOnly_ = false;     // 启动预热：拿到首帧后背板即退订（不常驻抓帧）
   bool prewarmTried_ = false;
   RECT prewarmPanelRect_{};      // 预热时的面板几何；变了就允许再预热
   void StartBackdropCapture(const RECT& travelScreen, bool oneShot = false);
+  // D63（2026-10-22，用户裁定「取消背景识别」）：**产品不再调用**下面的旧实现。
+  //   保留它只为一次可回滚的开关（把 StartBackdropCapture 里的 early-return 去掉即可恢复），
+  //   下一批会把整条背板链（订阅/材质/BackdropInput）一并删除，届时此声明也删。
+  void StartBackdropCaptureLegacy(const RECT& travelScreen, bool oneShot);
   void StopBackdropCapture();
   void MaybePrewarmBackdrop();      // 收起态预热一次背板，避免首次展开"先灰后跳"
   void RestartBackdropForGlass();   // 滑块去抖后重建（正展开时）

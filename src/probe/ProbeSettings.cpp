@@ -133,30 +133,37 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     return 2;
   }
 
-  // ---- ① 结构：3 组 / 9 行 / 四处"写而不读" ----
+  // ---- ① 结构：3 组 / 9 行 / 三处"写而不读"（D71 撤下"背景模糊"；glass 仍非写而不读）----
   {
     const auto& groups = SettingsWindow::GroupTitles();
     Check(L"A24 分组 = 3 组（外观/行为/数据）",
           groups.size() == 3 && groups[0] == L"外观" && groups[1] == L"行为" &&
               groups[2] == L"数据");
     const auto& labels = SettingsWindow::RowLabels();
-    const wchar_t* want[] = {L"主题", L"折射强度", L"默认网格容量", L"启动后收起", L"全局热键",
-                             L"开机自启", L"同类工具共存提示", L"数据目录", L"便携模式"};
-    Check(L"A24 行数 = 9（导出/导入按 F12 不渲染）", labels.size() == 9,
-          L"n=" + std::to_wstring(labels.size()));
-    for (size_t i = 0; i < labels.size() && i < 9; ++i) {
+    const wchar_t* want[] = {L"主题", L"折射强度", L"背景模糊", L"玻璃不透明度", L"白纱",
+                             L"默认网格容量", L"启动后收起", L"全局热键", L"开机自启",
+                             L"同类工具共存提示", L"数据目录", L"便携模式"};
+    Check(L"A24 行数 = 12（导出/导入按 F12 不渲染；G4 恢复模糊 + 新增不透明度/白纱）",
+          labels.size() == 12, L"n=" + std::to_wstring(labels.size()));
+    for (size_t i = 0; i < labels.size() && i < 12; ++i) {
       Check(L"A24 行文案[" + std::to_wstring(i) + L"]", labels[i] == want[i], labels[i]);
     }
-    const bool writeOnlyOk = SettingsWindow::RowIsWriteOnly(0) && SettingsWindow::RowIsWriteOnly(1) &&
-                             SettingsWindow::RowIsWriteOnly(6) && SettingsWindow::RowIsWriteOnly(8) &&
+    // D67：`glass` 从"写而不读"里移除（它自 B7a-2 C 起就生效，旧标注是过期的）；
+    //   现在只有 theme / coexist / portable 三处。
+    // G4 行布局：Coexist=9 / DataDir=10 / Portable=11
+    const bool writeOnlyOk = SettingsWindow::RowIsWriteOnly(0) &&
+                             SettingsWindow::RowIsWriteOnly(9) && SettingsWindow::RowIsWriteOnly(11) &&
+                             !SettingsWindow::RowIsWriteOnly(1) &&
                              !SettingsWindow::RowIsWriteOnly(2) &&
                              !SettingsWindow::RowIsWriteOnly(3) &&
                              !SettingsWindow::RowIsWriteOnly(4) &&
                              !SettingsWindow::RowIsWriteOnly(5) &&
-                             !SettingsWindow::RowIsWriteOnly(7);
-    Check(L"KI-084 四处「写而不读」被标注（theme/glass/coexist/portable）", writeOnlyOk);
+                             !SettingsWindow::RowIsWriteOnly(6) &&
+                             !SettingsWindow::RowIsWriteOnly(7) &&
+                             !SettingsWindow::RowIsWriteOnly(8);
+    Check(L"KI-084 三处「写而不读」被标注（theme/coexist/portable）", writeOnlyOk);
     bool hintOk = true;
-    for (int i : {0, 1, 6, 8}) hintOk = hintOk && SettingsWindow::RowHints(i).find(L"写而不读") != std::wstring::npos;
+    for (int i : {0, 9, 11}) hintOk = hintOk && SettingsWindow::RowHints(i).find(L"写而不读") != std::wstring::npos;
     Check(L"KI-084 提示文案含「写而不读」", hintOk);
   }
 
@@ -169,7 +176,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
   Check(L"UI-5 宽 = 396 DIP（96dpi ⇒ 396px）",
         win.windowWidthPxForTest() == (injectBreak ? 400 : 396),
         std::to_wstring(win.windowWidthPxForTest()));
-  Check(L"A24 窗口高 = 三组九行的实际累计（>400px）", win.windowHeightPxForTest() > 400,
+  Check(L"A24 窗口高 = 三组十行的实际累计（>400px）", win.windowHeightPxForTest() > 400,
         std::to_wstring(win.windowHeightPxForTest()));
   {
     bool ordered = true, inside = true;
@@ -181,7 +188,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
                r.bottom <= win.windowHeightPxForTest();
       prevBottom = r.bottom;
     }
-    Check(L"A24 九行自上而下不重叠且都在窗口内", ordered && inside);
+    Check(L"A24 十行自上而下不重叠且都在窗口内", ordered && inside);
   }
 
   // ---- 面板自证图（B6b 产出：三组面板截图；浅/深变体待 B7b 主题生效）----
@@ -264,6 +271,26 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     win.SetValue(SettingsWindow::kRowGlass, 50);
     Check(L"A24 读回 50", win.ValueOf(SettingsWindow::kRowGlass) == 50,
           std::to_wstring(win.ValueOf(SettingsWindow::kRowGlass)));
+    // ---- G4：GPU 玻璃三滑块（背景模糊恢复 + 不透明度/白纱新增）的唯一换算点 ----
+    win.SetValue(SettingsWindow::kRowOpacity, 0);
+    Check(L"G4 不透明度 0 → 0.0", std::fabs(store.cfg.settings.glassOpacity - 0.0) < 1e-9);
+    win.SetValue(SettingsWindow::kRowOpacity, 68);
+    Check(L"G4 不透明度 68 → 0.68", std::fabs(store.cfg.settings.glassOpacity - 0.68) < 1e-9);
+    Check(L"G4 不透明度读回 68", win.ValueOf(SettingsWindow::kRowOpacity) == 68);
+    win.SetValue(SettingsWindow::kRowOpacity, 100);
+    Check(L"G4 不透明度 100 → 1.0", std::fabs(store.cfg.settings.glassOpacity - 1.0) < 1e-9);
+    win.SetValue(SettingsWindow::kRowOpacity, 68);   // 复位默认档
+
+    win.SetValue(SettingsWindow::kRowVeil, 50);
+    Check(L"G4 白纱 50 → 0.5", std::fabs(store.cfg.settings.veilStrength - 0.5) < 1e-9);
+    Check(L"G4 白纱读回 50", win.ValueOf(SettingsWindow::kRowVeil) == 50);
+    win.SetValue(SettingsWindow::kRowVeil, 0);
+    Check(L"G4 白纱 0 → 0.0（无白雾）", std::fabs(store.cfg.settings.veilStrength - 0.0) < 1e-9);
+    win.SetValue(SettingsWindow::kRowVeil, 50);      // 复位默认档
+
+    win.SetValue(SettingsWindow::kRowBlur, 37);
+    Check(L"G4 背景模糊 37 → 0.37", std::fabs(store.cfg.settings.backdropBlur - 0.37) < 1e-9);
+    win.SetValue(SettingsWindow::kRowBlur, 60);      // 复位默认档
   }
 
   // ---- ② 后半：重启保持（重新 Load 同一份文件）----
@@ -275,10 +302,11 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     const Settings& a = store.cfg.settings;
     const Settings& b = re.cfg.settings;
     const bool same = a.theme == b.theme && a.glassStrength == b.glassStrength &&
+                      a.backdropBlur == b.backdropBlur &&
                       a.grid == b.grid && a.collapseAfterLaunch == b.collapseAfterLaunch &&
                       a.hotkey == b.hotkey && a.autostart == b.autostart &&
                       a.coexistWarn == b.coexistWarn && a.portable == b.portable;
-    Check(L"A24 九字段重启保持", same,
+    Check(L"A24 十字段重启保持", same,
           L"theme=" + b.theme + L" grid=" + b.grid + L" hotkey=" + b.hotkey +
               L" glass=" + std::to_wstring(b.glassStrength));
   }
@@ -299,7 +327,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
                                            RectInside(r2, work2),
           L"(" + std::to_wstring(r2.left) + L"," + std::to_wstring(r2.top) + L")");
 
-    const RECT tiny{0, 0, 480, 560};
+    const RECT tiny{0, 0, 480, 720};   // G4：12 行面板高度 > 560，夹具加高保住"clamp 后完整可见"语义
     const RECT mid{200, 200, 296, 296};
     const RECT r3 = SettingsWindow::ComputeWindowRect(mid, w, h, tiny);
     Check(L"A18 两侧都不够 → 四边 clamp 后完整可见", RectInside(r3, tiny),
@@ -368,10 +396,20 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
         w.RelayoutAndRedraw();
       }
       w.SetExpanded(true);
-      for (int guard = 0; guard < 800 && w.animating(); ++guard) w.TickAnimation();
+      // G3：不能用固定 800 次——DComp 模式无 DwmFlush，空转 tick ~0.2ms，800 次只走过
+      //   ~160ms 墙钟，动画（500ms）跑不完 ⇒ animating 恒真、命中前置必失败（实测）。
+      //   改为"大次数 + 墙钟兜底"，两种呈现路径下语义一致。
+      for (int guard = 0; guard < 20000 && w.animating(); ++guard) {
+        w.TickAnimation();
+        if (guard % 256 == 255) Sleep(1);   // 让真实时间流逝（DComp 无 flush，tick 极快）
+      }
       POINT cellPt{};
       const bool hasCell = FindCellPoint(&w, &cellPt);
-      Check(L"A24 展开态存在可命中的条目格（前置）", hasCell);
+      Check(L"A24 展开态存在可命中的条目格（前置）", hasCell,
+            L"animating=" + std::to_wstring(w.animating() ? 1 : 0) +
+                L" frames=" + std::to_wstring(w.frameSampleCount()) +
+                L" rect=" + std::to_wstring(w.rect().right - w.rect().left) +
+                L"x" + std::to_wstring(w.rect().bottom - w.rect().top));
       if (hasCell) {
         Check(L"A24 展开态：格上右键 → 条目菜单",
               w.MenuKindForPoint(cellPt) == FolderWindow::MenuKind::Item);

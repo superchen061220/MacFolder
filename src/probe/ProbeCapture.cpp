@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -241,6 +242,50 @@ int RunTestCapture(const std::wstring& outDir, bool injectBreak) {
   Log::Info(L"test-capture 开始，输出目录: " + dir + (injectBreak ? L"（破坏模式）" : L""));
   g_table += L"# B7a-1 test-capture 判定表（服务常驻 / 自反馈 / ACCESS_LOST / 跨屏 / 预算）\n";
   if (injectBreak) g_table += L"> 破坏模式：把成本阈值改成不可能满足的 0ms\n";
+
+  // ---- 纯函数：HDR(scRGB 线性) → sRGB 8bit ----
+  //   为什么要单列：原实现是 `v*255`，漏了 linear→sRGB 传递函数 ⇒ **暗部整体塌黑**
+  //   （用户 2026-10-22 上报「玻璃在暗处变黑」）。函数从 B7a-1 起就存在，却**零断言覆盖**——
+  //   这就是它能活到全盘重做的原因。这四条不需要桌面，任何机器都能判。
+  {
+    auto f2h = [](float f) -> uint16_t {
+      uint32_t x = 0;
+      std::memcpy(&x, &f, sizeof(x));
+      const uint32_t sign = (x >> 16) & 0x8000u;
+      const int32_t e = (int32_t)((x >> 23) & 0xFFu) - 127 + 15;
+      const uint32_t man = x & 0x7FFFFFu;
+      if (e <= 0) return (uint16_t)sign;      // 本测试只用正规数
+      if (e >= 31) return (uint16_t)(sign | 0x7C00u);
+      return (uint16_t)(sign | ((uint32_t)e << 10) | (man >> 13));
+    };
+    // 1×1 的 R16G16B16A16_FLOAT（内存序 R,G,B,A，各 2 字节）
+    auto decode = [&](float v) {
+      unsigned char buf[8]{};
+      const uint16_t h = f2h(v);
+      for (int c = 0; c < 3; ++c) {
+        buf[c * 2 + 0] = (unsigned char)(h & 0xFF);
+        buf[c * 2 + 1] = (unsigned char)(h >> 8);
+      }
+      return CaptureReadPixel(buf, 8, 0, 0, true);
+    };
+    const CaptureRgb d05 = decode(0.05f);
+    const CaptureRgb d50 = decode(0.50f);
+    const CaptureRgb d90 = decode(0.90f);
+    Check(L"HDR 解码：线性 0.05 → sRGB ≈63（不许被压成黑）",
+          d05.r >= 56 && d05.r <= 68,
+          L"实测 R=" + std::to_wstring(d05.r) + L"（旧实现给 13）");
+    Check(L"HDR 解码：线性 0.5 → sRGB ≈188", d50.r >= 183 && d50.r <= 193,
+          L"实测 R=" + std::to_wstring(d50.r) + L"（旧实现给 128）");
+    Check(L"HDR 解码：线性 0.9 → sRGB ≈243", d90.r >= 238 && d90.r <= 248,
+          L"实测 R=" + std::to_wstring(d90.r));
+    // SDR 分支同样没有覆盖过：B1 曾踩过 R/B 读反（KI-054 同族），这里一并钉住。
+    unsigned char bgra[4] = {10, 20, 30, 255};   // 内存序 B=10, G=20, R=30
+    const CaptureRgb sdr = CaptureReadPixel(bgra, 4, 0, 0, false);
+    Check(L"SDR 解码：B8G8R8A8 分量不串（B/G/R 各归其位）",
+          sdr.b == 10 && sdr.g == 20 && sdr.r == 30,
+          L"实测 B=" + std::to_wstring(sdr.b) + L" G=" + std::to_wstring(sdr.g) +
+              L" R=" + std::to_wstring(sdr.r));
+  }
 
   RECT work = WorkAreaForPoint(POINT{0, 0});
   bool envStatic = false;

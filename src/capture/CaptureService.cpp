@@ -41,8 +41,25 @@ inline float HalfToFloat(unsigned short hf) {
   return sign ? -v : v;
 }
 
-inline unsigned char ToByte(float v) {
-  int iv = (int)(v * 255.0f + 0.5f);
+// scRGB（**线性**）→ sRGB 8bit。
+//
+// ⚠ 2026-10-22 修 KI：原先这里是 `ToByte(v) = v*255`，等于把线性值当 sRGB 用，
+//   漏了 linear→sRGB 的传递函数。后果是**暗部整体塌黑**：
+//     线性 0.05 左右（人眼看到的中灰，sRGB ≈ 61）会被写成 13；
+//     桌面本体越暗，塌得越狠（线性 0.0035 以下直接变 0）。
+//   这条缺陷以前不明显，因为面板是"半透明深色 tint 叠在背板上"，黑底只显得面板更黑；
+//   2026-10-22 玻璃改成**不透明贴图**后，塌陷被原样搬到屏幕上 ⇒ 暗色壁纸下面板直接变黑。
+//
+// 口径说明：
+//   · HDR 桌面复制的 FP16 帧是 scRGB，1.0 = SDR 参考白（默认 80 nits）⇒ 按 sRGB 编码即可；
+//   · >1.0 的高光直接截到 255（不做色调映射：本产品只需要"玻璃背后的颜色"，
+//     而玻璃本身还会再压一道白纱，做 HDR 映射反而会让亮部糊成一片白）；
+//   · 负值/NaN 归零（scRGB 允许负值，玻璃用不到）。
+inline unsigned char LinearToSrgbByte(float v) {
+  if (!(v > 0.0f)) return 0;           // 负数与 NaN
+  if (v > 1.0f) v = 1.0f;
+  const float s = (v <= 0.0031308f) ? (12.92f * v) : (1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f);
+  int iv = (int)(s * 255.0f + 0.5f);
   if (iv < 0) iv = 0;
   if (iv > 255) iv = 255;
   return (unsigned char)iv;
@@ -74,7 +91,8 @@ CaptureRgb CaptureReadPixel(const unsigned char* base, int rowPitch, int x, int 
     const unsigned short r = (unsigned short)(q[0] | (q[1] << 8));
     const unsigned short g = (unsigned short)(q[2] | (q[3] << 8));
     const unsigned short b = (unsigned short)(q[4] | (q[5] << 8));
-    return CaptureRgb{ToByte(HalfToFloat(r)), ToByte(HalfToFloat(g)), ToByte(HalfToFloat(b))};
+    return CaptureRgb{LinearToSrgbByte(HalfToFloat(r)), LinearToSrgbByte(HalfToFloat(g)),
+                      LinearToSrgbByte(HalfToFloat(b))};
   }
   return CaptureRgb{p[x * 4 + 2], p[x * 4 + 1], p[x * 4 + 0]};   // B8G8R8A8
 }

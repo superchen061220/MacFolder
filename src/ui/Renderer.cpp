@@ -12,6 +12,23 @@
 
 #include "ui/Renderer.h"
 
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+
+namespace mf {
+double animNowMsForTest() {
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+}  // namespace mf
+
+// D70（2026-10-23）：玻璃体不透明度（三处合成点共用：面板贴图 / 形变期逐帧玻璃 / 收起块贴图）。
+//   有背板时 ComposeGlass 的 alpha = 此值（0.85 = 85% 模糊背景 + 15% 真透，用户裁定"背景不透明"打回）。
+static constexpr float kGlassBodyOpacity = 0.85f;
+
+
 #include <d2d1_1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -25,7 +42,9 @@
 
 #include "common/Log.h"
 #include "common/Util.h"
+#include "ui/GlassShader.h"
 #include "ui/Material.h"
+#include "ui/Theme.h"
 
 #pragma comment(lib, "d2d1.lib")
 #pragma comment(lib, "dwrite.lib")
@@ -54,6 +73,28 @@ D2D1_RECT_F ToLocalF(const D2D1_RECT_F& r, const RECT& origin) {
 }
 D2D1_ROUNDED_RECT RoundedLocal(const RECT& r, const RECT& origin, float radius) {
   return D2D1::RoundedRect(ToLocal(r, origin), radius, radius);
+}
+
+// ---- 2026-10-22 iOS 26：背板"内容戳" ----
+//   为什么不能只比指针：抓帧缓冲跨帧复用（同一个 shared_ptr 原地更新），
+//   指针不变而像素会变 ⇒ 只比指针会一直复用旧玻璃，桌面换了背景却还是老样子。
+//   为什么不用全图哈希：580×492×4 = 1.1MB，每帧算一遍比合成玻璃还贵。
+//   取 4×4 稀疏采样：漏检的可能只有"整屏只有一小块变化且不落在采样点上"，
+//   而那种变化下一帧窗口一变形就会触发重建。
+uint32_t BackdropStamp(const BackdropInput& bd) {
+  if (!bd.valid()) return 0;
+  uint32_t h = 2166136261u;
+  for (int i = 0; i < 4; ++i) {
+    for (int j = 0; j < 4; ++j) {
+      const int x = (bd.w - 1) * i / 3;
+      const int y = (bd.h - 1) * j / 3;
+      const uint8_t* p = bd.bgra + (size_t)y * (size_t)bd.stride + (size_t)x * 4;
+      h = (h ^ p[0]) * 16777619u;
+      h = (h ^ p[1]) * 16777619u;
+      h = (h ^ p[2]) * 16777619u;
+    }
+  }
+  return h;
 }
 
 // ---- Apple 控制中心对齐试验（2026-10-22）----
@@ -186,6 +227,50 @@ struct Renderer::Impl {
   int specularTileW = 0;
   int specularTileH = 0;
   float specularTileRadius = 0.0f;
+
+  // ---- 2026-10-22 iOS 26：整块玻璃贴图缓存 ----
+  //   为什么必须缓存：透镜是逐像素的（每像素一次 p-范数 + 3 次双线性采样），
+  //   展开动画期间窗口每帧变形 ⇒ 若每帧重算，光玻璃就吃掉整个 16.7ms 预算。
+  //   做法：**按终态面板几何**算一张，动画期把它缩放画进当前容器矩形。
+  //     玻璃变小 ⇒ 折射带按比例变窄，这在物理上也是对的（小玻璃的边缘透镜本来就浅）。
+  //   失效条件（缺一个就会看到旧内容/旧形状）：
+  //     · 面板尺寸或圆角变了（布局/DPI 变化）
+  //     · 折射强度变了（设置滑块）
+  //     · **背板内容变了**（桌面刷新）—— 用稀疏采样戳，不能只看指针：
+  //       抓帧缓冲是复用的，指针不变而内容会变。
+  ComPtr<ID2D1Bitmap> plateBmp;
+
+  // ---- D72（2026-10-23）：形变期玻璃**重组缓存** ----
+  //   实测（MF_TRACE_COMPOSE）：275² 合成 3.65ms/帧，而大窗口末段容器每帧只变 1px ——
+  //   逐帧重合成把自走循环工作顶过 8.33ms 合成边界（D54 抖动 50%、间隔锁 16.7ms）。
+  //   ⇒ 尺寸变 ≥8px / 半径变 ≥4px / 观感变 才重合成；命中帧把缓存位图**缩放**画到当前矩形
+  //   （≤8px/275 ≈ 3% 的边带缩放，运动中不可辨）。⚠ 有背板时缩放会错位背板采样 ——
+  //   D71 后产品无背板（hasBg=false），恢复背板（GPU 批次）时本缓存必须重审。
+  ComPtr<ID2D1Bitmap> morphBmp;
+  int morphW = 0, morphH = 0;
+  float morphRadius = -1.0f;
+  float morphStrength = -1.0f, morphBlur = -1.0f;
+  int plateW = 0;
+  int plateH = 0;
+  float plateRadiusPx = 0.0f;
+  float plateStrength = -1.0f;
+  float plateBlur = -1.0f;      // D67：blur 也进缓存键（否则拖滑块贴图不更新）
+  uint32_t plateStamp = 0;
+  uint64_t plateSeq = 0;      // 背板序号（精确失效判据，见 RenderInput::backdropSeq）
+  RECT plateScreen{};
+
+  // ---- D66（2026-10-22）：收起块的玻璃贴图（**独立缓存**，不与面板贴图抢槽位）----
+  //   为什么要单独一份：收起/展开动画里面板贴图按"面板尺寸"缓存复用（形变期一帧都不能重建），
+  //   而收起块是**块尺寸**。共用一个槽位会让两者每次切换都互相作废（一次多 3–5ms）。
+  ComPtr<ID2D1Bitmap> plateTileBmp;
+  int plateTileW = 0;
+  int plateTileH = 0;
+  float plateTileRadius = 0.0f;
+  float plateTileStrength = -1.0f;
+  float plateTileBlur = -1.0f;
+  uint32_t plateTileStamp = 0;
+  uint64_t plateTileSeq = 0;
+  RECT plateTileScreen{};
 
   // ---- 容器绘制审计（供探针判"容器是否单一且连续"，见 Renderer.h 的访问器）----
   //   记录的是**真正画下去的那个圆角矩形**（viewport 坐标 + 半径），不是另算一份 ——
@@ -919,7 +1004,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   bool containerConverged = false;        // true ⇒ 该帧用 Identity 画容器
   //   ⚠ D53b：条件里必须**并上**"收起端过冲"（见 IsCollapseOvershoot 的说明）——
   //     否则过冲帧的容器会退回"面板铺满窗口"（半径 kPanelRadiusDip），与内容一起错。
-  if (hasFill && (in.morphT > 0.0 || IsCollapseOvershoot(in))) {
+  // ---- D67（2026-10-23）修「收起末帧圆角跳变」的真正缺口 ----
+  //   旧条件 `hasFill && (morphT > 0 || IsCollapseOvershoot)` 漏掉了 **morphT 恰好落在 0** 的帧：
+  //   实测（MF_TRACE_RADIUS=1）`hasFill=1 morphT=0.000000 rev=0 conv=0 rDip=30 rect=275x275
+  //   vp=95x95` —— 窗口已经是块大小，容器却退回"整块面板矩形（275）"，
+  //   画进 95 的窗口后圆角整个跑到窗口外 ⇒ 屏幕上是**方角**（轮廓 i1=2/i3=1/i6=0，
+  //   正常帧 9/6/3）。这一帧就是用户看到的"圆角一跳"。
+  //   正确判据与 morphT 无关：**只要本帧窗口还在生长（hasFill），容器就必须是收敛几何**；
+  //   "用面板矩形 + fillXf 铺满"只对"窗口 == 面板"的静止帧成立（那时 hasFill=false）。
+  //   `tt < 0.999` 的内层守卫仍然保留：tt→1（窗口≈面板）时自然回到面板口径，两端连续。
+  if (hasFill) {
     const double tt = (in.morphT < 0.0) ? 0.0 : ((in.morphT > 1.0) ? 1.0 : in.morphT);
     // ---- D46：此处**试过**把收敛目标改成 `collapsedIconRect ∪ collapsedLabelRect`，
     //   结果是**错的、已回退**（如实留痕，免得后人再试）：
@@ -963,7 +1057,6 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     }
   }
   const float radiusDipFinal = radiusDip;
-
   auto drawPanelContainer = [&](const D2D1::Matrix3x2F& xf) {
     // ⚠ 半径单位：容器画在**窗口坐标**（Identity）时要用 px；
     //   经 fillXf（局部→窗口）时要用 DIP×scale。故这里按是否收敛分别处理。
@@ -991,22 +1084,23 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //     而不是跟着容器一起缩放（B7a-2 B 段复检发现：画在 xf 内会把壁纸整体拉大，观感是"背景在放大"）。
     //   做法：把当前容器矩形经 xf 映射到窗口坐标 → 用它做圆角裁剪；背板本身按
     //   `screen - origin` 原样落位（Identity），于是只有"裁剪窗口"在长大。
+    // cr（局部坐标）→ 窗口坐标。背板裁剪框与玻璃贴图**共用这一份映射**（不各算一遍）。
+    auto xfRect = [&](const D2D1_RECT_F& r) {
+      const float xs[4] = {r.left, r.right, r.left, r.right};
+      const float ys[4] = {r.top, r.top, r.bottom, r.bottom};
+      float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
+      for (int i = 0; i < 4; ++i) {
+        const float x = xs[i] * xf._11 + ys[i] * xf._21 + xf._31;
+        const float y = xs[i] * xf._12 + ys[i] * xf._22 + xf._32;
+        minx = std::min(minx, x);
+        miny = std::min(miny, y);
+        maxx = std::max(maxx, x);
+        maxy = std::max(maxy, y);
+      }
+      return RectF(minx, miny, maxx, maxy);
+    };
     if (in.backdrop.valid()) {
       const BackdropInput& bd = in.backdrop;
-      auto xfRect = [&](const D2D1_RECT_F& r) {
-        const float xs[4] = {r.left, r.right, r.left, r.right};
-        const float ys[4] = {r.top, r.top, r.bottom, r.bottom};
-        float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
-        for (int i = 0; i < 4; ++i) {
-          const float x = xs[i] * xf._11 + ys[i] * xf._21 + xf._31;
-          const float y = xs[i] * xf._12 + ys[i] * xf._22 + xf._32;
-          minx = std::min(minx, x);
-          miny = std::min(miny, y);
-          maxx = std::max(maxx, x);
-          maxy = std::max(maxy, y);
-        }
-        return RectF(minx, miny, maxx, maxy);
-      };
       const D2D1_RECT_F wr = xfRect(cr);
       const float rs = 0.5f * (std::fabs(xf._11) + std::fabs(xf._22));
       const D2D1_ROUNDED_RECT clipRR = D2D1::RoundedRect(wr, radiusPx * rs, radiusPx * rs);
@@ -1040,6 +1134,218 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       }
     }
     rt->SetTransform(xf);
+    // ---- 2026-10-22 iOS 26：**整块玻璃改走逐像素合成** ----
+    //   （透镜弯折 + 三通道色散 + 法线驱动的镜面环 + 贴轮廓的内阴影 + squircle 掩码）
+    //   为什么要按"终态面板几何"做缓存：透镜是逐像素的，动画期每帧重算会吃光帧预算；
+    //   而玻璃变小本来就该按比例变浅 ⇒ 把一张终态贴图缩进当前容器矩形，物理与性能都对。
+    //   ⚠ 必须在 Identity 下画：贴图里的位移量是按**屏幕像素**标定的，
+    //     再叠一次 xf 会把折射带整体拉长（观感从"边缘弯了"退化成"边缘糊了"）。
+    bool plateDrawn = in.noGlassBody;   // G4：内容层不画玻璃体（GPU 玻璃层提供）
+    {
+      const RECT panel = in.layout.panel;
+      const int pw = panel.right - panel.left;
+      const int ph = panel.bottom - panel.top;
+      const float nominalRadiusPx = (float)kPanelRadiusDip * scale;
+      if (!in.noGlassBody && pw > 8 && ph > 8) {
+        const uint32_t stamp = BackdropStamp(in.backdrop);
+        // ⚠ 坐标口径：`layout` 全部是**屏幕坐标**（origin 只是"屏幕 → 窗口"的平移量）。
+        //   背板也是按 `bd.screenRect - origin` 落位的，所以这里的采样矩形直接用 panel，
+        //   **不能**再加 origin —— 那会把透镜错开一个窗口宽，边缘采到面板外的错误位置。
+        const RECT pscr = panel;
+        const bool sameScreen = impl_->plateScreen.left == pscr.left &&
+                                impl_->plateScreen.top == pscr.top &&
+                                impl_->plateScreen.right == pscr.right &&
+                                impl_->plateScreen.bottom == pscr.bottom;
+        // 失效判据：有抓帧服务时用**序号**（每交付一帧就变，精确）；
+        //   没有服务（seq 恒 0）时才退回稀疏像素戳。
+        //   ⚠ 只用像素戳会漏"背后窗口在动但没碰到 16 个采样点"⇒ 玻璃停在旧画面。
+        const bool contentChanged = (in.backdropSeq != 0)
+                                        ? (impl_->plateSeq != in.backdropSeq)
+                                        : (impl_->plateStamp != stamp);
+        // D70：形变期**跳过**这张静止贴图的重建 —— 形变帧画的是上面 D68 的"按当前容器
+        //   逐帧合成"，这张 275 贴图根本不被使用；而背板序号在动画期会变（30fps），
+        //   跟着重建等于每帧多付 2–3ms（用户实测"过渡动画不流畅"）。动画停在终态的那一帧
+        //   走静止路径，条件自然重新生效、一次性补建。
+        const bool morphingNow = (in.morphT > 0.0 || IsCollapseOvershoot(in));
+        bool rebuild = !impl_->plateBmp ||
+                       (!morphingNow && (impl_->plateW != pw || impl_->plateH != ph ||
+                       std::fabs(impl_->plateRadiusPx - nominalRadiusPx) > 0.25f ||
+                       std::fabs(impl_->plateStrength - in.glassStrength) > 1.0e-4f ||
+                       std::fabs(impl_->plateBlur - in.backdropBlur) > 1.0e-4f ||
+                       contentChanged || !sameScreen));
+        // ⚠ 2026-10-22 试过"形变期不重建"来省预算，**已撤回**：
+        //   形变期的容器矩形每帧在变，复用上一帧的贴图会让"背板屏幕对齐"当场破
+        //   （门禁实测竖线落在 15 而不是 29）。省 3–5ms/帧 不值这个正确性代价。
+        //   要用性能换，只能换呈现 API（GPU 贴图 + 位移着色器），不能在这里做局部优化。
+        if (rebuild) {
+          BackdropView bv;
+          bv.bgra = in.backdrop.bgra;
+          bv.w = in.backdrop.w;
+          bv.h = in.backdrop.h;
+          bv.stride = in.backdrop.stride;
+          bv.screenRect = in.backdrop.screenRect;
+          PlateSpec spec;
+          spec.w = pw;
+          spec.h = ph;
+          spec.panelScreen = pscr;
+          spec.radiusPx = nominalRadiusPx;
+          spec.scale = scale;
+          spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
+          spec.opacity = kGlassBodyOpacity;
+          std::vector<uint8_t> px;
+          if (ComposeGlass(bv, spec, &px)) {
+            const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            ComPtr<ID2D1Bitmap> bmp;
+            if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)pw, (UINT32)ph), px.data(),
+                                           (UINT32)pw * 4, props, bmp.GetAddressOf()))) {
+              impl_->plateBmp = bmp;
+              impl_->plateW = pw;
+              impl_->plateH = ph;
+              impl_->plateRadiusPx = nominalRadiusPx;
+              impl_->plateStrength = in.glassStrength;
+              impl_->plateBlur = in.backdropBlur;
+              impl_->plateStamp = stamp;
+              impl_->plateSeq = in.backdropSeq;
+              impl_->plateScreen = pscr;
+            }
+          }
+        }
+        if (impl_->plateBmp) {
+          // ⚠ 落位口径（2026-10-22 门禁当场抓到过一次真回归）：
+          //   贴图必须**按它在屏幕上的矩形**落位，不能缩放进当前容器矩形。
+          //   缩进去的后果是"形变期背景跟着放大"—— B7a-2 B 段复检已经定性过这条路是错的
+          //   （观感是壁纸在膨胀，而不是玻璃在长大）。形变期正确的做法是：
+          //   玻璃**原地**铺着，用当前容器的形状去**裁**它 ⇒ 露出的桌面始终 1:1。
+          const D2D1_RECT_F dst = ToLocalF(RectF((float)panel.left, (float)panel.top,
+                                                 (float)panel.right, (float)panel.bottom),
+                                           origin);
+          const bool needClip = (in.morphT > 0.0 || IsCollapseOvershoot(in));
+          if (!needClip) {
+            rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            rt->DrawBitmap(impl_->plateBmp.Get(), dst, 1.0f,
+                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            rt->SetTransform(xf);
+            plateDrawn = true;
+          } else {
+            // ---- D68（2026-10-23，用户裁定）：形变期玻璃改为**按当前容器尺寸逐帧合成** ----
+            //   旧做法（铺终态 275 贴图 + 圆弧裁剪）实测两大问题（用户原话：
+            //   「贴图还只有初始和最后有」）：
+            //     ① 中段看到的是大玻璃**中间一小块** —— 透镜带/镜面环/内阴影全按 275 标定，
+            //        在 95px 窗口里全在窗外 ⇒ 玻璃观感只有首末两态有，中段是"平面裁剪"；
+            //     ② 裁剪是圆弧、两端掩码是 squircle，不同族 ⇒ 圆角在过渡中"换形状"。
+            //   新做法：每帧以**当前容器矩形**为 spec 出一张新玻璃（squircle 掩码 +
+            //     当前插值半径），Identity 下 1:1 落位，**不再裁剪** —— 玻璃随窗口一起"长"。
+            //     背板采样按容器的屏幕矩形对齐 ⇒ 露出的桌面始终 1:1（B7a-2 B 段结论保留，
+            //     不会出现"壁纸跟着放大"）。
+            //   成本：≤275×275 ≈ 7.6 万像素 ≈ 2–3ms/帧（14.7 万像素实测 2–5ms），
+            //     动画约 15 帧；B7c 实测帧瓶颈在 vsync 等待 ⇒ 预算有余。
+            //   端点连续：tt→1 与静止面板贴图同参；tt→0 与收起块贴图同一半径公式（块宽/4）。
+            bool morphGlassDrawn = false;
+            if (containerConverged && impl_->d2d) {
+              const float cwW = containerRect.right - containerRect.left;
+              const float cwH = containerRect.bottom - containerRect.top;
+              const int iw = (int)(cwW + 0.5f);
+              const int ih = (int)(cwH + 0.5f);
+              if (iw > 8 && ih > 8) {
+                // ---- D72 重组缓存：命中则缩放绘制，不重合成 ----
+                const bool cacheHit =
+                    impl_->morphBmp &&
+                    std::fabs((float)iw - (float)impl_->morphW) <= 8.0f &&
+                    std::fabs((float)ih - (float)impl_->morphH) <= 8.0f &&
+                    std::fabs(radiusPx - impl_->morphRadius) <= 4.0f &&
+                    std::fabs(in.glassStrength - impl_->morphStrength) < 1.0e-3f &&
+                    std::fabs(in.backdropBlur - impl_->morphBlur) < 1.0e-3f;
+                if (cacheHit) {
+                  rt->SetTransform(D2D1::Matrix3x2F::Identity());
+                  rt->DrawBitmap(impl_->morphBmp.Get(), containerRect, 1.0f,
+                                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                  rt->SetTransform(xf);
+                  morphGlassDrawn = true;
+                  plateDrawn = true;
+                }
+                BackdropView bv;
+                bv.bgra = in.backdrop.bgra;
+                bv.w = in.backdrop.w;
+                bv.h = in.backdrop.h;
+                bv.stride = in.backdrop.stride;
+                bv.screenRect = in.backdrop.screenRect;
+                // ---- D72b：形变期**半分辨率合成** ----
+                //   收缩早期尺寸步长 >8px ⇒ 每帧都缓存未命中，275² 全分辨率合成 3.65ms
+                //   把工作顶过 8.33ms 合成边界（实测收缩前 3 帧连续 16–17ms 间隔）。
+                //   玻璃 = 中性基底 + 边带渐变（无背板），2× 放大只让边缘柔化 ~2px，
+                //   运动中不可辨；静止端点走全分辨率路径不受影响。
+                //   ⚠ 绝对像素值（band/rim/innerShadow）按同比例减半 ⇒ 放大后与全分辨率同宽。
+                const bool halfRes = (iw * ih > 150 * 150);
+                const int cw = halfRes ? (iw + 1) / 2 : iw;
+                const int ch = halfRes ? (ih + 1) / 2 : ih;
+                const float geomScale = halfRes ? (float)cw / (float)iw : 1.0f;
+                PlateSpec spec;
+                spec.w = cw;
+                spec.h = ch;
+                // 容器矩形是**窗口坐标**浮点（收敛分支口径）⇒ 加回 origin 得屏幕矩形，
+                //   背板按它对齐采样。宽高用 iw/ih 回填，保证与贴图像素一一对应。
+                spec.panelScreen.left = in.viewportOverride.left + (LONG)std::floor(containerRect.left);
+                spec.panelScreen.top = in.viewportOverride.top + (LONG)std::floor(containerRect.top);
+                spec.panelScreen.right = spec.panelScreen.left + iw;
+                spec.panelScreen.bottom = spec.panelScreen.top + ih;
+                spec.radiusPx = radiusPx * geomScale;   // 与容器几何同一半径 ⇒ 轮廓与掩码同族同值
+                spec.scale = scale * geomScale;
+                spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
+                spec.opacity = kGlassBodyOpacity;
+                std::vector<uint8_t> px;
+                const bool composed = !cacheHit && ComposeGlass(bv, spec, &px);
+                if (composed) {
+                  const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+                  ComPtr<ID2D1Bitmap> bmp;
+                  if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)cw, (UINT32)ch), px.data(),
+                                                 (UINT32)cw * 4, props, bmp.GetAddressOf()))) {
+                    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+                    // 贴图自带 squircle 掩码 ⇒ 1:1 落位即可，不需要任何裁剪层
+                    rt->DrawBitmap(bmp.Get(), containerRect, 1.0f,
+                                   D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                    rt->SetTransform(xf);
+                    impl_->morphBmp = bmp;
+                    impl_->morphW = iw;
+                    impl_->morphH = ih;
+                    impl_->morphRadius = radiusPx;
+                    impl_->morphStrength = in.glassStrength;
+                    impl_->morphBlur = in.backdropBlur;
+                    morphGlassDrawn = true;
+                    plateDrawn = true;   // 新玻璃已含全部观感 ⇒ 跳过旧叠层
+                  }
+                }
+              }
+            }
+            if (!morphGlassDrawn) {
+              // 兜底（合成失败 / 未收敛的 tt→1 帧）：旧的"铺终态贴图 + 圆弧裁剪"路径
+              ComPtr<ID2D1RoundedRectangleGeometry> pgeo;
+              if (impl_->d2d && SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(
+                                    D2D1::RoundedRect(cr, radiusPx, radiusPx), pgeo.GetAddressOf()))) {
+                ComPtr<ID2D1Layer> clayer;
+                if (SUCCEEDED(rt->CreateLayer(nullptr, clayer.GetAddressOf()))) {
+                  rt->SetTransform(D2D1::Matrix3x2F::Identity());
+                  rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), pgeo.Get()),
+                                clayer.Get());
+                  rt->DrawBitmap(impl_->plateBmp.Get(), dst, 1.0f,
+                                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                  rt->PopLayer();
+                  rt->SetTransform(xf);
+                  plateDrawn = true;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    // 旧的一套叠层（样板 specular / 染色 / 描边 / 高光 / 内阴影 / 外投影）在贴图生效时**整体跳过**。
+    //   ⚠ 连那两圈"外投影描边"也一并跳过（它们原本是外投影的近似），所以贴图路径目前**没有外投影**。
+    //     TODO(iOS26)：外投影落在轮廓之外，而窗口矩形恰好等于面板包围盒 ⇒ 会被裁掉。
+    //     正解是 LayoutEngine 给窗口留出投影边距，然后把两层软阴影并进贴图；属下一阶段改动。
+    //     现在贴图路径的"悬浮感"靠内阴影 + 底缘反射给，视觉上不至于贴死。
+    if (!plateDrawn) {
     auto fillShape = [&](ID2D1Brush* b) {
       if (appleLook && sqBase) {
         rt->FillGeometry(sqBase.Get(), b);
@@ -1258,6 +1564,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         rt->DrawRoundedRectangle(s, brush.Get(), 2.0f);
       }
     }
+    }  // if (!plateDrawn)
     // 审计：局部矩形四角与半径经**同一个矩阵**映射到 viewport（缩放矩阵下半径按 |_11|/|_22| 缩放）
     const D2D1_RECT_F pl = panelRR.rect;
     const float x0 = pl.left * xf._11 + pl.top * xf._21 + xf._31;
@@ -1344,7 +1651,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   ⚠ D53b：`morphT < 0`（收起端过冲）也算"在形变路径上"——判据若只写 `morphT > 0`，
     //     这些帧会掉进下面的恒等兜底分支（MA/MB = 恒等 ⇒ 内容按原始 layout 坐标画），
     //     实测表现为"收起动画后半段画出被裁的面板内容"（用户上报）。
-    const bool morphHere = (in.morphT > 0.0 || IsCollapseOvershoot(in));
+    // ---- D67（2026-10-23）：与容器同一个缺口 —— `morphT` 恰好落在 0 的帧必须仍算"形变中" ----
+    //   实测（收起末 2~3 帧）：`hasFill=1 morphT=0` ⇒ 旧判据 false ⇒ 走**常规面板条目循环**，
+    //   把 9 个面板格按面板坐标画进 95px 的窗口（被窗口裁成"九宫格塞满方块"），
+    //   且材质换成"无背板白玻璃"⇒ 观感是"最后一下突然变方、变白"。
+    //   判据改为：**只要窗口还在生长（hasFill），本趟就是形变单趟**。
+    const bool morphHere = hasFill || in.morphT > 0.0 || IsCollapseOvershoot(in);
     // ---- D53：mt 允许**大于 1**（形变外推 = 过冲），只夹下界与一个防御上界 ----
     //   ⚠ 旧写法 `clamp(mt, 0, 1)` 让 p>1 时内容停在终点位置、而窗口已按 p 长大
     //     ⇒ "外框在动、内部不动"（正是用户抱怨的"内部没有跟外框一起"的反面）。
@@ -1434,29 +1746,46 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     };
     // 只有**收敛帧**需要撑（未收敛时容器 = 面板铺满窗口，内容按面板映射落在其中，不可能越出）
     if (morphHere && containerConverged && n > 0) {
-      bool have = false;
       float eL = 0.0f, eT = 0.0f, eR = 0.0f, eB = 0.0f;
-      const bool nameVisible = (NameAlphaFor(mt) > 0.01f);
+      // ---- D65（2026-10-22）：名称进包络必须**连续**，不许用 alpha 阈值一刀切 ----
+      //   用户上报（本轮原话）：「之前测试的时候会出现缩放过程中阴影过渡不自然，出现跳变现象」。
+      //   根因（可判定，见 --test-widget 的「D65 容器尺寸全程连续」）：
+      //     旧写法 `nameVisible = (NameAlphaFor(mt) > 0.01f)` 是一个**布尔开关** ——
+      //     跨过它那一帧，9 个名称方框**同时**并入包络，容器（连同它的圆角、描边、阴影）
+      //     在 1% 的进度里**瞬跳 60px**（实测 p=55%→56%：容器宽 136 → 196）。
+      //   修法：把名称框按 alpha **连续地"长"出来** —— alpha=0 时名称框退化成图标框
+      //     （对 max 包络毫无贡献），alpha=1 时是完整名称框。中间线性 ⇒ 包络连续 ⇒
+      //     容器/圆角/描边/阴影全程连续。
+      //   ⚠ 为什么不去掉名称（恒定计入）：那样 p=0⁺ 就把容器撑到"装得下名称"的大小，
+      //     中段整段偏胖，且与收起端形状不符。按 alpha 生长既连续、又保住端点。
+      //   ⚠ 残留（可接受，登记在此）：alpha 很小时包络略小于名称实际方框，名称理论上
+      //     可能探出容器几个像素 —— 但那几帧名称本身几乎透明（alpha<0.15），肉眼不可见。
+      const float nameK = NameAlphaFor(mt);
       for (int i = 0; i < cnt && i < 9 && i < n; ++i) {
         float x = 0.0f, y = 0.0f, sz = 0.0f;
         itemBoxAt(i, &x, &y, &sz);
-        if (!have) { eL = x; eT = y; eR = x + sz; eB = y + sz; have = true; }
+        if (i == 0) { eL = x; eT = y; eR = x + sz; eB = y + sz; }
         else {
           if (x < eL) eL = x;
           if (y < eT) eT = y;
           if (x + sz > eR) eR = x + sz;
           if (y + sz > eB) eB = y + sz;
         }
-        if (nameVisible) {
+        if (nameK > 0.001f) {
           float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
           nameBoxAt(i, &nx, &ny, &nw, &nh);
-          if (nx < eL) eL = nx;
-          if (ny < eT) eT = ny;
-          if (nx + nw > eR) eR = nx + nw;
-          if (ny + nh > eB) eB = ny + nh;
+          // 从"图标框"连续长成"名称框"：k=0 ⇒ 与图标框重合（不改包络）
+          const float nL2 = x + (nx - x) * nameK;
+          const float nT2 = y + (ny - y) * nameK;
+          const float nR2 = (x + sz) + ((nx + nw) - (x + sz)) * nameK;
+          const float nB2 = (y + sz) + ((ny + nh) - (y + sz)) * nameK;
+          if (nL2 < eL) eL = nL2;
+          if (nT2 < eT) eT = nT2;
+          if (nR2 > eR) eR = nR2;
+          if (nB2 > eB) eB = nB2;
         }
       }
-      if (have) {
+      if (cnt > 0) {
         // 只扩不缩：容器原本更大时保持原样（端点保真不受影响）
         //   ⚠ D59：这里**不再** floor/ceil —— 包络本身就是小数，取整会让容器在
         //     "被内容撑大"的那几帧上跳 1px（正是本步要消掉的台阶）。
@@ -1667,6 +1996,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                              kNameLineDip * (float)nameLines * scale * nameShrink,
                              kNameLineDip * scale * nameShrink);
         if (layout) {
+          // ---- D63（2026-10-22）：试过给白字加"深色描边"来解决透明后的可读性，**已撤回** ----
+          //   原因：同坐标叠一层深色会让抗锯齿边缘变深 ⇒ 探针按"非底色像素"量出的文字包围盒
+          //   变化，D48「形变末帧文字位置 == 静止态 ≤1.0px」直接顶到 1.16~1.56px 报红。
+          //   根子在"透明面板 + 像素阈值判据"本身不稳，不是描边写错。
+          //   ⇒ 文字保持纯白、单次绘制；可读性靠面板不透明度（theme::Tint::baseAlpha）兜。
+          //   要根治请单独做"深色主题/深色文字"或给文字几何做真投影（需新断言口径）。
           brush->SetColor(Rgba(255, 255, 255, it.missing ? 0.60f : 1.0f));
           rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout, brush.Get());
 
@@ -1738,9 +2073,103 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         rt->DrawRoundedRectangle(tile, b, w);
       }
     };
+
+    // ---- D66（2026-10-22）：收起块改走**同一套玻璃合成** ----
+    //   用户实测（截图）：「展开是透明玻璃，收起后整块变成不透明、变黑」。
+    //   根因：收起端此前画的是**另一套材质** —— 预热的 blur 背板 + Rgba(16,17,22,.24→.10)
+    //   深色渐变 + 0.07 白纱 + 1px 描边 + specular；而面板画的是 ComposeGlass
+    //   （透镜/色散/镜面环/贴轮廓内阴影）。两者在 `p≥0.999` 切到静止路径的那一帧**整体互换**
+    //   ⇒ 「由透变不透」。这是**端点的材质差**，插值救不了（D65 统一了"框"，没统一"材质"）。
+    //   修法：块也走 ComposeGlass，只把 spec 换成**块自己的**矩形与圆角（同一函数、同一令牌）。
+    //   ⚠ 熔断：ComposeGlass 失败（分配失败）⇒ `tilePlateDrawn` 保持 false，自然退回下面旧叠层。
+    const float tileHpx = (float)(iconRect.bottom - iconRect.top);
+    bool tilePlateDrawn = in.noGlassBody;   // G4：同上
+    //   ⚠ 不能只在 `in.backdrop.valid()` 时才画：**产品当前不给背板**（D63），
+    //     面板走的是 ComposeGlass 的「中性基底 + alpha 让桌面透上来」路径。
+    //     若这里要求必须有背板，收起块在生产环境里永远拿不到玻璃 ⇒ 又退回旧叠层（"灰块"）。
+    //     ComposeGlass 自己会处理空背板（`hasBg=false` ⇒ 中性基底），所以直接调即可。
+    //   ⚠ 形变期（`hasFill`，只有展开方向 p≤0.02 的收起趟会走到）也要画：
+    //     否则"静止收起态是玻璃、展开头两帧是旧深色瓦片" ⇒ 由透变黑又出现在**起点**。
+    //     画法不同：形变期按当前变换（fillXf 把块映射到窗口）缩放，
+    //     静止态按 Identity 1:1 落位（贴图必须与桌面像素对齐）。
+    {
+      const int tw = (int)std::lround(tileWpx);
+      const int th = (int)std::lround(tileHpx);
+      if (!in.noGlassBody && tw > 8 && th > 8) {
+        const uint32_t stamp = BackdropStamp(in.backdrop);
+        const bool sameScreen = impl_->plateTileScreen.left == iconRect.left &&
+                                impl_->plateTileScreen.top == iconRect.top &&
+                                impl_->plateTileScreen.right == iconRect.right &&
+                                impl_->plateTileScreen.bottom == iconRect.bottom;
+        const bool contentChanged = (in.backdropSeq != 0)
+                                        ? (impl_->plateTileSeq != in.backdropSeq)
+                                        : (impl_->plateTileStamp != stamp);
+        const bool rebuild = !impl_->plateTileBmp || impl_->plateTileW != tw ||
+                             impl_->plateTileH != th ||
+                             std::fabs(impl_->plateTileRadius - collapsedRadius) > 0.25f ||
+                             std::fabs(impl_->plateTileStrength - in.glassStrength) > 1.0e-4f ||
+                             std::fabs(impl_->plateTileBlur - in.backdropBlur) > 1.0e-4f ||
+                             contentChanged || !sameScreen;
+        if (rebuild) {
+          BackdropView bv;
+          bv.bgra = in.backdrop.bgra;
+          bv.w = in.backdrop.w;
+          bv.h = in.backdrop.h;
+          bv.stride = in.backdrop.stride;
+          bv.screenRect = in.backdrop.screenRect;
+          PlateSpec spec;
+          spec.w = tw;
+          spec.h = th;
+          spec.panelScreen = iconRect;   // 块自己在屏幕上的矩形（采样对齐）
+          spec.radiusPx = collapsedRadius;
+          spec.scale = scale;
+          spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
+          spec.opacity = kGlassBodyOpacity;
+          std::vector<uint8_t> px;
+          if (ComposeGlass(bv, spec, &px)) {
+            const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+            ComPtr<ID2D1Bitmap> bmp;
+            if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)tw, (UINT32)th), px.data(),
+                                           (UINT32)tw * 4, props, bmp.GetAddressOf()))) {
+              impl_->plateTileBmp = bmp;
+              impl_->plateTileW = tw;
+              impl_->plateTileH = th;
+              impl_->plateTileRadius = collapsedRadius;
+              impl_->plateTileStrength = in.glassStrength;
+              impl_->plateTileBlur = in.backdropBlur;
+              impl_->plateTileStamp = stamp;
+              impl_->plateTileSeq = in.backdropSeq;
+              impl_->plateTileScreen = iconRect;
+            }
+          }
+        }
+        if (impl_->plateTileBmp) {
+          // 贴图自带 squircle 掩码（轮廓外 alpha=0）⇒ 不需要裁剪层
+          // ---- D67（2026-10-23）：收起态**不走 fillXf** ----
+          //   旧条件只有 `hasFill`，于是收起末段（expanded_ 已是 false ⇒ in.collapsed=true，
+          //   但窗口还在生长 ⇒ hasFill=1）会把块贴图按"面板→窗口"的变换画下去：
+          //   贴图被压/错位、圆角被窗口裁掉 ⇒ 实测顶边内缩 i1 从 9 掉到 2（方角）。
+          //   收起态的正确画法恒等于静止态（1:1 屏幕落位），与窗口是否在生长无关。
+          if (hasFill && !in.collapsed) {
+            // 形变期：跟随 fillXf（块映射到当前窗口）。缩放量 ≤2%（只在 p≤0.02 出现），
+            //   玻璃是中性基底 + 圆角掩码，缩放不会产生"壁纸放大"那类错误。
+            rt->DrawBitmap(impl_->plateTileBmp.Get(), tile.rect, 1.0f,
+                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+          } else {
+            rt->SetTransform(D2D1::Matrix3x2F::Identity());
+            rt->DrawBitmap(impl_->plateTileBmp.Get(), tile.rect, 1.0f,
+                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            rt->SetTransform(fillXf);
+          }
+          tilePlateDrawn = true;
+        }
+      }
+    }
     // 收起态也用同一张预热背板（屏幕对齐）：否则小窗是透明块、大窗是模糊玻璃 ⇒ 材质不统一。
     //   只在静止收起态画（形变期由 fillXf 缩放，背板必须保持屏幕锚定，另见 B7a-2 B）。
-    if (!hasFill && in.backdrop.valid()) {
+    //   ⚠ D66：玻璃贴图已经画出来时**跳过**这一层 —— 否则"贴图 + 原背板"叠两次（画面发白）。
+    if (!tilePlateDrawn && !hasFill && in.backdrop.valid()) {
       const BackdropInput& bd = in.backdrop;
       ComPtr<ID2D1Bitmap> bmp;
       const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
@@ -1773,7 +2202,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       }
     }
     // ---- 2026-10-22：收起态也走样板的 specular 镜面层（tile 半径 = 块宽/4）----
-    if (sampleTile) {
+    if (sampleTile && !tilePlateDrawn) {
       const int tw = (int)std::lround(tile.rect.right - tile.rect.left);
       const int th = (int)std::lround(tile.rect.bottom - tile.rect.top);
       if (tw > 0 && th > 0) {
@@ -1819,7 +2248,10 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   唯一走到它的探针段只有"12 张帧落盘"一条断言（见 known-issues §49 KI-177）。
     //   删除后本处恒为"画自己的收起态容器"，与删除前的**产品行为逐字节一致**
     //   （原实现里那个字段在产品路径上恒为默认 false），证据见 D56 的"画面不变"对照。
-    {
+    // ---- D66：玻璃贴图已画 ⇒ 旧的"深色渐变 + 白纱 + 描边"整体跳过 ----
+    //   为什么必须整段跳过（不是"调小一点"）：那三层是"没有玻璃时"的近似材质，
+    //   叠在真玻璃上会把它压暗（用户看到的"变黑"正是这层 Rgba(16,17,22,.24) 渐变）。
+    if (!tilePlateDrawn) {
       {
         D2D1_GRADIENT_STOP stops[2]{};
         stops[0].position = 0.0f;
@@ -1900,7 +2332,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           }
         }
       }
-      // 审计：收起态容器**实际画下去**的几何（局部 tile 经当前 fillXf 映射到 viewport）
+    }
+    // 审计：收起态容器**实际画下去**的几何（局部 tile 经当前 fillXf 映射到 viewport）
+    //   ⚠ 必须**无条件**执行：D66 起"玻璃贴图路径"会跳过上面整段旧叠层，
+    //     若把审计也一起跳过，`morphContainerAuditForTest()` 在收起态就恒为 invalid ⇒
+    //     探针读到空值（"钩子读不到"会被误当成"容器没画"，KI-102 同族的假信号）。
+    {
       const float cx0 = tile.rect.left * fillXf._11 + tile.rect.top * fillXf._21 + fillXf._31;
       const float cy0 = tile.rect.left * fillXf._12 + tile.rect.top * fillXf._22 + fillXf._32;
       const float cx1 = tile.rect.right * fillXf._11 + tile.rect.bottom * fillXf._21 + fillXf._31;
@@ -1940,8 +2377,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const float br = 7.5f * scale;
       const float bx = (float)(iconRect.right - origin.left) - br - 2.0f * scale;
       const float by = (float)(iconRect.bottom - origin.top) - br - 2.0f * scale;
-      brush->SetColor(Rgba(255, 255, 255, 0.34f));
-      rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), br, br), brush.Get());
+      // ---- D66（2026-10-22）：角标底盘改为**高不透明白** ----
+      //   块从"深色瓦片"变成"亮玻璃"之后，原来的 0.34 白盘在亮玻璃上几乎看不见
+      //   （--test-render 当场抓到：角标区 109 vs 对照区 101，只差 8 灰阶，正好卡在阈值上）。
+      //   设计语言不变（白盘 + 深字），但把底盘加到 0.92、并补一圈极淡暗边 ——
+      //   这样在"浅色玻璃"与"深色壁纸"两种底上都有明确边界。
+      const D2D1_ELLIPSE badge = D2D1::Ellipse(D2D1::Point2F(bx, by), br, br);
+      brush->SetColor(Rgba(255, 255, 255, 0.92f));
+      rt->FillEllipse(badge, brush.Get());
+      brush->SetColor(Rgba(0, 0, 0, 0.16f));
+      rt->DrawEllipse(badge, brush.Get(), 1.0f);
       brush->SetColor(Rgba(0x1C, 0x1C, 0x1E, 1.0f));
       const wchar_t* t = L"9+";
       rt->DrawText(t, 2, impl_->badgeFormat.Get(),

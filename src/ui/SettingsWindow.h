@@ -31,6 +31,10 @@ class SettingsWindow {
   enum RowId : int {
     kRowTheme = 0,
     kRowGlass,
+    // G4（2026-10-23）：读屏随 DComp 恢复 ⇒ 模糊/不透明度/白纱三个 GPU 玻璃滑块上线。
+    kRowBlur,
+    kRowOpacity,
+    kRowVeil,
     kRowGrid,
     kRowCollapse,
     kRowHotkey,

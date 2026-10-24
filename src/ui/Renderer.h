@@ -96,6 +96,28 @@ struct RenderInput {
   // ---- B7a-2：背板（可选；无效时走保底路径）----
   BackdropInput backdrop{};
 
+  // ---- iOS 26 重做（2026-10-22）：折射强度（settings.glassStrength，0–1）----
+  //   为什么放在这里：玻璃的透镜参数由 `theme::LookForStrength()` 换算（唯一换算点），
+  //   而渲染器是唯一知道"这一块玻璃多大、圆角多少"的地方 ⇒ 由它按 (尺寸, 强度) 缓存贴图。
+  //   旧路径下这个字段无消费方（Material 侧自己算折射），保留默认值不影响既有行为。
+  float glassStrength = 0.5f;
+
+  // ---- D67（2026-10-23）：背景模糊度（settings.backdropBlur，0–1）----
+  //   与 glassStrength 分工明确：strength 只换算**透镜带**，blur 只换算**中心磨砂 σ**。
+  //   两者在 `theme::LookForStrengthAndBlur` 合成，渲染器只负责"按 (尺寸, 圆角, 观感) 缓存贴图"。
+  float backdropBlur = 0.6f;
+
+  // ---- G4（2026-10-23）：DComp 模式内容层**不画玻璃体** ----
+  //   玻璃由 GPU 玻璃 visual（GpuGlass 直渲）在内容层之下提供；
+  //   内容层只画条目/标签/形变内容，玻璃区保持透明 ⇒ 双层合成，不叠加。
+  bool noGlassBody = false;
+
+  // ---- 背板序号（2026-10-22）：玻璃贴图的**精确**失效判据 ----
+  //   抓帧服务每交付一帧就 +1。渲染器用它判断"玻璃贴图要不要重算"。
+  //   ⚠ 不要用"稀疏采样像素"代替：4×4 采样会漏掉"背后有窗口在动但没碰到采样点"的情况，
+  //     表现为玻璃停在旧画面上（= 用户看到的"不实时"）。0 表示没有抓帧（保底路径）。
+  uint64_t backdropSeq = 0;
+
   // ---- 2026-10-15：窗口生长 + Launchpad 式内容交叉淡变 ----
   // viewportOverride：**本帧窗口矩形**（屏幕坐标，物理像素）。
   //   背景：Renderer 原本恒以 `layout.widget`（**终态**展开包围盒）为原点出图，

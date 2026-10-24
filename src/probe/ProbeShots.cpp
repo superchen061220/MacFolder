@@ -405,8 +405,8 @@ int RunProbeShots(const std::wstring& outDirRaw) {
                    restored ? L"PASS" : L"FAIL", wr.left, wr.top, after.left, after.top);
       if (restored) Log::Info(buf); else { Log::Warn(buf); ++failures; }
       Sleep(400);
-      // ⚠ 挂到 WorkerW 之后，挂件位于**桌面图标层（SysListView32）之下** —— 这是产品的
-      //    设计目标本身（"像原生桌面图标一样沉在窗口之下"）。实测：桌面图标恰好铺在
+      // ⚠ 挂到 WorkerW 之后，窗口位于**桌面图标层（SysListView32）之下**（☞ SetParent 的固有结果）。
+      //    实测：桌面图标恰好铺在
       //    该处时，挂件在截图里一个像素都测不到（A/B = 0/35344）。
       //    这不是缺陷，是特性 —— 但也意味着**这张图只有在挂件区域恰好空着时才拍得到**。
       //    处置：先做 A/B；测得到就交图，测不到就**如实 SKIP**（不计失败，写明原因）。
@@ -418,9 +418,10 @@ int RunProbeShots(const std::wstring& outDirRaw) {
                     L"已挂桌面层的挂件", side * side / 8);
       if (failures > beforeFail) {
         --failures;   // 撤销这次 FAIL（它不是缺陷）
-        Log::Warn(L"SKIP B1-shot-03-desktop-layer.png：挂载后挂件沉在桌面图标层之下，"
-                  L"该区域被桌面图标覆盖（A/B 无变化）。这是产品设计行为，不是缺陷；"
-                  L"此图需在挂件区域无桌面图标时才能拍到。");
+        Log::Warn(L"SKIP B1-shot-03-desktop-layer.png：SetParent 之后窗口沉在桌面图标层之下，"
+                  L"该区域被桌面图标覆盖（A/B 无变化）。这是 SetParent 的固有行为，不是缺陷；"
+                  L"此图需在窗口区域无桌面图标时才能拍到。产品已于 2026-10-22 改为 owner(Progman)"
+                  L"（图标之上），不再走这条路径 —— 本图仅作为该档位的实测记录保留。");
       }
     } else {
       ++failures;

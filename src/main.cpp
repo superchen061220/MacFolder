@@ -35,6 +35,7 @@
 #include "common/Util.h"
 #include "config/ConfigStore.h"
 #include "probe/Probes.h"
+#include "probe/ShotCapture.h"
 #include "shell/IconService.h"
 #include "shell/LaunchService.h"
 #include "ui/FolderWindow.h"
@@ -305,12 +306,16 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   }
   // B7a-2 C：折射强度（settings.glassStrength 此前“写而不读”，C 段接通材质链）
   widget->SetGlassStrength(app->store.cfg.settings.glassStrength);
-  // B7a-2 自反馈：把挂件排除在桌面捕获之外。挂件是**分层窗口**（WS_EX_LAYERED + ULW），
-  //   该组合能否被 WDA 排除必须实测（`--test-capture` 有分层窗用例）；失败只降级为"抓到自己"，
-  //   不阻断启动。
-  if (!SetWindowDisplayAffinity(widget->hwnd(), WDA_EXCLUDEFROMCAPTURE)) {
-    mf::Log::Warn(L"挂件窗 WDA_EXCLUDEFROMCAPTURE 失败（老系统不支持）: " + mf::LastErrorText());
-  }
+  // D67（2026-10-23）：背景模糊（settings.backdropBlur）—— 换算点只有 `theme::FrostForBlur`。
+  widget->SetBackdropBlur(app->store.cfg.settings.backdropBlur);
+  widget->SetGlassOpacity(app->store.cfg.settings.glassOpacity);
+  widget->SetVeilStrength(app->store.cfg.settings.veilStrength);
+  // 2026-10-22：**已删除 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`**。
+  //   它原本只为 B7a-2 的抓帧自反馈存在（防止抓桌面时把自己抓进去），而 D63 之后
+  //   产品**不再读桌面像素**（`StartBackdropCapture` 直接 return）⇒ 这个排除**没有消费方**。
+  //   副作用还很大：用户的截图工具 / 录屏 / 远程桌面里，挂件会整块消失（本机实测：
+  //   屏幕抓帧对该窗口 A/B 恒等、一个像素都拍不到），自动化验证也因此瞎掉。
+  //   ⚠ 若将来恢复背景识别，再按"分层窗能否被 WDA 排除"的实测结论加回来，别顺手套上。
   if (!fc->positions.empty()) widget->RestorePosition(*fc);
 
   // 图标解析（全部文件夹共用一个 IconService）
@@ -550,6 +555,21 @@ void ApplySettingsChange(AppState* app, const std::wstring& what) {
     // B7a-2 C：折射强度改即生效（正展开的窗口会重订阅抓帧并重建位移场）
     for (auto& w : app->widgets) {
       if (w) w->SetGlassStrength(app->store.cfg.settings.glassStrength);
+    }
+  } else if (what == L"backdropBlur") {
+    // D67：背景模糊改即生效。σ 是在抓帧线程的回调里**按值捕获**的 ⇒ 必须重订阅，
+    //   只改渲染参数不会改变已经算好的背板（观感上就是"滑块拖了没反应"）。
+    for (auto& w : app->widgets) {
+      if (w) w->SetBackdropBlur(app->store.cfg.settings.backdropBlur);
+    }
+  } else if (what == L"glassOpacity") {
+    // G4：GPU 玻璃体不透明度改即生效（渲染参数，下一帧直接用）
+    for (auto& w : app->widgets) {
+      if (w) w->SetGlassOpacity(app->store.cfg.settings.glassOpacity);
+    }
+  } else if (what == L"veilStrength") {
+    for (auto& w : app->widgets) {
+      if (w) w->SetVeilStrength(app->store.cfg.settings.veilStrength);
     }
   }
   mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
@@ -844,6 +864,9 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
 }  // namespace
 
 int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int) {
+  // G2：`--dcomp` 启用 DirectComposition 呈现层（实验；默认 ULW —— 节拍回归未解决，
+  //  见 known-issues §73）。必须在第一个 FolderWindow 创建之前。
+  mf::FolderWindow::EnableDCompPresentation(mf::CmdLine::Parse(lpCmdLine ? lpCmdLine : L"").Has(L"dcomp"));
   mf::LogConfig lc;
   lc.alsoStdout = true;
   lc.dir = LogDirForApp();
@@ -917,6 +940,31 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   } else if (cl.Has(L"test-material")) {
     rc = mf::RunTestMaterial(cl.Get(L"test-material", L"material-out"),
                              cl.Has(L"test-material-break"));
+  } else if (cl.Has(L"probe-gpu-glass")) {
+    // 2026-10-22：GPU 液态玻璃内核（D3D11 + 内嵌 HLSL）出图对照：CPU / GPU / 无折射三张
+    rc = mf::RunProbeGpuGlass(cl.Get(L"probe-gpu-glass", L"gpu-glass-out"));
+  } else if (cl.Has(L"capture-region")) {
+    // G4 临时验证：--capture-region=x,y,w,h,out.png —— 抓屏一次（验证 GPU 玻璃上屏）
+    const std::wstring spec2 = cl.Get(L"capture-region", L"0,0,100,100,out.png");
+    auto num = [&spec2](int idx) { return _wtoi(spec2.c_str()); };
+    const int cx = _wtoi(spec2.c_str());
+    const int c1 = (int)spec2.find(L',');
+    const int c2 = (int)spec2.find(L',', c1 + 1);
+    const int c3 = (int)spec2.find(L',', c2 + 1);
+    const int c4 = (int)spec2.find(L',', c3 + 1);
+    RECT r{ cx, _wtoi(spec2.c_str() + c1 + 1), _wtoi(spec2.c_str() + c2 + 1),
+            _wtoi(spec2.c_str() + c3 + 1) };
+    const std::wstring outP = spec2.c_str() + c4 + 1;
+    std::vector<unsigned char> bgra;
+    int cw = 0, ch = 0;
+    const bool okC = mf::CaptureRegionToBgra(r, &bgra, &cw, &ch);
+    std::wstring e2;
+    const bool okP = okC && mf::WriteBgraToPng(bgra, cw, ch, outP, &e2);
+    mf::Log::Info(std::wstring(L"capture-region: ") + (okP ? L"ok " : L"FAIL ") + outP);
+    rc = okP ? 0 : 1;
+  } else if (cl.Has(L"probe-dcomp-show")) {
+    // G1：DComp 可见性证明（D64 遗留门禁）—— 裸窗呈现图案 + 桌面实拍逐点核对
+    rc = mf::RunProbeDcompShow(cl.Get(L"probe-dcomp-show", L"dcomp-show-out"));
   } else if (cl.Has(L"test-crash")) {
     rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
   } else if (cl.Has(L"test-crash-break")) {

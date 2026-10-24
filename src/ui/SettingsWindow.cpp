@@ -110,7 +110,7 @@ struct SettingsWindow::Impl {
 };
 
 // ---------------------------------------------------------------------------
-// 结构：3 组 / 9 行（第 10 行"导出/导入"按 F12 缓议不渲染）
+// 结构：3 组 / 9 行（D71 起撤下"背景模糊"——读屏停用，模糊无输入；"导出/导入"仍按 F12 缓议不渲染）
 // ---------------------------------------------------------------------------
 const std::vector<std::wstring>& SettingsWindow::GroupTitles() {
   static const std::vector<std::wstring> k = {L"外观", L"行为", L"数据"};
@@ -122,39 +122,49 @@ const std::vector<std::wstring>& SettingsWindow::RowLabels() {
   static const std::vector<std::wstring> k = {
       L"主题",         // 0 外观
       L"折射强度",     // 1
-      L"默认网格容量", // 2
-      L"启动后收起",   // 3 行为
-      L"全局热键",     // 4
-      L"开机自启",     // 5
-      L"同类工具共存提示",  // 6
-      L"数据目录",     // 7 数据
-      L"便携模式",     // 8
+      L"背景模糊",     // 2  G4：--dcomp 模式生效
+      L"玻璃不透明度", // 3  G4
+      L"白纱",         // 4  G4
+      L"默认网格容量", // 5 行为
+      L"启动后收起",   // 6
+      L"全局热键",     // 7
+      L"开机自启",     // 8
+      L"同类工具共存提示",  // 9
+      L"数据目录",     // 10 数据
+      L"便携模式",     // 11
   };
   return k;
 }
 
 const std::vector<int>& SettingsWindow::RowGroups() {
-  static const std::vector<int> k = {0, 0, 0, 1, 1, 1, 1, 2, 2};
+  static const std::vector<int> k = {0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2};
   return k;
 }
 
 const std::vector<SettingsWindow::Kind>& SettingsWindow::RowKinds() {
   static const std::vector<Kind> k = {
-      Kind::Segment, Kind::Slider, Kind::Segment, Kind::Toggle, Kind::Hotkey,
-      Kind::Toggle,  Kind::Toggle, Kind::ReadOnly, Kind::Toggle,
+      Kind::Segment, Kind::Slider, Kind::Slider, Kind::Slider, Kind::Slider,
+      Kind::Segment, Kind::Toggle, Kind::Hotkey, Kind::Toggle, Kind::Toggle,
+      Kind::ReadOnly, Kind::Toggle,
   };
   return k;
 }
 
 bool SettingsWindow::RowIsWriteOnly(int row) {
-  // "写而不读"四处（设计-v6 §7.11 纪律 3）——**必须**在界面上显式标注，禁止读成"已生效"。
-  return row == kRowTheme || row == kRowGlass || row == kRowCoexist || row == kRowPortable;
+  // "写而不读"三处（设计-v6 §7.11 纪律 3）——**必须**在界面上显式标注，禁止读成"已生效"。
+  //   ⚠ 2026-10-23（D67）：`kRowGlass` 从此**不在此列** —— 它早就在生效
+  //     （`main.cpp` 调 `SetGlassStrength`，渲染器经 `theme::LookForStrength` 换算透镜），
+  //     面板上那句"写而不读 · 待 B7a-2"是**过期标注**（旧提示把已生效项说成没接）。
+  return row == kRowTheme || row == kRowCoexist || row == kRowPortable;
 }
 
 std::wstring SettingsWindow::RowHints(int row) {
   switch (row) {
     case kRowTheme: return L"写而不读 · 待 B7b";
-    case kRowGlass: return L"写而不读 · 待 B7a-2";
+    case kRowGlass: return L"边缘折射带强度";
+    case kRowBlur: return L"背景磨砂强度（仅 --dcomp 模式生效）";
+    case kRowOpacity: return L"玻璃体越透越低（--dcomp 模式）";
+    case kRowVeil: return L"顶部白纱强度，0 = 无白雾（--dcomp 模式）";
     case kRowCoexist: return L"写而不读 · F20 缓议";
     case kRowPortable: return L"写而不读 · F13 缓议";
     case kRowGrid: return L"仅作新建文件夹的默认值";
@@ -344,6 +354,12 @@ int SettingsWindow::ValueOf(int row) const {
     }
     case kRowGlass:
       return (int)lround(std::clamp(s.glassStrength, 0.0, 1.0) * 100.0);
+    case kRowBlur:
+      return (int)lround(std::clamp(s.backdropBlur, 0.0, 1.0) * 100.0);
+    case kRowOpacity:
+      return (int)lround(std::clamp(s.glassOpacity, 0.0, 1.0) * 100.0);
+    case kRowVeil:
+      return (int)lround(std::clamp(s.veilStrength, 0.0, 1.0) * 100.0);
     case kRowGrid: {
       if (s.grid == L"3x3") return 0;
       if (s.grid == L"4x4") return 1;
@@ -381,6 +397,36 @@ bool SettingsWindow::SetValue(int row, int value) {
         s.glassStrength = nv;
         changed = true;
         field = L"glassStrength";
+      }
+      break;
+    }
+    case kRowBlur: {
+      const int v = std::clamp(value, 0, 100);
+      const double nv = (double)v / 100.0;   // ← 0–100 → 0–1，换算**只在这里**
+      if (std::fabs(s.backdropBlur - nv) > 1e-9) {
+        s.backdropBlur = nv;
+        changed = true;
+        field = L"backdropBlur";
+      }
+      break;
+    }
+    case kRowOpacity: {
+      const int v = std::clamp(value, 0, 100);
+      const double nv = (double)v / 100.0;
+      if (std::fabs(s.glassOpacity - nv) > 1e-9) {
+        s.glassOpacity = nv;
+        changed = true;
+        field = L"glassOpacity";
+      }
+      break;
+    }
+    case kRowVeil: {
+      const int v = std::clamp(value, 0, 100);
+      const double nv = (double)v / 100.0;
+      if (std::fabs(s.veilStrength - nv) > 1e-9) {
+        s.veilStrength = nv;
+        changed = true;
+        field = L"veilStrength";
       }
       break;
     }
