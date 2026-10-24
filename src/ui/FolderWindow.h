@@ -85,6 +85,15 @@ class FolderWindow {
   void SetVeilStrength(double v);
   double backdropBlur() const { return backdropBlur_; }
 
+  // ---- B7b-1（2026-10-24）：主题（settings.theme：dark / light / auto）----
+  //   `settings.theme` 自 B6b 起一直「写而不读」（面板上写着"待 B7b"）。本轮把它转成消费方：
+  //   - **只改"画在玻璃上的内容色"**（条目名 / 缺图标兜底 / 空态），不动玻璃令牌；
+  //   - `auto` 读系统 `AppsUseLightTheme`（系统查询放在本类，`Theme.cpp` 保持零 Windows 依赖）；
+  //   - 收起态块下方标签**不跟随**（它画在桌面壁纸上，与系统桌面图标标签同口径）。
+  //   改值后下一帧生效（纯渲染参数，无需重订阅抓帧）。
+  void SetThemeMode(const std::wstring& mode);
+  bool contentDark() const { return contentDark_; }
+
   // ---- D70（2026-10-23）：拖动时让背板订阅区**跟着窗口走** ----
   //   旧口径只按"展开行程"订一次；拖出该矩形后采样越界被 clamp 成拉丝错位，
   //   且挂件被 WDA 排除、桌面静止 ⇒ duplication 不送帧，背板永远追不上（用户实测"拖动跳变"）。
@@ -493,6 +502,7 @@ class FolderWindow {
   double glassOpacity_ = 0.68;   // G4：settings.glassOpacity（GPU 玻璃体不透明度）
   double veilStrength_ = 0.5;    // G4：settings.veilStrength（白纱权重系数）
   double backdropBlur_ = 0.6;    // settings.backdropBlur（0–1，D67）
+  bool contentDark_ = true;      // B7b-1：settings.theme 解析后的内容色档（true = 深色档/白字）
   bool prewarmOnly_ = false;     // 启动预热：拿到首帧后背板即退订（不常驻抓帧）
   bool prewarmTried_ = false;
   RECT prewarmPanelRect_{};      // 预热时的面板几何；变了就允许再预热

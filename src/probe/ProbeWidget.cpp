@@ -339,6 +339,25 @@ int RunTestWidget(const std::wstring& outDir) {
 
   // ================= ① 收起态 =================
   Row(L"\n## 收起态");
+  // ---- B7b-1（2026-10-24）：主题三档接线 ----
+  //   只验**产品侧接线**（SetThemeMode → contentDark），像素侧由 `--test-render` 守着。
+  //   为什么这条必须在这里：`settings.theme` 从 B6b 起是"写而不读"，
+  //   本轮若只改渲染器而漏了 main/窗口这一跳，面板上滑块会动、画面不变（KI-204 同族的"最后一跳")。
+  {
+    widget.SetThemeMode(L"light");
+    const bool lightOk = !widget.contentDark();
+    widget.SetThemeMode(L"dark");
+    const bool darkOk = widget.contentDark();
+    Check(L"B7b-1 SetThemeMode(light) ⇒ 内容用深字", lightOk, L"contentDark=1（应为 0）");
+    Check(L"B7b-1 SetThemeMode(dark) ⇒ 内容用白字", darkOk, L"contentDark=0（应为 1）");
+    // auto：结果取决于本机系统设置，**不断言方向**（那会让门禁随机器变），只断言"能解析且稳定"
+    widget.SetThemeMode(L"auto");
+    const bool auto1 = widget.contentDark();
+    widget.SetThemeMode(L"auto");
+    Check(L"B7b-1 SetThemeMode(auto) 稳定可解析（同一机器两次一致）", auto1 == widget.contentDark(),
+          auto1 ? L"本机解析为深色档" : L"本机解析为浅色档");
+    widget.SetThemeMode(L"dark");  // 复原产品默认，避免影响后续段落的像素对照
+  }
   RECT r0 = widget.rect();
   Check(L"D39 收起态包围盒 = 正方形（边长 = 格口 S）",
         (r0.right - r0.left) == expColW && (r0.bottom - r0.top) == expColH,

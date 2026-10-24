@@ -2,7 +2,8 @@
 // B6b（2026-10-21）验收探针：`--test-settings=<目录>`
 //
 // 覆盖 A24 的**机器可判**部分（人工部分 = 截图矩阵与"哪一行别扭"的试用反馈）：
-//   ① 三组 / 九行的结构与文案：逐行对照 UI-v8 §5.1 A 表；四处"写而不读"必须带提示；
+//   ① 三组 / 十二行的结构与文案：逐行对照 UI-v8 §5.1 A 表；"写而不读"必须带提示
+//      （B7b-1 起只剩 coexist / portable 两处 —— theme 已由 SetThemeMode 消费）；
 //   ② 逐字段读写往返 + **改即落盘**（每次改动后立刻重新 Load 校验）+ 重启保持；
 //   ③ `glassStrength` 的 0–100 ↔ 0–1 **唯一换算点**（含越界收窄）；
 //   ④ 定位矩阵：锚点在四角/边缘时，窗口始终完整落在 rcWork 内（先右侧、再左翻、最后 clamp）；
@@ -133,7 +134,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     return 2;
   }
 
-  // ---- ① 结构：3 组 / 9 行 / 三处"写而不读"（D71 撤下"背景模糊"；glass 仍非写而不读）----
+  // ---- ① 结构：3 组 / 12 行 / 两处"写而不读"（B7b-1 起 theme 出列；glass 早已生效）----
   {
     const auto& groups = SettingsWindow::GroupTitles();
     Check(L"A24 分组 = 3 组（外观/行为/数据）",
@@ -149,10 +150,12 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
       Check(L"A24 行文案[" + std::to_wstring(i) + L"]", labels[i] == want[i], labels[i]);
     }
     // D67：`glass` 从"写而不读"里移除（它自 B7a-2 C 起就生效，旧标注是过期的）；
-    //   现在只有 theme / coexist / portable 三处。
+    // B7b-1（2026-10-24）：`theme` 同样出列（settings.theme 已由 SetThemeMode 消费）。
+    //   现在只剩 coexist / portable 两处。
     // G4 行布局：Coexist=9 / DataDir=10 / Portable=11
-    const bool writeOnlyOk = SettingsWindow::RowIsWriteOnly(0) &&
+    const bool writeOnlyOk =
                              SettingsWindow::RowIsWriteOnly(9) && SettingsWindow::RowIsWriteOnly(11) &&
+                             !SettingsWindow::RowIsWriteOnly(0) &&
                              !SettingsWindow::RowIsWriteOnly(1) &&
                              !SettingsWindow::RowIsWriteOnly(2) &&
                              !SettingsWindow::RowIsWriteOnly(3) &&
@@ -161,10 +164,20 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
                              !SettingsWindow::RowIsWriteOnly(6) &&
                              !SettingsWindow::RowIsWriteOnly(7) &&
                              !SettingsWindow::RowIsWriteOnly(8);
-    Check(L"KI-084 三处「写而不读」被标注（theme/coexist/portable）", writeOnlyOk);
+    Check(L"KI-084 两处「写而不读」被标注（coexist/portable）", writeOnlyOk);
     bool hintOk = true;
-    for (int i : {0, 9, 11}) hintOk = hintOk && SettingsWindow::RowHints(i).find(L"写而不读") != std::wstring::npos;
+    for (int i : {9, 11}) hintOk = hintOk && SettingsWindow::RowHints(i).find(L"写而不读") != std::wstring::npos;
     Check(L"KI-084 提示文案含「写而不读」", hintOk);
+    // B7b-1 反向断言：主题行**不许**再写"写而不读"，且必须写明三档（浅/深/跟随系统）。
+    //   否则面板会把"已生效"说成"没接"（D67 折射强度那次过期标注的同族）。
+    const std::wstring themeHint = SettingsWindow::RowHints(0);
+    Check(L"B7b-1 主题行不再标「写而不读」",
+          themeHint.find(L"写而不读") == std::wstring::npos, themeHint);
+    Check(L"B7b-1 主题行写明三档（浅色/深色/跟随系统）",
+          themeHint.find(L"浅色") != std::wstring::npos &&
+              themeHint.find(L"深色") != std::wstring::npos &&
+              themeHint.find(L"跟随系统") != std::wstring::npos,
+          themeHint);
   }
 
   // ---- 布局与显示 ----

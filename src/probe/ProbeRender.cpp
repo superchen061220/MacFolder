@@ -157,6 +157,20 @@ int CountBrighterThan(const RenderSurface& s, int x0, int y0, int x1, int y1, do
   return n;
 }
 
+// 统计矩形内"比阈值更暗"的像素数（B7b-1：浅色主题的深字必须能被数出来）
+int CountDarkerThan(const RenderSurface& s, int x0, int y0, int x1, int y1, double threshold) {
+  x0 = std::max(0, x0); y0 = std::max(0, y0);
+  x1 = std::min(s.w, x1); y1 = std::min(s.h, y1);
+  int n = 0;
+  for (int y = y0; y < y1; ++y) {
+    for (int x = x0; x < x1; ++x) {
+      const uint8_t* p = s.Px(x, y);
+      if (0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2] < threshold) ++n;
+    }
+  }
+  return n;
+}
+
 // 不透明像素的外接矩形（本地坐标）。空图返回 {0,0,0,0}
 RECT OpaqueBBox(const RenderSurface& s) {
   RECT r{ s.w, s.h, -1, -1 };
@@ -641,6 +655,124 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
           L"lum=" + std::to_wstring((int)bright) + L"（背景 235）");
     Check(L"明暗自适应方向正确（暗处抬升、亮处压暗）", dark > 60.0 && bright < 216.0,
           L"dark=" + std::to_wstring((int)dark) + L" bright=" + std::to_wstring((int)bright));
+  }
+
+  // ================= B7b-1：主题（浅 / 深）=================
+  //   为什么必须有**像素级**断言：`settings.theme` 在 B6b 交付时是"写而不读"（面板上明写着待 B7b）。
+  //   本轮接上后，只断言"函数返回了两套颜色"是不够的 —— 那种断言在"渲染器根本没读它"时照样全绿
+  //   （KI-102 同族的坑：夹具与被测对象分叉）。所以这里翻的是 `RenderInput::contentDark`，
+  //   量的是**出图后的名称带**。
+  //   判据（双向，全部用相对量，不依赖玻璃底色绝对值）：
+  //     ① 只翻 contentDark ⇒ 画面必须变化（≥200 像素）；
+  //     ② 名称带里"亮到发白"的像素：深色档必须显著多于浅色档（白字）；
+  //     ③ 名称带里"暗到发黑"的像素：浅色档必须显著多于深色档（深字）。
+  Row(L"\n## B7b-1 主题：浅色档用深字");
+  {
+    auto lumOf = [](const theme::Rgba& c) { return 0.114f * c.b + 0.587f * c.g + 0.299f * c.r; };
+    const theme::Content darkC = theme::ContentFor(true);
+    const theme::Content lightC = theme::ContentFor(false);
+    Check(L"B7b-1 ContentFor(true) 名称色为亮（lum > 0.80）", lumOf(darkC.nameText) > 0.80f,
+          L"lum=" + std::to_wstring((int)(lumOf(darkC.nameText) * 100.0f)));
+    Check(L"B7b-1 ContentFor(false) 名称色为暗（lum < 0.20）", lumOf(lightC.nameText) < 0.20f,
+          L"lum=" + std::to_wstring((int)(lumOf(lightC.nameText) * 100.0f)));
+
+    LayoutInput li;
+    li.grid = GridSpec{3, 3};
+    li.itemCount = 9;
+    li.anchor = MakeRect(200, 200, ScaleDipLocal(96, 96), ScaleDipLocal(96, 96));
+    li.workArea = MakeRect(0, 0, ScaleDipLocal(1920, 96), ScaleDipLocal(1080, 96));
+    li.dpi = 96;
+    LayoutResult lay = LayoutEngine::Compute(li);
+    Check(L"B7b-1 主题：布局有效", lay.ok, L"");
+
+    RenderInput base;
+    base.layout = lay;
+    base.dpi = 96;
+    base.collapsed = false;
+    base.expandProgress = 1.0;
+    base.viewportOverride = lay.widget;
+    for (int i = 0; i < 9 && i < (int)icons.size(); ++i) {
+      RenderItem it;
+      it.name = icons[(size_t)i].name;
+      it.iconPng = icons[(size_t)i].png;
+      it.missing = icons[(size_t)i].missing;
+      base.items.push_back(it);
+    }
+    RenderInput darkIn = base, lightIn = base;
+    darkIn.contentDark = true;
+    lightIn.contentDark = false;
+
+    RenderSurface sDark, sLight;
+    const bool okD = renderer.Render(darkIn, &sDark);
+    const bool okL = okD ? renderer.Render(lightIn, &sLight) : false;
+    Check(L"B7b-1 深浅两档均已出图", okL, L"");
+
+    long long diff = -1;
+    if (okL && sDark.w == sLight.w && sDark.h == sLight.h &&
+        sDark.bgra.size() == sLight.bgra.size()) {
+      diff = 0;
+      for (size_t i = 0; i + 3 < sDark.bgra.size(); i += 4) {
+        if (sDark.bgra[i] != sLight.bgra[i] || sDark.bgra[i + 1] != sLight.bgra[i + 1] ||
+            sDark.bgra[i + 2] != sLight.bgra[i + 2] || sDark.bgra[i + 3] != sLight.bgra[i + 3]) {
+          ++diff;
+        }
+      }
+    }
+    Check(L"B7b-1 只翻主题 ⇒ 画面必须变化（≥200 像素）", diff >= 200,
+          L"差异像素=" + std::to_wstring(diff) +
+              L"（=0 ⇒ 渲染器没读 contentDark，面板上的主题行仍是'写而不读'）");
+
+    // 名称带 = 每个格子的下部（图标下方那一块）；四周内缩 6px 避开玻璃镜面环
+    int brightDark = 0, brightLight = 0;
+    for (int i = 0; i < lay.itemsOnPage && i < 20; ++i) {
+      const RECT c = lay.cells[(size_t)i];
+      // 全部先化成 int：RECT 的成员是 LONG，混进 std::max 会触发 C2782/C2737（本轮实测）
+      const int cellL = (int)c.left, cellR = (int)c.right, cellT = (int)c.top,
+                cellB = (int)c.bottom;
+      const int bandTop = cellT + (int)((cellB - cellT) * 0.58);
+      const int x0 = std::max((int)lay.panel.left + 6, cellL + 2);
+      const int x1 = std::min((int)lay.panel.right - 6, cellR - 2);
+      const int y0 = std::max((int)lay.panel.top + 6, bandTop);
+      const int y1 = std::min((int)lay.panel.bottom - 6, cellB - 1);
+      if (x1 <= x0 || y1 <= y0) continue;
+      brightDark += CountBrighterThan(sDark, x0, y0, x1, y1, 235.0);
+      brightLight += CountBrighterThan(sLight, x0, y0, x1, y1, 235.0);
+    }
+    Row(L"     名称带（9 格合计）「白到发白」像素：深=" + std::to_wstring(brightDark) + L" 浅=" +
+        std::to_wstring(brightLight));
+    Check(L"B7b-1 深色档名称带必须有白字（亮像素 > 30）", brightDark > 30,
+          L"亮像素=" + std::to_wstring(brightDark));
+    Check(L"B7b-1 浅色档禁止白字（亮像素不足深色档的 1/3）", brightLight * 3 < brightDark,
+          L"深=" + std::to_wstring(brightDark) + L" 浅=" + std::to_wstring(brightLight));
+
+    // ---- 方向判据：只看"两帧之间**变了**的像素"----
+    //   为什么不用"名称带里的暗像素"直接比：带里混着**图标本身**的深色像素（cmd 黑窗口、
+    //   计算器深色图标都在格子下部）—— 本轮实测深色档也数出 393 个，判据当场假红。
+    //   图标在两帧里逐像素相同 ⇒ 只比较**变化像素**的明暗方向，等于把文字单独拎出来量。
+    int brighterInDark = 0, brighterInLight = 0;
+    if (okL && sDark.w == sLight.w && sDark.h == sLight.h &&
+        sDark.bgra.size() == sLight.bgra.size()) {
+      for (size_t i = 0; i + 3 < sDark.bgra.size(); i += 4) {
+        const double ld = 0.114 * sDark.bgra[i] + 0.587 * sDark.bgra[i + 1] +
+                          0.299 * sDark.bgra[i + 2];
+        const double ll = 0.114 * sLight.bgra[i] + 0.587 * sLight.bgra[i + 1] +
+                          0.299 * sLight.bgra[i + 2];
+        if (ld - ll > 8.0) ++brighterInDark;
+        else if (ll - ld > 8.0) ++brighterInLight;
+      }
+    }
+    Row(L"     变化像素方向：深色档更亮=" + std::to_wstring(brighterInDark) + L" · 浅色档更亮=" +
+        std::to_wstring(brighterInLight));
+    Check(L"B7b-1 主题换档后文字必须变亮（深色档更亮的像素 > 100）", brighterInDark > 100,
+          L"n=" + std::to_wstring(brighterInDark));
+    Check(L"B7b-1 浅色档必须是「变暗」而不是「变亮」（更亮像素不足 1/5）",
+          brighterInLight * 5 < brighterInDark,
+          L"深亮=" + std::to_wstring(brighterInDark) + L" 浅亮=" + std::to_wstring(brighterInLight));
+
+    const std::wstring pd = dir + L"\\B7b1-theme-dark.png";
+    const std::wstring pl = dir + L"\\B7b1-theme-light.png";
+    Check(L"B7b-1 浅/深主题对照图已写出",
+          Renderer::SavePng(pd, sDark) && Renderer::SavePng(pl, sLight), pl);
   }
 
   Row(L"\n## B7a-2 背板合成");

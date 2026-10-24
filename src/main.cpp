@@ -310,6 +310,9 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   widget->SetBackdropBlur(app->store.cfg.settings.backdropBlur);
   widget->SetGlassOpacity(app->store.cfg.settings.glassOpacity);
   widget->SetVeilStrength(app->store.cfg.settings.veilStrength);
+  // B7b-1（2026-10-24）：主题 —— settings.theme 此前"写而不读"，本轮转成消费方。
+  //   auto 由窗口侧读系统 AppsUseLightTheme 解析（Theme.cpp 保持零 Windows 依赖）。
+  widget->SetThemeMode(app->store.cfg.settings.theme);
   // 2026-10-22：**已删除 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`**。
   //   它原本只为 B7a-2 的抓帧自反馈存在（防止抓桌面时把自己抓进去），而 D63 之后
   //   产品**不再读桌面像素**（`StartBackdropCapture` 直接 return）⇒ 这个排除**没有消费方**。
@@ -570,6 +573,11 @@ void ApplySettingsChange(AppState* app, const std::wstring& what) {
   } else if (what == L"veilStrength") {
     for (auto& w : app->widgets) {
       if (w) w->SetVeilStrength(app->store.cfg.settings.veilStrength);
+    }
+  } else if (what == L"theme") {
+    // B7b-1：主题改即生效。纯内容色（条目名/缺图标兜底/空态），不重订阅抓帧、不重建玻璃贴图。
+    for (auto& w : app->widgets) {
+      if (w) w->SetThemeMode(app->store.cfg.settings.theme);
     }
   }
   mf::Log::Info(L"设置: " + what + L" 已生效并落盘");

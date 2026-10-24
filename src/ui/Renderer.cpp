@@ -849,6 +849,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     Log::Error(L"Renderer: CreateSolidColorBrush 失败");
     return false;
   }
+  // ---- B7b-1（2026-10-24）：本帧的内容调色板（浅/深主题）----
+  //   取一次、全程复用：`ContentFor` 是唯一换算点，调用点只负责乘 alpha 梯度。
+  //   放在这里（而不是每个分支里各取一次）是为了保证"同一帧内所有内容色同档"。
+  const theme::Content pale = theme::ContentFor(in.contentDark);
+  // 调色板颜色（0–1 分量）→ D2D 颜色；`a` 单独给 = 各调用点的透明度梯度（失效 0.60 / nameAlpha）
+  auto paleCol = [](const theme::Rgba& c, float a) { return RgbaF(c.r, c.g, c.b, a); };
 
   // 图标解码 + 缓存（展开态与收起态**共用**）。
   // ⚠ 收起态分支原来**只查缓存、从不解码** → "先画收起态"时微预览永远是空的。
@@ -1860,7 +1866,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           rt->DrawBitmap(bmp.Get(), RectF(x, y, x + sz, y + sz), it.missing ? 0.42f : 1.0f,
                          D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         } else {
-          brush->SetColor(Rgba(255, 255, 255, 0.12f));
+          // B7b-1：兜底块跟随主题（深色档 = 白 0.12，与改动前逐值相同）
+          brush->SetColor(paleCol(pale.iconFallback, pale.iconFallback.a));
           rt->FillRoundedRectangle(
               D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
         }
@@ -1882,7 +1889,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           IDWriteTextLayout* lay =
               CachedNameLayout(it.name, 0, nameW, nameH, kNameLineDip * scale * nameShrinkM);
           if (lay) {
-            brush->SetColor(Rgba(255, 255, 255, nameAlpha * (it.missing ? 0.60f : 1.0f)));
+            brush->SetColor(
+                paleCol(pale.nameText, nameAlpha * (it.missing ? 0.60f : 1.0f)));
             rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), lay, brush.Get());
 
           }
@@ -1956,7 +1964,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         //   ⚠ `iconRR` 仍保留给"缺图标"分支用（画一块浅色兜底方块，避免静默透明 —— 见下）。
       } else {
         // 没有图标也要**看得见东西**（不许静默画成透明 —— 那会让"缺图标"伪装成"渲染失败"）
-        brush->SetColor(Rgba(255, 255, 255, 0.12f));
+        brush->SetColor(paleCol(pale.iconFallback, pale.iconFallback.a));
         rt->FillRoundedRectangle(iconRR, brush.Get());
       }
 
@@ -2002,7 +2010,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           //   根子在"透明面板 + 像素阈值判据"本身不稳，不是描边写错。
           //   ⇒ 文字保持纯白、单次绘制；可读性靠面板不透明度（theme::Tint::baseAlpha）兜。
           //   要根治请单独做"深色主题/深色文字"或给文字几何做真投影（需新断言口径）。
-          brush->SetColor(Rgba(255, 255, 255, it.missing ? 0.60f : 1.0f));
+          brush->SetColor(paleCol(pale.nameText, it.missing ? 0.60f : 1.0f));
           rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout, brush.Get());
 
         }
@@ -2026,16 +2034,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       const D2D1_ROUNDED_RECT dash = D2D1::RoundedRect(RectF(dx, dy, dx + dw, dy + dh),
                                                        kEmptyDashRadiusDip * scale,
                                                        kEmptyDashRadiusDip * scale);
-      brush->SetColor(Rgba(255, 255, 255, 0.34f));
+      brush->SetColor(paleCol(pale.emptyDash, pale.emptyDash.a));
       if (dashed) rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f, dashed.Get());
       else rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f);
 
       const wchar_t* l1 = L"空文件夹";
       const wchar_t* l2 = L"把桌面上的快捷方式拖进来";
-      brush->SetColor(Rgba(255, 255, 255, 0.90f));
+      brush->SetColor(paleCol(pale.emptyPrimary, pale.emptyPrimary.a));
       rt->DrawText(l1, (UINT32)wcslen(l1), impl_->emptyFormat.Get(),
                    RectF(dx, dy + 8.0f * scale, dx + dw, dy + 44.0f * scale), brush.Get());
-      brush->SetColor(Rgba(255, 255, 255, 0.62f));
+      brush->SetColor(paleCol(pale.emptySecondary, pale.emptySecondary.a));
       rt->DrawText(l2, (UINT32)wcslen(l2), impl_->emptyFormat.Get(),
                    RectF(dx, dy + 44.0f * scale, dx + dw, dy + 80.0f * scale), brush.Get());
     }

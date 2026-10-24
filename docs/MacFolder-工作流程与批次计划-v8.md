@@ -233,7 +233,7 @@
 | **B6b** | **设置面板（M3d · v6 新增）** | **`SettingsWindow`**（设计-v6 §7.11）· 三组共 10 字段的面板读写 · 自绘控件（不上玻璃） · **三入口接同一窗口** · **改即落盘** · 定位与 clamp（UI-v4 §5.1 B） · `--test-settings` | **2–4h** | **是**（与你试用合并） |
 | **B7a-1** | **抓帧常驻化（v5 新拆分）** | DXGI duplication 常驻循环 · 屏幕变更驱动 · 脏区域 + 包围盒拷贝 · `WDA_EXCLUDEFROMCAPTURE` 自反馈 · `Suspended` 挂起/恢复 · `ACCESS_LOST` 重建 · 跨屏拆分 | 4–6h | 否 |
 | **B7a-2** | 材质链（M4-1） | D2D 效果链 · CPU 位移图/高光图移植 · **保底自绘 α 混合为必做** · `blur`→σ 标定 | 5–8h | 否 |
-| **B7b** | 细节与主题（M4-2） | 阴影 · 弹簧动画 · 分页圆点 · 主题 · 截断 + tooltip · **（增量）F7 运行中指示点 / F8 状态反馈** | 5–9h | **是** |
+| **B7b** | 细节与主题（M4-2） | 阴影 · 弹簧动画 · 分页圆点 · 主题 · 截断 + tooltip · **（增量）F7 运行中指示点 / F8 状态反馈** —— **B7b-1（主题）已完成 2026-10-24：D73 + known-issues §77；剩余 B7b-2/3/4 见 [B7b 计划](B7b-计划-细节与主题-20261024.md)** | 5–9h（已用 ~2h） | **是** |
 | **B8** | 收尾与全量验收（M5） | 崩溃恢复 · 打包 · 卸载清理 · **A1–A15 + A18 + A24 + A25 全量**（作废编号见 §0.0 c） | 3–5h | **是** |
 | **B7c** | **展开动画帧率优化（v8 新增）** | 消除**每帧重复分配**：① `Renderer` 的 `CreateBitmap`+`CreateWicBitmapRenderTarget`；② 每条目每帧 `CreateTextLayout`+`CreateEllipsisTrimmingSign`（**优先**）；③ `UpdateLayeredContent` 的 `CreateDIBSection`+整幅 memcpy；④ 重叠区两趟渲染（改为大目标 + ULW 子矩形） | **3–5h** | **是**（改完请你看帧率） |
 

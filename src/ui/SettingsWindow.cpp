@@ -151,16 +151,19 @@ const std::vector<SettingsWindow::Kind>& SettingsWindow::RowKinds() {
 }
 
 bool SettingsWindow::RowIsWriteOnly(int row) {
-  // "写而不读"三处（设计-v6 §7.11 纪律 3）——**必须**在界面上显式标注，禁止读成"已生效"。
+  // "写而不读"两处（设计-v6 §7.11 纪律 3）——**必须**在界面上显式标注，禁止读成"已生效"。
   //   ⚠ 2026-10-23（D67）：`kRowGlass` 从此**不在此列** —— 它早就在生效
   //     （`main.cpp` 调 `SetGlassStrength`，渲染器经 `theme::LookForStrength` 换算透镜），
   //     面板上那句"写而不读 · 待 B7a-2"是**过期标注**（旧提示把已生效项说成没接）。
-  return row == kRowTheme || row == kRowCoexist || row == kRowPortable;
+  //   ⚠ 2026-10-24（B7b-1）：`kRowTheme` 同样出列 —— `settings.theme` 已由
+  //     `FolderWindow::SetThemeMode` 消费（浅/深/auto），面板提示同步改掉。
+  //     **只剩两处**：同类工具共存提示（F20 缓议）、便携模式（F13 缓议）。
+  return row == kRowCoexist || row == kRowPortable;
 }
 
 std::wstring SettingsWindow::RowHints(int row) {
   switch (row) {
-    case kRowTheme: return L"写而不读 · 待 B7b";
+    case kRowTheme: return L"浅色 / 深色 / 跟随系统";
     case kRowGlass: return L"边缘折射带强度";
     case kRowBlur: return L"背景磨砂强度（仅 --dcomp 模式生效）";
     case kRowOpacity: return L"玻璃体越透越低（--dcomp 模式）";

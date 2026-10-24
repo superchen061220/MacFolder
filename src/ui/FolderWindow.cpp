@@ -508,6 +508,37 @@ void FolderWindow::SetVeilStrength(double v) {
   RelayoutAndRedraw();
 }
 
+// ---- B7b-1（2026-10-24）：主题（settings.theme）----
+//   `auto` 的判据 = 系统"应用使用浅色主题"（HKCU\...\Themes\Personalize\AppsUseLightTheme）。
+//   ⚠ 读的是 **AppsUseLightTheme**（应用/任务栏），不是 SystemUsesLightTheme（任务栏/开始菜单）：
+//     挂件属于"应用"，跟错旋钮会在"系统深色 + 应用浅色"的机器上给出反的结果。
+//   ⚠ 读不到（缺键/非 Windows 默认布局）⇒ 回落深色档 = 现有产品形态，不猜。
+bool SystemPrefersDarkApps() {
+  HKEY k = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
+                    KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) {
+    return true;
+  }
+  DWORD v = 1, sz = sizeof(v), type = 0;
+  const LSTATUS st = RegQueryValueExW(k, L"AppsUseLightTheme", nullptr, &type, (LPBYTE)&v, &sz);
+  RegCloseKey(k);
+  if (st != ERROR_SUCCESS || type != REG_DWORD) return true;
+  return v == 0;  // 1 = 应用用浅色 ⇒ 内容要深字
+}
+
+void FolderWindow::SetThemeMode(const std::wstring& mode) {
+  // 三档之外的值（含空串）按 auto：与 ConfigStore 的白名单口径一致（那边已把非法值回落成 auto）
+  bool dark;
+  if (mode == L"dark") dark = true;
+  else if (mode == L"light") dark = false;
+  else dark = SystemPrefersDarkApps();
+  if (dark == contentDark_) return;
+  contentDark_ = dark;
+  // 纯内容色 ⇒ 不重订阅抓帧、不重建玻璃贴图，重排一次让静止态立即换色即可。
+  RelayoutAndRedraw();
+}
+
 void FolderWindow::RestartBackdropForGlass() {
   if (!expanded_ || !capture_ || !hwnd_) return;
   RECT travel = rect();
@@ -1572,6 +1603,7 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
   in.glassStrength = (float)glassStrength_;
   in.backdropBlur = (float)backdropBlur_;   // D67
+  in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -1745,6 +1777,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
   in.glassStrength = (float)glassStrength_;
   in.backdropBlur = (float)backdropBlur_;   // D67
+  in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。

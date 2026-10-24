@@ -52,6 +52,22 @@ Frost FrostForBlur(float b01) {
   return f;
 }
 
+// ---- B7b-1（2026-10-24）：内容调色板（**唯一换算点**）----
+//   深色（现有形态）：白字 —— 玻璃在暗背景上会抬亮，白字是第一可读选择。
+//   浅色：近黑字（0.09/0.09/0.11，不是纯黑）—— 纯黑在明亮玻璃上边缘发硬，
+//     与 iOS 的"深灰标签"也不符；alpha 梯度沿用深色档的同一组值，便于门禁用同一判据对比。
+//   ⚠ 深浅两档的**色相必须中性偏冷**（b 略高于 r），否则在暖壁纸上会显脏。
+Content ContentFor(bool dark) {
+  Content c;
+  if (dark) return c;  // 结构体默认值就是深色档（白字），不重复写一遍数字
+  c.nameText = MakeRgba(0.09f, 0.09f, 0.11f, 1.0f);
+  c.iconFallback = MakeRgba(0.0f, 0.0f, 0.0f, 0.10f);
+  c.emptyDash = MakeRgba(0.0f, 0.0f, 0.0f, 0.30f);
+  c.emptyPrimary = MakeRgba(0.09f, 0.09f, 0.11f, 0.88f);
+  c.emptySecondary = MakeRgba(0.09f, 0.09f, 0.11f, 0.58f);
+  return c;
+}
+
 GlassLook LookForStrengthAndBlur(float s01, float b01) {
   // 顺序不能反：ApplyStrength 会覆盖 frost（"强折射更通透"），必须让它先跑完再套 blur。
   GlassLook look = LookForStrength(s01);

@@ -133,6 +133,34 @@ struct Shadow {
   float innerShadowHeightDip = 14.0f;
 };
 
+// ---- B7b-1（2026-10-24）：**内容调色板**（浅 / 深主题）----
+//   为什么单列：`settings.theme` 自 B6b 起一直是「写而不读」（面板上明写着"待 B7b"）。
+//   本轮把它转成消费方。关键取舍 —— **只改"画在玻璃上的内容色"，不动玻璃令牌**：
+//     · 玻璃的明暗自适应（暗处加白雾 / 亮处压暗）在 `Tint`/`Frost` 里已解决，
+//       主题再改它 = 两个旋钮抢同一个观感（历史上这类双旋钮每次都打架）；
+//     · **收起态块下方标签不在此列**：它画在桌面壁纸而不是玻璃上，与系统桌面图标标签
+//       同口径（白字 + 深色投影），跟着主题变会在浅色壁纸上变成黑字黑影 = 读不出。
+//     · `9+` 角标 / 失效徽标同理不动：它们自带高对比底盘，深浅底都成立。
+//   ⚠ 本结构必须是**纯数据 + 纯函数**：`Theme.cpp` 不许 include <windows.h>
+//     （它要被纯 CPU 的 GlassShader 与门禁探针共同消费；`auto` 的系统查询在 FolderWindow 侧）。
+struct Content {
+  // 条目名主色（alpha 由调用点乘：失效条目 ×0.60、形变期 ×nameAlpha）
+  Rgba nameText = MakeRgba(1.0f, 1.0f, 1.0f, 1.0f);
+  // 缺图标兜底方块（"没有图标也要看得见东西"，不许静默透明）
+  Rgba iconFallback = MakeRgba(1.0f, 1.0f, 1.0f, 0.12f);
+  // 空态：虚线框 / 主文案 / 次文案
+  Rgba emptyDash = MakeRgba(1.0f, 1.0f, 1.0f, 0.34f);
+  Rgba emptyPrimary = MakeRgba(1.0f, 1.0f, 1.0f, 0.90f);
+  Rgba emptySecondary = MakeRgba(1.0f, 1.0f, 1.0f, 0.62f);
+};
+
+// dark=true ⇒ 现有形态（白字，给"玻璃下面是暗背景"用）；false ⇒ 浅色主题（深字）。
+Content ContentFor(bool dark);
+
+// 把 alpha 乘到颜色上（保留 RGB）—— 各调用点的透明度梯度（0.60 失效 / nameAlpha）都走它，
+//   避免"深色主题里 alpha 忘了乘"导致失效条目看起来和正常条目一样亮。
+inline Rgba WithAlpha(const Rgba& c, float a) { return Rgba{c.r, c.g, c.b, a}; }
+
 // ---- 汇总：一次玻璃的全部观感参数 ----
 struct GlassLook {
   Geometry geo{};
