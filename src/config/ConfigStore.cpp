@@ -491,9 +491,9 @@ bool ConfigStore::Load(std::wstring* err) {
   } else {
     mf::Log::Warn(L"ConfigStore: 缺 schema 字段 → 按 2 处理");
   }
-  if (schema > 2) {
+  if (schema > 3) {
     // 高版本配置：**不得**用本版本覆盖（降级写入会丢掉新字段），明确失败
-    if (err) *err = L"配置 schema=" + std::to_wstring(schema) + L" 高于本程序支持的 2";
+    if (err) *err = L"配置 schema=" + std::to_wstring(schema) + L" 高于本程序支持的 3";
     mf::Log::Error(L"ConfigStore: 配置 schema 高于本程序支持版本，拒绝载入（不覆盖）");
     return false;
   }
@@ -522,8 +522,10 @@ bool ConfigStore::Load(std::wstring* err) {
     mf::Log::Info(L"ConfigStore: 检测到 schema=" + std::to_wstring(schema) + L"，开始 1→2 迁移（备份 " + bak + L"）");
   }
 
+  // 内存里的 schema 恒为**本程序支持的版本**（3）：`Load` 的产物是"已升级后的配置"。
+  //   ⚠ 这里曾经写死 `app.schema = 2`，导致读一个已经是 3 的文件时 cfg.schema 反而回到 2
+  //     （A5 崩溃门禁当场抓到：`s.cfg.schema == 2` 与"无配置文件→默认"两条路径不一致）。
   AppConfig app;
-  app.schema = 2;
 
   if (foldersV && foldersV->IsArray()) {
     const auto& arr = foldersV->AsArray();
@@ -568,6 +570,23 @@ bool ConfigStore::Load(std::wstring* err) {
   }
 
   NormalizeAppConfig(&app);
+
+  // ---- D73 / B7b-1（2026-10-24）：schema 2 → 3，只做一件事 ----
+  //   把老配置里那个 `theme:"auto"` 归正成 `dark`。
+  //   为什么可以这么做：`theme` 直到 D73 才第一次被消费，schema 2 时代写进去的 `auto`
+  //   是**出厂默认值**而不是用户的选择（面板上那行还标着"写而不读"）。
+  //   为什么必须升版本号：不升的话，用户今天在面板里主动选了 auto，下次载入又会把它改回 dark。
+  //   **只动 auto**：显式选过 dark/light 的用户一律保留。
+  if (schema < 3) {
+    if (app.settings.theme == L"auto") {
+      app.settings.theme = L"dark";
+      mf::Log::Info(L"ConfigStore: schema 2→3 迁移 —— settings.theme \"auto\" → \"dark\""
+                    L"（旧值从未生效过；要跟系统请在面板里重新选「跟随系统」）");
+    }
+    app.schema = 3;
+    migratedFromV2_ = true;
+  }
+
   cfg = std::move(app);
   migratedFromV1_ = v1 && (schema < 2);
 
@@ -659,7 +678,7 @@ std::string ConfigToJsonText(const AppConfig& cfg) {
   }
 
   mf::json::Object root;
-  root["schema"] = mf::json::Value(2);
+  root["schema"] = mf::json::Value(3);
   root["settings"] = SettingsToJson(cfg.settings);
   root["folders"] = mf::json::Value(std::move(folders));
   return mf::json::Value(std::move(root)).Dump(true);

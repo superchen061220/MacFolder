@@ -58,7 +58,14 @@ struct ConfigItem {
 //   删除后：读侧**容忍**旧配置里的该键（忽略并记一条日志），写侧不再输出；
 //   不做 schema 版本跳变（它从未影响过任何行为，删它不改变结构语义）。
 struct Settings {
-  std::wstring theme = L"auto";              // dark | light | auto
+  // dark | light | auto
+  //   ⚠ 2026-10-24（D73 + 用户选 A）：默认从 `auto` 改成 **`dark`**。
+  //     理由：桌面挂件的内容色该由**壁纸**决定，而 `auto` 现在读的是系统 `AppsUseLightTheme` ——
+  //     系统浅色的机器会把 iOS 桌面文件夹那套「白字 + 投影」变成深字（用户实测不喜欢）。
+  //     `auto` 仍然可选（想跟系统的人自己选）。
+  //   老配置（schema 2）里那个 `auto` **从未生效过**（theme 直到 D73 才被消费），
+  //     所以 2→3 迁移把它一次性归正为 `dark`，不动用户**显式**选过的 dark/light。
+  std::wstring theme = L"dark";
   double glassStrength = 0.5;                // 0–1 归一化
   // D67（2026-10-23）：背景模糊度（0–1）。0 = 背后像素原样透上来（上一版的观感），
   //   1 = σ≈12 DIP（背景只剩色块）。默认 0.6 → σ≈4.3 DIP，是"看得出玻璃、又认得出背后"的档。
@@ -98,9 +105,12 @@ struct FolderConfig {
   bool hasItems = false;
 };
 
-// 顶层配置（schema 2）
+// 顶层配置（schema 3）
+//   v3 的唯一变化 = `settings.theme` 的默认值语义（D73）：2→3 迁移把"从未生效过"的
+//   `theme:"auto"` 归正成 `dark`。结构未变（没有增删字段），版本号只用来标记"该归正做过了"，
+//   否则用户只要在面板里再选一次 auto 就又会被下一次载入改掉。
 struct AppConfig {
-  int schema = 2;
+  int schema = 3;
   Settings settings;
   std::vector<FolderConfig> folders;
 };
@@ -137,6 +147,8 @@ class ConfigStore {
 
   // B6：本次 Load 是否发生了 1→2 迁移（KI-032 的证据项）
   bool migratedFromV1() const { return migratedFromV1_; }
+  // B7b-1（D73）：本次 Load 是否发生了 2→3 迁移（`theme:"auto"` → `dark` 的一次性归正）
+  bool migratedFromV2() const { return migratedFromV2_; }
   // 迁移前的备份路径（未迁移时为空）
   std::wstring migrationBackupPath() const { return migrationBackupPath_; }
 
@@ -161,6 +173,7 @@ class ConfigStore {
                        std::wstring* err) const;
 
   bool migratedFromV1_ = false;
+  bool migratedFromV2_ = false;   // D73：theme 默认值归正（auto → dark）做过没有
   std::wstring migrationBackupPath_;
 };
 

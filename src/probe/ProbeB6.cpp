@@ -235,10 +235,10 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S2 items 跟随各自的文件夹",
           r.cfg.folders.size() == 2 && r.cfg.folders[1].hasItems &&
               r.cfg.folders[1].items.size() == 1 && r.cfg.folders[1].items[0].path == L"C:\\b.lnk");
-    Check(L"S2 写出的文件是 schema 2 + settings + folders", [&] {
+    Check(L"S2 写出的文件是 schema 3 + settings + folders", [&] {
       std::string bytes;
       if (!ReadAllBytes(cfgPath, &bytes)) return false;
-      return bytes.find("\"schema\": 2") != std::string::npos &&
+      return bytes.find("\"schema\": 3") != std::string::npos &&
              bytes.find("\"settings\"") != std::string::npos &&
              bytes.find("\"folders\"") != std::string::npos &&
              // D60：写侧不再输出已被删除的 expand
@@ -260,7 +260,7 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     const bool ok = s.Load(&err);
     Check(L"S3 非法值不导致载入失败", ok, err);
     Settings d;
-    Check(L"S3 非法 theme 回落 auto", s.cfg.settings.theme == d.theme, s.cfg.settings.theme);
+    Check(L"S3 非法 theme 回落默认（D73 起 = dark）", s.cfg.settings.theme == d.theme, s.cfg.settings.theme);
     Check(L"S3 glassStrength 越界回落 0.5", s.cfg.settings.glassStrength == 0.5);
     Check(L"D60 旧配置里的 settings.expand 被忽略（并记日志）", LogContains(L"settings.expand 已按 D60 删除"));
     Check(L"S3 非法 grid 回落 3x3", s.cfg.settings.grid == L"3x3");
@@ -286,7 +286,7 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     const bool ok = s.Load(&err);
     Check(L"S4 v1 载入成功", ok, err);
     Check(L"S4 标记为已迁移", s.migratedFromV1());
-    Check(L"S4 迁移后 schema=2", s.cfg.schema == 2);
+    Check(L"S4 迁移后 schema=3（1→2→3 一次走到位）", s.cfg.schema == 3);
     const bool posOk = s.cfg.folders.size() == 1 && s.cfg.folders[0].positions.size() == 1 &&
                        s.cfg.folders[0].positions[0].first == L"\\\\.\\DISPLAY1" &&
                        s.cfg.folders[0].positions[0].second.x == 120 &&
@@ -314,11 +314,54 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S4 迁移后写回", s.SaveAtomic(&err), err);
     std::string after;
     Check(L"S4 写回后可读", ReadAllBytes(v1Path, &after));
-    Check(L"S4 磁盘上已是 schema 2 + folders[]（且 monitor/expand 已消失）",
-          after.find("\"schema\": 2") != std::string::npos &&
+    Check(L"S4 磁盘上已是 schema 3 + folders[]（且 monitor/expand 已消失）",
+          after.find("\"schema\": 3") != std::string::npos &&
               after.find("\"folders\"") != std::string::npos &&
               after.find("\"monitor\"") == std::string::npos &&
               after.find("\"expand\"") == std::string::npos);
+  }
+
+  // ---- S4b（B7b-1 / D73）：schema 2 → 3 **只做 theme 归正** ----
+  //   为什么要这条：`settings.theme` 直到 D73 才第一次被消费，schema 2 时代写进盘的 `auto`
+  //   是**出厂默认值**而不是用户选择 ⇒ 一次性归正成 `dark`（用户 2026-10-24 选 A）。
+  //   但迁移**只许动 auto**，且**只许动一次** —— 用户在面板里主动选「跟随系统」后必须保住，
+  //   否则每次启动都被改回去。三条断言正好守住这三件事。
+  {
+    // (a) schema 2 + auto ⇒ 归正为 dark
+    const std::wstring p = sandbox + L"\\v2-auto.json";
+    Check(L"S4b 夹具写 schema 2 + auto",
+          WriteTextFile(p, "{\"schema\":2,\"settings\":{\"theme\":\"auto\"},\"folders\":[]}"));
+    ConfigStore s;
+    s.path = p;
+    std::wstring err;
+    const bool ok = s.Load(&err);
+    Check(L"S4b schema 2 载入成功", ok, err);
+    Check(L"S4b 标记 2→3 已迁移", s.migratedFromV2());
+    Check(L"S4b auto → dark", s.cfg.settings.theme == L"dark", s.cfg.settings.theme);
+    Check(L"S4b schema 升到 3", s.cfg.schema == 3, std::to_wstring(s.cfg.schema));
+    Check(L"S4b 归正进了日志", LogContains(L"schema 2→3 迁移"));
+
+    // (b) schema 2 + 用户显式选的 light ⇒ **不许**动
+    const std::wstring p2 = sandbox + L"\\v2-light.json";
+    Check(L"S4b 夹具写 schema 2 + light",
+          WriteTextFile(p2, "{\"schema\":2,\"settings\":{\"theme\":\"light\"},\"folders\":[]}"));
+    ConfigStore s2;
+    s2.path = p2;
+    const bool ok2 = s2.Load(&err);
+    Check(L"S4b schema 2 + light 载入成功", ok2, err);
+    Check(L"S4b 显式 light 不被迁移改动", s2.cfg.settings.theme == L"light",
+          s2.cfg.settings.theme);
+
+    // (c) 负向：schema 3 + auto（迁移之后用户自己选的）⇒ 必须保留 auto，且不再标记迁移
+    const std::wstring p3 = sandbox + L"\\v3-auto.json";
+    Check(L"S4b 夹具写 schema 3 + auto",
+          WriteTextFile(p3, "{\"schema\":3,\"settings\":{\"theme\":\"auto\"},\"folders\":[]}"));
+    ConfigStore s3;
+    s3.path = p3;
+    const bool ok3 = s3.Load(&err);
+    Check(L"S4b schema 3 + auto 载入成功", ok3, err);
+    Check(L"S4b 已迁移过的 auto 必须保留（不许每次启动都改回 dark）",
+          s3.cfg.settings.theme == L"auto" && !s3.migratedFromV2(), s3.cfg.settings.theme);
   }
 
   // ---- S5：三类对抗输入（坏 schema / 缺字段 / 空 folders）----
@@ -793,7 +836,9 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
     s.path = cfgPath;
     std::wstring err;
     const bool ok = s.Load(&err);
-    const bool sane = ok && s.cfg.folders.size() >= 1 && s.cfg.schema == 2;
+    // schema 恒为本程序支持的版本（D73 起 = 3）。注意"无配置文件 → 默认"那几轮也必须成立：
+    // 子进程有时一次都没写成就被杀，此时 Load 走首次运行默认值，schema 同样是 3。
+    const bool sane = ok && s.cfg.folders.size() >= 1 && s.cfg.schema == 3;
     if (ok && !s.cfg.folders.empty() && s.cfg.folders[0].name.rfind(L"crash-", 0) == 0) {
       ++roundsWithWrite;
     }

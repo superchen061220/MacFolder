@@ -144,6 +144,20 @@ void Log::EnsureFile() {
     }
   }
   g_file = _wfsopen(path.c_str(), L"ab", _SH_DENYWR);
+  // ---- 2026-10-24（B7b-1）：主日志被别的实例独占时的兜底 ----
+  //   背景：产品实例用 `_SH_DENYWR` 打开当日日志 ⇒ 同一时刻任何**第二个**进程
+  //   （包括所有 `--test-*` 门禁）都打不开它。过去的表现是**静默关掉日志**，
+  //   于是"日志里必须有某条记录"这类断言全部报红 —— 而门禁看起来像代码坏了。
+  //   实测代价：本轮 `--test-config` 红了 4 条，全部是"日志内容"类，逻辑断言全过。
+  //   做法：换一个带 pid 的文件名重试（进程间互不干扰），并把 g_path 指过去，
+  //   这样 `Log::CurrentPath()`（门禁断言读的就是它）拿到的是**本进程自己的**那份。
+  if (!g_file) {
+    const std::wstring alt = cfg_.dir + L"\\" + (cfg_.prefix.empty() ? L"MacFolder" : cfg_.prefix) +
+                             L"-" + TodayName() + L"-p" + std::to_wstring(GetCurrentProcessId()) +
+                             L".log";
+    g_file = _wfsopen(alt.c_str(), L"ab", _SH_DENYWR);
+    if (g_file) path = alt;
+  }
   g_ownFile = (g_file != nullptr);
   g_path = g_ownFile ? path : std::wstring();
 }
