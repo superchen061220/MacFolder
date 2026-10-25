@@ -69,6 +69,7 @@ compile_commands.json
 /capture-out/
 /dump-out/
 /gpu-glass-out/
+/snapshot-out/
 
 # ---- 图标设计素材（2026-10-24 用户裁定：不入库）----
 # 20MB 的生成素材，属于设计过程产物而非产品代码；需要时本机重建。

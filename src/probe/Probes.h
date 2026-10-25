@@ -112,6 +112,12 @@ int RunProbeGpuGlass(const std::wstring& outDir);
 // --probe-dcomp-show=<目录>：DComp 可见性证明（D64 遗留门禁；G1）。
 int RunProbeDcompShow(const std::wstring& outDir);
 
+// --probe-desktop-snapshot=<目录>：C1 背景源探针（2026-10-25）。
+//   验证 PrintWindow(Progman/WorkerW) 能否作为“面板背后的壁纸+图标”源：
+//   ① 非黑帧；② 不含 owner=Progman 的标记窗；③ 同帧 BitBlt 能看到标记；④ 多屏矩阵。
+//   退出码 0 = 全部通过；2 = 失败（落盘对照图）。
+int RunProbeDesktopSnapshot(const std::wstring& outDir);
+
 // ---- B7a-2 复检：用真实抓帧服务 + 真实渲染器出一帧 PNG（不依赖屏幕 Z 序）----
 // --dump-widget=<目录>：输出 widget-backdrop.png / widget-nobackdrop.png
 int RunDumpWidget(const std::wstring& outDir);

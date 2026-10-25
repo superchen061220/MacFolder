@@ -982,6 +982,9 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   } else if (cl.Has(L"probe-dcomp-show")) {
     // G1：DComp 可见性证明（D64 遗留门禁）—— 裸窗呈现图案 + 桌面实拍逐点核对
     rc = mf::RunProbeDcompShow(cl.Get(L"probe-dcomp-show", L"dcomp-show-out"));
+  } else if (cl.Has(L"probe-desktop-snapshot")) {
+    // C1（2026-10-25）：桌面宿主快照能否作为“面板背后的背景”源
+    rc = mf::RunProbeDesktopSnapshot(cl.Get(L"probe-desktop-snapshot", L"snapshot-out"));
   } else if (cl.Has(L"test-crash")) {
     rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
   } else if (cl.Has(L"test-crash-break")) {
@@ -992,6 +995,7 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   } else if (cl.Has(L"help")) {
     mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′ + B4 + B5 + B6）：");
     mf::Log::Info(L"  --probe-desktop-layer / --probe-duplication / --probe-dwm-backdrop / --probe-glass-chain");
+    mf::Log::Info(L"  --probe-desktop-snapshot=<目录>  C1：桌面宿主快照（壁纸+图标，不含本窗口）");
     mf::Log::Info(L"  --probe-shots / --probe-icons / --probe-shortcuts / --test-launch");
     mf::Log::Info(L"  --test-layout / --test-render / --test-widget / --test-drop / --test-undo");
     mf::Log::Info(L"  --test-config=<目录>     B6：settings 全字段 + folders[] + schema 1→2 迁移（含对抗输入）");
