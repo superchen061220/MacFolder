@@ -32,6 +32,7 @@
 #include "common/Log.h"
 #include "common/Util.h"
 #include "probe/DxgiCapture.h"
+#include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 
 #include "shell/ProcessWatcher.h"
@@ -43,36 +44,21 @@
 namespace mf {
 namespace {
 
-int g_bad = 0;
-int g_checks = 0;
-std::wstring g_table;
+probe::Gate g_gate(L"widget");
+std::wstring& g_table = g_gate.table;
+int& g_checks = g_gate.checks;
+int& g_bad = g_gate.bad;
+using probe::RectStr;
 
-void Row(const std::wstring& s) { g_table += s + L"\n"; }
+void Row(const std::wstring& s) { g_gate.Row(s); }
 
 void Check(const wchar_t* name, bool cond, const std::wstring& detail) {
-  ++g_checks;
-  if (cond) {
-    Row(std::wstring(L"OK   ") + name + L"  " + detail);
-  } else {
-    ++g_bad;
-    Row(std::wstring(L"FAIL ") + name + L"  " + detail);
-  }
-  Log::Info(std::wstring(cond ? L"[widget] OK   " : L"[widget] FAIL ") + name + L" " + detail);
+  g_gate.Check(name, cond, detail);
 }
 
-// 2026-10-15：std::wstring 重载。
-// 为什么需要：多处断言名需要**动态拼接**（例如逐角循环里的 "生长锚点 左上：…"），
-//   拼出来就是 std::wstring，而上面的签名只收 const wchar_t*。
-//   此前只能写 .c_str()，既啰嗦又容易漏 —— 给一条重载让拼接写法自然可用。
+// 2026-10-15：std::wstring 重载（断言名常需动态拼接，不必再写 .c_str()）。
 void Check(const std::wstring& name, bool cond, const std::wstring& detail) {
-  Check(name.c_str(), cond, detail);
-}
-
-std::wstring RectStr(const RECT& r) {
-  wchar_t b[96];
-  swprintf_s(b, L"(%ld,%ld)-(%ld,%ld) %ldx%ld", r.left, r.top, r.right, r.bottom,
-             r.right - r.left, r.bottom - r.top);
-  return b;
+  g_gate.Check(name, cond, detail);
 }
 
 // ================= D54：把逐帧样本折成"用户看得见的平滑度" =================

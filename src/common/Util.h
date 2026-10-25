@@ -6,11 +6,17 @@
 #include <windows.h>
 
 #include <string>
+#include <string_view>
 
 namespace mf {
 
 std::wstring HrText(HRESULT hr);        // "0x80070057 (E_INVALIDARG)" 之类
 std::wstring LastErrorText();           // GetLastError 的可读形式
+
+// 2026-10-25 整理：原先 Hotkey / ProcessWatcher / CoexistScan 各有一份 Lower，
+//   b5 的 ItemModel / UndoStack 各有一份 FileNameOf —— 收进公共小工具。
+std::wstring ToLower(std::wstring_view s);
+std::wstring FileNameOf(std::wstring_view path);   // 取最后一段（含扩展名）；无分隔符则原样
 
 bool FileExists(std::wstring_view path);
 bool DirExists(std::wstring_view path);

@@ -36,9 +36,6 @@ class Log {
   static void Warn(std::wstring_view msg) { Write(LogLevel::Warn, msg); }
   static void Error(std::wstring_view msg) { Write(LogLevel::Error, msg); }
 
-  // 便捷：HRESULT → "0x80070057 (E_INVALIDARG)" 形式的可读串
-  static std::wstring Hr(HRESULT hr);
-
  private:
   static void EnsureFile();
   static LogConfig cfg_;

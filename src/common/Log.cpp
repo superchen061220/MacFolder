@@ -101,17 +101,6 @@ void Log::Write(LogLevel lvl, std::wstring_view msg) {
   }
 }
 
-std::wstring Log::Hr(HRESULT hr) {
-  wchar_t buf[64]{};
-  _snwprintf_s(buf, _TRUNCATE, L"0x%08X", (unsigned)hr);
-  std::wstring s = buf;
-  // 常见 facility 码的可读名（不追求完备，够排障即可）
-  if (HRESULT_FACILITY(hr) == FACILITY_WIN32) {
-    s += L" (win32 " + std::to_wstring(HRESULT_CODE(hr)) + L")";
-  }
-  return s;
-}
-
 void Log::EnsureFile() {
   if (g_file || cfg_.dir.empty()) return;
   // 目录创建：SHCreateDirectoryExW 需要 shell32（已链接）；它接受完整路径

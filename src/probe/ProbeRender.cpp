@@ -21,6 +21,7 @@
 
 #include "common/Log.h"
 #include "common/Util.h"
+#include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 #include "shell/IconService.h"
 #include "ui/GlassShader.h"
@@ -32,35 +33,19 @@
 namespace mf {
 namespace {
 
-int g_bad = 0;
-int g_checks = 0;
-std::wstring g_table;
+probe::Gate g_gate(L"render");
+std::wstring& g_table = g_gate.table;
+int& g_checks = g_gate.checks;
+int& g_bad = g_gate.bad;
+using probe::MakeRect;
+using probe::RectStr;
 
-void Row(const std::wstring& s) { g_table += s + L"\n"; }
+void Row(const std::wstring& s) { g_gate.Row(s); }
 
 void Check(const wchar_t* name, bool cond, const std::wstring& detail) {
-  ++g_checks;
-  if (cond) {
-    Row(std::wstring(L"OK   ") + name + L"  " + detail);
-  } else {
-    ++g_bad;
-    Row(std::wstring(L"FAIL ") + name + L"  " + detail);
-  }
-  Log::Info(std::wstring(cond ? L"[render] OK   " : L"[render] FAIL ") + name + L" " + detail);
+  g_gate.Check(name, cond, detail);
 }
 
-std::wstring RectStr(const RECT& r) {
-  wchar_t b[96];
-  swprintf_s(b, L"(%ld,%ld)-(%ld,%ld) %ldx%ld", r.left, r.top, r.right, r.bottom,
-             r.right - r.left, r.bottom - r.top);
-  return b;
-}
-
-RECT MakeRect(int l, int t, int w, int h) {
-  RECT r{};
-  r.left = l; r.top = t; r.right = l + w; r.bottom = t + h;
-  return r;
-}
 int ScaleDipLocal(int dip, UINT dpi) { return (int)std::lround(dip * (double)dpi / 96.0); }
 
 int CountOpaque(const RenderSurface& s, int x0, int y0, int x1, int y1) {

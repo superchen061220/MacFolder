@@ -45,13 +45,6 @@ const KnownTool kKnown[] = {
     {L"lucy", L"Lucy 快速启动：同类启动器"},
 };
 
-std::wstring Lower(std::wstring_view s) {
-  std::wstring o(s);
-  std::transform(o.begin(), o.end(), o.begin(),
-                 [](wchar_t c) { return (wchar_t)towlower(c); });
-  return o;
-}
-
 // 取进程映像名（不含路径）；失败返回空串。**只读**。
 std::wstring ProcImageName(DWORD pid) {
   HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -102,7 +95,7 @@ CoexistReport ScanCoexistTools() {
     do {
       ++rep.procsScanned;
       std::wstring exe = pe.szExeFile;
-      std::wstring low = Lower(exe);
+      std::wstring low = ToLower(exe);
       // 去掉 .exe 便于与表比较
       std::wstring stem = low;
       if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, L".exe") == 0) {
@@ -127,7 +120,7 @@ CoexistReport ScanCoexistTools() {
     rep.workerWsSeen += n;
     std::wstring exe = ProcImageName(pid);
     if (exe.empty()) exe = L"(无法读取映像名)";
-    if (Lower(exe) == L"explorer.exe") continue;   // explorer 是正常宿主
+    if (ToLower(exe) == L"explorer.exe") continue;   // explorer 是正常宿主
     rep.workerOwners.push_back(WorkerOwner{exe, pid, n});
   }
   std::sort(rep.workerOwners.begin(), rep.workerOwners.end(),

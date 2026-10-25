@@ -21,11 +21,6 @@ bool ExtIs(const std::wstring& path, const wchar_t* a, const wchar_t* b = nullpt
   return b && _wcsicmp(e, b) == 0;
 }
 
-std::wstring FileNameOf(const std::wstring& path) {
-  const size_t slash = path.find_last_of(L"\\/");
-  return slash == std::wstring::npos ? path : path.substr(slash + 1);
-}
-
 }  // namespace
 
 std::wstring DisplayNameFor(const Item& it) {

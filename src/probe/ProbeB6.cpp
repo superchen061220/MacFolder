@@ -30,6 +30,7 @@
 #include "common/Log.h"
 #include "common/Util.h"
 #include "config/ConfigStore.h"
+#include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 #include "ui/FolderWindow.h"
 #include "ui/LayoutEngine.h"
@@ -37,41 +38,19 @@
 namespace mf {
 namespace {
 
-int g_bad = 0;
-int g_checks = 0;
-std::wstring g_table;
+probe::Gate g_gate(L"b6");
+std::wstring& g_table = g_gate.table;
+int& g_checks = g_gate.checks;
+int& g_bad = g_gate.bad;
 
-void Row(const std::wstring& s) { g_table += s + L"\n"; }
+void Row(const std::wstring& s) { g_gate.Row(s); }
 
 void Check(const std::wstring& name, bool cond, const std::wstring& detail = L"") {
-  ++g_checks;
-  if (cond) {
-    Row(L"OK   " + name + L"  " + detail);
-  } else {
-    ++g_bad;
-    Row(L"FAIL " + name + L"  " + detail);
-  }
-  Log::Info((cond ? L"[b6] OK   " : L"[b6] FAIL ") + name + L" " + detail);
+  g_gate.Check(name, cond, detail);
 }
 
 bool WriteReport(const std::wstring& dir, const std::wstring& file, const std::wstring& text) {
-  CreateDirectoryW(dir.c_str(), nullptr);
-  const std::wstring path = dir + L"\\" + file;
-  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) {
-    Log::Error(std::wstring(L"[b6] 报告写不出来: ") + LastErrorText() + L"  path=" + path);
-    return false;
-  }
-  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0,
-                                        nullptr, nullptr);
-  std::string u8((size_t)(bytes > 0 ? bytes : 0), '\0');
-  if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), u8.data(), bytes,
-                                     nullptr, nullptr);
-  DWORD w = 0;
-  BOOL ok = WriteFile(h, u8.data(), (DWORD)u8.size(), &w, nullptr);
-  CloseHandle(h);
-  return ok && w == u8.size();
+  return g_gate.Write(dir, file, text);
 }
 
 std::wstring MakeSandbox(const wchar_t* tag) {

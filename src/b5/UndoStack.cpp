@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "common/Util.h"
+
 namespace mf::b5 {
 namespace {
 
@@ -19,11 +21,6 @@ int FindByPath(const std::vector<Item>& items, const std::wstring& path) {
     if (_wcsicmp(items[i].path.c_str(), path.c_str()) == 0) return (int)i;
   }
   return -1;
-}
-
-std::wstring FileNameOf(const std::wstring& p) {
-  const size_t s = p.find_last_of(L"\\/");
-  return s == std::wstring::npos ? p : p.substr(s + 1);
 }
 
 }  // namespace

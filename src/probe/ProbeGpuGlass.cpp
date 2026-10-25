@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "common/Log.h"
+#include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 #include "ui/GlassShader.h"
 #include "ui/GpuGlass.h"
@@ -30,20 +31,13 @@
 namespace mf {
 namespace {
 
-int g_checks = 0;
-int g_bad = 0;
+probe::Gate g_gate(L"gpu-glass", probe::DetailStyle::Compact, /*keepTable=*/false);
+int& g_checks = g_gate.checks;
+int& g_bad = g_gate.bad;
+using probe::Fmt;
 
 void Check(const std::wstring& name, bool cond, const std::wstring& detail = L"") {
-  ++g_checks;
-  if (!cond) ++g_bad;
-  Log::Info((cond ? L"[gpu-glass] OK   " : L"[gpu-glass] FAIL ") + name +
-            (detail.empty() ? L"" : (L"  " + detail)));
-}
-
-std::wstring Fmt(double v, int d = 2) {
-  wchar_t buf[64]{};
-  _snwprintf_s(buf, _TRUNCATE, (L"%." + std::to_wstring(d) + L"f").c_str(), v);
-  return buf;
+  g_gate.Check(name, cond, detail);
 }
 
 // 合成背板：竖条纹（高频，最能看出折射方向）+ 斜向渐变 + 两个圆

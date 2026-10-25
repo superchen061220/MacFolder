@@ -34,6 +34,7 @@
 #include "common/Log.h"
 #include "common/Util.h"
 #include "config/ConfigStore.h"
+#include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 #include "shell/IconService.h"
 #include "ui/FolderWindow.h"
@@ -41,46 +42,22 @@
 namespace mf {
 namespace {
 
-int g_bad = 0;
-int g_checks = 0;
-std::wstring g_table;
+probe::Gate g_gate(L"b5");
+std::wstring& g_table = g_gate.table;
+int& g_checks = g_gate.checks;
+int& g_bad = g_gate.bad;
 
-void Row(const std::wstring& s) { g_table += s + L"\n"; }
+void Row(const std::wstring& s) { g_gate.Row(s); }
 
 void Check(const std::wstring& name, bool cond, const std::wstring& detail = L"") {
-  ++g_checks;
-  if (cond) {
-    Row(L"OK   " + name + L"  " + detail);
-  } else {
-    ++g_bad;
-    Row(L"FAIL " + name + L"  " + detail);
-  }
-  Log::Info((cond ? L"[b5] OK   " : L"[b5] FAIL ") + name + L" " + detail);
+  g_gate.Check(name, cond, detail);
 }
 
 // ⚠ 计时用 mf::NowMs()（common/Util 已有）。**不要**在本文件再定义一个同名函数 ——
 //   实测会变成重载歧义 C2668（匿名命名空间里的同名函数与外层 mf::NowMs 同时可见）。
 
 bool WriteReport(const std::wstring& dir, const std::wstring& file, const std::wstring& text) {
-  CreateDirectoryW(dir.c_str(), nullptr);
-  const std::wstring path = dir + L"\\" + file;
-  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) {
-    // ⚠ 实测：第一版这里静默 return false，于是"报告没落盘"完全看不出来
-    //   （门禁日志里那一行 checks=? 就是唯一痕迹）。证据缺失必须**叫出来**。
-    Log::Error(std::wstring(L"[b5] 报告写不出来: ") + LastErrorText() + L"  path=" + path);
-    return false;
-  }
-  const int bytes = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0,
-                                        nullptr, nullptr);
-  std::string u8((size_t)(bytes > 0 ? bytes : 0), '\0');
-  if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), u8.data(), bytes,
-                                     nullptr, nullptr);
-  DWORD w = 0;
-  const BOOL ok = WriteFile(h, u8.data(), (DWORD)u8.size(), &w, nullptr);
-  CloseHandle(h);
-  return ok != FALSE;
+  return g_gate.Write(dir, file, text);
 }
 
 // 建一个临时测试根目录（**绝不碰用户的 %APPDATA% 真实配置**，见 b5-test-config 的教训）

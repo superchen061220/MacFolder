@@ -19,42 +19,24 @@
 
 #include "common/Log.h"
 #include "common/Util.h"
+#include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 #include "ui/LayoutEngine.h"
 
 namespace mf {
 namespace {
 
-int g_bad = 0;
-int g_checks = 0;
-std::wstring g_table;
+probe::Gate g_gate(L"layout");
+std::wstring& g_table = g_gate.table;
+int& g_checks = g_gate.checks;
+int& g_bad = g_gate.bad;
+using probe::MakeRect;
+using probe::RectStr;
 
-void Row(const std::wstring& s) { g_table += s + L"\n"; }
+void Row(const std::wstring& s) { g_gate.Row(s); }
 
 void Check(const wchar_t* name, bool cond, const std::wstring& detail) {
-  ++g_checks;
-  if (cond) {
-    Row(std::wstring(L"OK   ") + name + L"  " + detail);
-  } else {
-    ++g_bad;
-    Row(std::wstring(L"FAIL ") + name + L"  " + detail);
-  }
-  Log::Info(std::wstring(cond ? L"[layout] OK   " : L"[layout] FAIL ") + name + L" " + detail);
-}
-
-std::wstring RectStr(const RECT& r) {
-  wchar_t b[96];
-  swprintf_s(b, L"(%ld,%ld)-(%ld,%ld) %ldx%ld", r.left, r.top, r.right, r.bottom,
-             r.right - r.left, r.bottom - r.top);
-  return b;
-}
-
-
-
-RECT MakeRect(int l, int t, int w, int h) {
-  RECT r{};
-  r.left = l; r.top = t; r.right = l + w; r.bottom = t + h;
-  return r;
+  g_gate.Check(name, cond, detail);
 }
 
 // ---- 真实显示器工作区（规则②/⑤用）----

@@ -2,6 +2,8 @@
 
 #include <vector>
 
+#include "common/Util.h"
+
 namespace mf {
 namespace {
 
@@ -10,12 +12,6 @@ std::wstring Trim(std::wstring_view s) {
   while (b < e && (s[b] == L' ' || s[b] == L'\t')) ++b;
   while (e > b && (s[e - 1] == L' ' || s[e - 1] == L'\t')) --e;
   return std::wstring(s.substr(b, e - b));
-}
-
-std::wstring Lower(std::wstring_view s) {
-  std::wstring out(s);
-  for (auto& c : out) c = (wchar_t)towlower(c);
-  return out;
 }
 
 // 主键名表（规范化后大写，与 keyName 一致）
@@ -39,7 +35,7 @@ const KeyRow kKeys[] = {
 };
 
 bool KeyFromName(const std::wstring& raw, UINT* vk, std::wstring* canon) {
-  const std::wstring up = Lower(raw);
+  const std::wstring up = ToLower(raw);
   std::wstring upper;
   upper.reserve(up.size());
   for (wchar_t c : up) upper.push_back((wchar_t)towupper(c));
@@ -96,7 +92,7 @@ HotkeySpec ParseHotkey(std::wstring_view text) {
 
   std::wstring canonKey;
   for (size_t i = 0; i < parts.size(); ++i) {
-    const std::wstring low = Lower(parts[i]);
+    const std::wstring low = ToLower(parts[i]);
     const bool isLast = (i + 1 == parts.size());
     if (low == L"ctrl" || low == L"control") {
       if (isLast) return out;

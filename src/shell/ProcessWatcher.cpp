@@ -10,16 +10,11 @@
 #include <vector>
 
 #include "shell/ShortcutService.h"
+#include "common/Util.h"
 
 namespace mf {
 
 namespace {
-
-std::wstring Lower(std::wstring s) {
-  std::transform(s.begin(), s.end(), s.begin(),
-                 [](wchar_t c) { return (wchar_t)::towlower(c); });
-  return s;
-}
 
 // 扩展名（含点，小写）。无扩展名 ⇒ 空
 std::wstring ExtensionLower(const std::wstring& path) {
@@ -27,13 +22,13 @@ std::wstring ExtensionLower(const std::wstring& path) {
   const size_t sep = path.find_last_of(L"\\/");
   if (dot == std::wstring::npos) return L"";
   if (sep != std::wstring::npos && dot < sep) return L"";   // 点出现在目录部分
-  return Lower(path.substr(dot));
+  return ToLower(path.substr(dot));
 }
 
 std::wstring BasenameLower(const std::wstring& path) {
   const size_t sep = path.find_last_of(L"\\/");
   const std::wstring name = (sep == std::wstring::npos) ? path : path.substr(sep + 1);
-  return Lower(name);
+  return ToLower(name);
 }
 
 // 去掉两端引号与首尾空白（拖进来的路径经常带引号）
@@ -98,7 +93,7 @@ std::set<std::wstring> ProcessWatcher::Snapshot() {
 bool ProcessWatcher::IsRunning(const std::wstring& exeName,
                                const std::set<std::wstring>& snapshot) {
   if (exeName.empty()) return false;
-  return snapshot.find(Lower(exeName)) != snapshot.end();
+  return snapshot.find(ToLower(exeName)) != snapshot.end();
 }
 
 }  // namespace mf

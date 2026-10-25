@@ -5,6 +5,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cwctype>
 
 #pragma comment(lib, "dwmapi.lib")
 
@@ -21,6 +22,18 @@ std::wstring HrText(HRESULT hr) {
 }
 
 std::wstring LastErrorText() { return HrText(HRESULT_FROM_WIN32(GetLastError())); }
+
+std::wstring ToLower(std::wstring_view s) {
+  std::wstring out(s);
+  for (auto& c : out) c = (wchar_t)towlower(c);
+  return out;
+}
+
+std::wstring FileNameOf(std::wstring_view path) {
+  const size_t slash = path.find_last_of(L"\\/");
+  return slash == std::wstring_view::npos ? std::wstring(path)
+                                          : std::wstring(path.substr(slash + 1));
+}
 
 bool FileExists(std::wstring_view path) {
   if (path.empty()) return false;

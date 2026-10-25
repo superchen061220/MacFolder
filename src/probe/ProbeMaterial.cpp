@@ -1,3 +1,4 @@
+#include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 
 #include <windows.h>
@@ -17,44 +18,18 @@
 namespace mf {
 namespace {
 
-int g_checks = 0;
-int g_bad = 0;
-std::wstring g_table;
+probe::Gate g_gate(L"b7a2", probe::DetailStyle::Compact);
+std::wstring& g_table = g_gate.table;
+int& g_checks = g_gate.checks;
+int& g_bad = g_gate.bad;
+using probe::Fmt;
 
 bool WriteReport(const std::wstring& dir, const std::wstring& name, const std::wstring& text) {
-  CreateDirectoryW(dir.c_str(), nullptr);
-  const std::wstring path = dir + L"\\" + name;
-  HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                         FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return false;
-  const int need = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0,
-                                       nullptr, nullptr);
-  std::string utf8((size_t)need, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), utf8.data(), need, nullptr,
-                      nullptr);
-  DWORD written = 0;
-  const BOOL ok = WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
-  CloseHandle(h);
-  return ok != FALSE && written == utf8.size();
+  return g_gate.Write(dir, name, text);
 }
 
 void Check(const std::wstring& name, bool cond, const std::wstring& detail = L"") {
-  ++g_checks;
-  if (!cond) ++g_bad;
-  g_table += (cond ? L"OK   " : L"FAIL ");
-  g_table += name;
-  if (!detail.empty()) {
-    g_table += L"  ";
-    g_table += detail;
-  }
-  g_table += L"\n";
-  Log::Info((cond ? L"[b7a2] OK   " : L"[b7a2] FAIL ") + name + L" " + detail);
-}
-
-std::wstring Fmt(double v, int digits = 2) {
-  wchar_t buf[64]{};
-  _snwprintf_s(buf, _TRUNCATE, (L"%." + std::to_wstring(digits) + L"f").c_str(), v);
-  return buf;
+  g_gate.Check(name, cond, detail);
 }
 
 void FillChecker(std::vector<uint8_t>* p, int w, int h, int cell = 8) {
