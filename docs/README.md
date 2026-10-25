@@ -1,9 +1,9 @@
 # docs/ 索引 —— 哪份是现行、哪份是历史
 
-> **本文用途**：`docs/` 下平铺了 **22 份 `.md`（含本索引）**、`evidence/` 下 **22 个证据子目录 + 顶层 581 个文件**（计数为 2026-10-25 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
+> **本文用途**：`docs/` 下平铺了 **22 份 `.md`（含本索引）**、`evidence/` 下 **21 个证据子目录 + 顶层 581 个文件**（计数为 2026-10-25 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
 > **计数怎么复核**：`(Get-ChildItem docs -Filter *.md).Count` · `(Get-ChildItem docs\evidence -Directory).Count` · `(Get-ChildItem docs\evidence -File).Count`。
 > **维护规则**：**每次升版/新增文档时同步本文件**（与 [批次计划-v8 §F.1](MacFolder-工作流程与批次计划-v8.md) 的"改版新建文件"规则配套）。
-> **最后同步**：2026-10-25（**项目文件整理轮**）：只做索引纠偏 + 代码去重，**不改任何契约** —— 计数改正为 **22 份 md / 22 个证据目录 / 顶层 581 文件**；补登 **9 个未入索引的证据目录**（`AUDIT-ui-20261022`、`B4k-align`、`B7c-morph-*`、`ios26-glass-20261022`、`dump-check`、`B7a2C-parity-gates-20261022`，以及被 `-final` 取代的 `B7a2C-gates-20261022-1319`）；known-issues 上界 **208→216**、decisions 补到 **D73**、勾选统计 **91/10→93/8**。代码侧：probe 判定表装置收进 `src/probe/ProbeGate.h`（8 支探针）、删 `Log::Hr` 死代码、`BackdropView`/`BackdropInput` 合并为 `ui/Backdrop.h`、`Material.cpp` 两段折射场循环去重、`Renderer.cpp` 背板贴图块提取；门禁 **11 支计数不变**（68/149/287/70/34/39/59/57/19/32/23，fail=0）。
+> **最后同步**：2026-10-25（**项目文件整理轮**）：只做索引纠偏 + 代码去重，**不改任何契约** —— 计数改正为 **22 份 md / 21 个证据目录 / 顶层 581 文件**；补登 **8 个未入索引的证据目录**（`AUDIT-ui-20261022`、`B4k-align`、`B7c-morph-*`、`ios26-glass-20261022`、`dump-check`、`B7a2C-parity-gates-20261022`），并**删除**被 `-final` 取代的 `B7a2C-gates-20261022-1319`（154 文件，用户批准；git 历史可回溯）；known-issues 上界 **208→216**、decisions 补到 **D73**、勾选统计 **91/10→93/8**。代码侧：probe 判定表装置收进 `src/probe/ProbeGate.h`（8 支探针）、删 `Log::Hr` 死代码、`BackdropView`/`BackdropInput` 合并为 `ui/Backdrop.h`、`Material.cpp` 两段折射场循环去重、`Renderer.cpp` 背板贴图块提取；门禁 **11 支计数不变**（68/149/287/70/34/39/59/57/19/32/23，fail=0）。
 > **上一处同步**：2026-10-22（**iOS 文件夹玻璃启用 · D62**）：`liquid-gl` 宽折射带 + squircle + 方向性边光 + 内阴影；**只改面板，不压暗/不模糊背景**；新增 **UI v9 增量**、**D62**、KI-211 结案；**KI-212/213 修复**（首开预热、收起/展开同材质）；material **39/0**、render **122/0**、widget **260/0**，十一支全绿；证据 `B7a2C-*`。勾选 **91/10**。
 > 上一处同步 = 2026-10-21（**B7a-1 抓帧常驻化轮**）：known-issues 追加 **§62** —— 新增 `src/capture/CaptureService.{h,cpp}`（每 output 一个 duplication / 专用线程 / 脏区过滤 / `Suspend` / `ACCESS_LOST` 重建 / HDR 分支 / 跨屏纯函数），**KI-041 闭合**，新增 **KI-205**（设计 §7 缺模块条目）/ **KI-206**（动态壁纸使"静止零帧"不可判定）；**S1 裁定 CPU 回读路线**（580×492 `map` p95 0.16–0.22ms；B1 的 17.1ms 是等待）；门禁 `--test-capture` **27/0**、`--test-capture-break` exit=2，既有九支 + 新支 = **260/94/68/47/57/19/57/32/23/27** 全绿；长时 CPU 3.27%（活跃）/ **0.00%**（空闲）。**尾巴**：未接 App 生命周期（B7a-2）、真实多屏/真实 `ACCESS_LOST` 未制造。证据 `B7a1-capture-*` / `B7a1-regression-*`。勾选 **91/10**。
 > 上一处同步 = 2026-10-21（**B6b 施工 + 收尾轮**）：known-issues 追加 **§61 / KI-204** —— `SettingsWindow`（三组九行 / 自绘控件 / 三入口同一窗口 / 改即落盘 / 396 DIP + DPI 等比 + 四边 clamp）；**KI-084 / KI-200 闭合**，热键冲突气泡的"随 B6b 交付"错话已改；门禁 `--test-settings` **57/0**、`--test-settings-break` exit=2，既有 **260/94/68/47/57/19/32/23** 全绿；**门禁 #1 全清重建 0 warning / 0 error（46 步）**；**新增 2 条接线层断言**（面板菜单 id 真的派发到钩子）+ 破坏验证（删 `case kPanelMenuSettings` ⇒ 报红 → 还原重编 ⇒ 回绿）；A4 复测 CPU 0.00% / 工作集 33.62（收起）·43.39MB（展开）⇒ KI-198 继续挂。**尾巴 = KI-204**（托盘项→开窗那一跳无运行时断言；A18 浅/深截图转 B7b）。证据 `B6b-gates-*` / `B6b-test-settings-*` / `B6b-gate0-dispatch-*` / `B6b-bench-*`。勾选 **90/11**。
@@ -121,7 +121,6 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `ios26-glass-20261022` | **iOS 26 玻璃真机对照（2026-10-22）**：3×3 / 收起态（12 项）截图 + `B7a2C-parity-apple` / `B7a2C-community-refraction` 受控 A/B |
 | `dump-check` | **`--dump-widget` 出图核对**：`widget-backdrop.png` / `widget-nobackdrop.png`（真实抓帧 + 真实渲染） |
 | `B7a2C-parity-gates-20261022` | **B7a2C 对齐轮十一支门禁原始判定表**（与 `B7a2C-gates-*-final` 同一套门禁的另一轮） |
-| `B7a2C-gates-20261022-1319` | ⚠ **已被 `-final` 取代的一轮门禁输出**（154 文件）；仅作历史留痕，**不要拿它当现行证据** |
 
 > **`*-break-out` 不是废料**：它们是**门禁 0 的证据本体**（证明夹具真能报红），**不得删除**。
 
