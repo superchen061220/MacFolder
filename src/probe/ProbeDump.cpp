@@ -90,6 +90,9 @@ int RunDumpWidget(const std::wstring& outDir) {
   {
     // D74：产品不再设置 WDA；这里也**不要**再临时关闭/恢复自排除（否则本文件会
     //   重新引入“某些状态下窗口拍不到”的副作用）。
+    // D74 取证（2026-10-25）：窗口此前是 SW_HIDE，BitBlt 拍到的是桌面而不是面板。
+    //   实拍前显示它，拍完再隐藏；这同时验证“窗口确实能被普通屏幕抓取拍到”。
+    ShowWindow(w.hwnd(), SW_SHOWNOACTIVATE);
     // 实拍前提顶：探针窗口无 TOPMOST，会被其他前台窗口盖住（实测拍到的是盖窗者）
     SetWindowPos(w.hwnd(), HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -115,6 +118,9 @@ int RunDumpWidget(const std::wstring& outDir) {
     DeleteDC(mem);
     DeleteObject(dib);
     ReleaseDC(nullptr, screen);
+    ShowWindow(w.hwnd(), SW_HIDE);
+    SetWindowPos(w.hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     // BitBlt 出的是不透明 BGRA（alpha=0）——补 alpha=255 后落盘
     for (size_t i = 3; i < sb.size(); i += 4) sb[i] = 255;
     std::wstring se;
