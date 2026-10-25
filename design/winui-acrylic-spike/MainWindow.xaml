@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="WinUiAcrylic.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="WinUI 3 · Acrylic Spike">
+
+    <Grid x:Name="Root" Background="Transparent">
+        <Border Margin="24"
+                CornerRadius="30"
+                Background="#1AFFFFFF"
+                BorderBrush="#B3FFFFFF"
+                BorderThickness="1.5">
+            <Grid Padding="28" RowSpacing="16">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <StackPanel>
+                    <TextBlock Text="WinUI 3 · DesktopAcrylicBackdrop"
+                               FontSize="20" FontWeight="SemiBold" Foreground="White"/>
+                    <TextBlock Text="系统合成器实时模糊 · 无抓屏 · 无 WDA"
+                               FontSize="12" Foreground="#CCFFFFFF" Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <Grid Grid.Row="1" ColumnSpacing="10" RowSpacing="10"
+                      HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Grid.Column="0" CornerRadius="16" Background="#26FFFFFF">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons" FontSize="26" Foreground="White" HorizontalAlignment="Center"/>
+                            <TextBlock Text="文档" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="0" Grid.Column="1" CornerRadius="16" Background="#26FFFFFF">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Text="&#xE8B5;" FontFamily="Segoe Fluent Icons" FontSize="26" Foreground="White" HorizontalAlignment="Center"/>
+                            <TextBlock Text="图片" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="0" Grid.Column="2" CornerRadius="16" Background="#26FFFFFF">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Text="&#xE8B9;" FontFamily="Segoe Fluent Icons" FontSize="26" Foreground="White" HorizontalAlignment="Center"/>
+                            <TextBlock Text="音乐" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="1" Grid.Column="0" CornerRadius="16" Background="#26FFFFFF">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Text="&#xE8F1;" FontFamily="Segoe Fluent Icons" FontSize="26" Foreground="White" HorizontalAlignment="Center"/>
+                            <TextBlock Text="下载" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="1" Grid.Column="1" CornerRadius="16" Background="#26FFFFFF">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons" FontSize="26" Foreground="White" HorizontalAlignment="Center"/>
+                            <TextBlock Text="设置" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Row="1" Grid.Column="2" CornerRadius="16" Background="#26FFFFFF">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
+                            <TextBlock Text="&#xE7C3;" FontFamily="Segoe Fluent Icons" FontSize="26" Foreground="White" HorizontalAlignment="Center"/>
+                            <TextBlock Text="项目" FontSize="12" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <TextBlock x:Name="Status"
+                           Grid.Row="2"
+                           Text="玻璃后面 = 桌面实时内容"
+                           FontSize="12" Foreground="#CCFFFFFF"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
