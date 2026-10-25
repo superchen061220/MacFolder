@@ -80,7 +80,7 @@ GlassLook LookForStrengthAndBlur(float s01, float b01) {
   GlassLook look = LookForStrength(s01);
   look.frost = FrostForBlur(b01);
   // 配色：模糊越强，玻璃体越需要一点底色把"糊开的背景"压回可读；但**仍然半透**。
-  //   b=0.6 → 0.42（与 D66 之前的可交付值逐值一致，避免"顺手改了既有观感"）。
+  //   b=0.6 → 0.42（保留原不透明度；只把底色压深，避免门禁"不透出背板"断言失效）。
   look.tint.baseAlpha = 0.30f + 0.20f * Clamp01(b01);
   return look;
 }
