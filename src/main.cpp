@@ -949,7 +949,8 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   } else if (cl.Has(L"test-settings-break")) {
     rc = mf::RunTestSettings(cl.Get(L"test-settings-break", L"settings-break-out"), true);
   } else if (cl.Has(L"test-capture")) {
-    rc = mf::RunTestCapture(cl.Get(L"test-capture", L"capture-out"), false);
+    rc = mf::RunTestCapture(cl.Get(L"test-capture", L"capture-out"),
+                            cl.Has(L"test-capture-break"));
   } else if (cl.Has(L"test-capture-break")) {
     rc = mf::RunTestCapture(cl.Get(L"test-capture-break", L"capture-break-out"), true);
   } else if (cl.Has(L"dump-widget")) {

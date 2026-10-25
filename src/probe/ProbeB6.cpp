@@ -163,7 +163,7 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     const bool ok = s.Load(&err);
     Check(L"S1 Load 成功", ok, err);
     Settings d;   // 默认值（设计-v6 §7.1.1）
-    if (injectBreak) d.theme = L"dark";   // 门禁 0：故意把默认主题写错
+    if (injectBreak) d.theme = L"__break__";   // 门禁 0：故意把默认主题写错（D73 后默认是 dark）
     Check(L"S1 settings 全字段缺省值", SettingsEqual(s.cfg.settings, d), SettingsDump(s.cfg.settings));
     Check(L"S1 folders 数量", s.cfg.folders.size() == 1,
           L"n=" + std::to_wstring(s.cfg.folders.size()));

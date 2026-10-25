@@ -2765,6 +2765,7 @@ UI-v8 §11.2：**展开时立刻枚举一次 + 每 2s 轮询；静止（收起�
 | **KI-222** | P2（越界读） | `OleDrop.cpp` | `CF_HDROP` 用 `std::wstring(p+i)` 无界扫描，畸形数据可越过 HGLOBAL | 按 `GlobalSize` 有界找终止符、要求双空结尾、校验 `pFiles` 对齐；畸形数据拒绝 |
 | **KI-223** | P2（泄漏） | `SettingsWindow.cpp` / `IconService.cpp` / `main.cpp` / `FolderWindowB5.cpp` | 设置窗删除仍被选中的位图；PNG 半成品被当缓存；启动进程句柄泄漏；撤销备份永久滞留/恢复覆盖新文件 | 删位图前选回旧对象；PNG `.tmp` 原子改名 + 非空命中；启动后 `CloseHandle(r.process)`；备份唯一名 + Destroy 清理 + 目标存在拒绝覆盖 |
 | **KI-224** | P2/P3（运行时） | `CaptureService.cpp` / `SingleInstance.cpp` / `CompositionHost.cpp` / `GlassShader.cpp` / `Renderer.cpp` | 无 duplication 时 busy loop；overlapped 管道用 NULL OVERLAPPED 且 StopServer 可挂死；DComp surface 固定 1024/失败不 EndDraw；CPU 玻璃负通道未下钳；WIC 回读未校验 stride | 20ms 退避；管道改 OVERLAPPED 读 + 可打断；surface 至少 1024 且按内容扩大 + 失败 EndDraw；双端 clamp；回读守卫 |
+| **KI-225** | P2（门禁 0 假绿） | `main.cpp` / `ProbeB6.cpp` | `--test-capture-break` 在主分派里被硬编码成 `false`；`--test-config-break` 在 D73 后仍把期望主题写成 `dark`（默认已是 dark），破坏不生效 | capture 分派改读 `cl.Has("test-capture-break")`；config 破坏值改为 `__break__`；两支 break 实测 **exit=2 / fail=1** |
 
 > **仍然留档的 P3（未在本轮修）**：`CaptureReadPixel` 无边界参数、`/analyze` 的
 > `CoInitializeEx`/`Log::ReadFile` 返回值、`FolderWindow` 依赖显式 `Destroy`（已加析构兜底）、
