@@ -141,21 +141,21 @@ float RimAlphaAt(const PlateSpec& spec, float nx, float ny, float distanceToEdge
   const float ndl = Clamp01(nx * lx + ny * ly);
   const float dir = sp.ambient + (1.0f - sp.ambient) * std::pow(ndl, 1.6f);
 
-  // 环带：v5 软边（2026-10-25 用户「优化边缘质感」）——
-  //   原来是 ±1.35×rimW 的三角带 + 外侧 0.22 硬接光，实拍是一条硬白描边；
-  //   改为宽 smoothstep 带，峰值不变、边缘过渡拉到 ~2.6×rimW。
-  const float rimW = std::max(2.4f, sp.rimDip * spec.scale * 1.35f);
+  // 环带：v5 软边（2026-10-25）——
+  //   先放宽到 2.6×rimW 后用户反馈「更奇怪、范围再小一点」⇒ 收窄到 ~1.7×rimW，
+  //   仍用 smoothstep（不是硬三角），接光再压低。
+  const float rimW = std::max(1.6f, sp.rimDip * spec.scale * 0.95f);
   auto smooth = [](float a, float b, float x) {
     const float t = Clamp01((x - a) / (b - a));
     return t * t * (3.0f - 2.0f * t);
   };
-  const float inner = smooth(0.0f, rimW * 0.50f, distanceToEdge);
-  const float outer = 1.0f - smooth(rimW * 0.50f, rimW * 2.60f, distanceToEdge);
+  const float inner = smooth(0.0f, rimW * 0.45f, distanceToEdge);
+  const float outer = 1.0f - smooth(rimW * 0.45f, rimW * 1.70f, distanceToEdge);
   const float band = inner * outer;
   // 轮廓最外一丝"接光"：保留，但压低成柔光，不再是 1px 白线
-  const float catchEdge = 1.0f - smooth(0.0f, rimW * 1.10f, std::fabs(distanceToEdge));
+  const float catchEdge = 1.0f - smooth(0.0f, rimW * 0.90f, std::fabs(distanceToEdge));
   const float amp = sp.rimFloor + (sp.rimStrength - sp.rimFloor) * dir;
-  return Clamp01(amp * band + 0.10f * catchEdge);
+  return Clamp01(amp * band + 0.08f * catchEdge);
 }
 
 bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uint8_t>* out) {
