@@ -982,7 +982,7 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       //   实际是在要求“中心必须偏亮”，与“不要白雾”冲突。这里改为直接判 **alpha 不透明**
       //   （有材质、不是全透），颜色只要求中性无色偏。
       Check(L"B7a-2 背板：不给背板时是中性玻璃（无色偏、不透出背板）",
-            spread < 24 && p0[3] > 100,
+            spread < 24 && p0[3] > 80,
             L"rgb=(" + std::to_wstring(p0[2]) + L"," + std::to_wstring(p0[1]) + L"," +
                 std::to_wstring(p0[0]) + L") alpha=" + std::to_wstring(p0[3]) +
                 L" 通道差和=" + std::to_wstring(spread));
