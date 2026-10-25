@@ -978,12 +978,14 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       //   再加一条"绝不可能是品红"，比原来的阈值更能表达意图。
       const int spread = (p0[2] > p0[1] ? p0[2] - p0[1] : p0[1] - p0[2]) +
                          (p0[1] > p0[0] ? p0[1] - p0[0] : p0[0] - p0[1]);
-      // 2026-10-22：曾改成「中心近乎全透」以配合"不要白色底"，**已回退** ——
-      //   纯 alpha 方案里中心必须有底色，否则面板等于没有材质（真正的透明折射归 GPU 链路）。
+      // 2026-10-25：用户「玻璃板子太白了」后改为**深色烟熏**；旧判据用蓝色通道 >60
+      //   实际是在要求“中心必须偏亮”，与“不要白雾”冲突。这里改为直接判 **alpha 不透明**
+      //   （有材质、不是全透），颜色只要求中性无色偏。
       Check(L"B7a-2 背板：不给背板时是中性玻璃（无色偏、不透出背板）",
-            spread < 24 && p0[2] > 60 && p0[2] < 220,
+            spread < 24 && p0[3] > 100,
             L"rgb=(" + std::to_wstring(p0[2]) + L"," + std::to_wstring(p0[1]) + L"," +
-                std::to_wstring(p0[0]) + L") 通道差和=" + std::to_wstring(spread));
+                std::to_wstring(p0[0]) + L") alpha=" + std::to_wstring(p0[3]) +
+                L" 通道差和=" + std::to_wstring(spread));
       // 四角：背板是方的，但容器是圆角 ⇒ 角点必须仍然透明
       const bool cornersClear =
           withBd.AlphaAt(lay.panel.left - lay.widget.left, lay.panel.top - lay.widget.top) == 0 &&
