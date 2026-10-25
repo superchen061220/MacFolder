@@ -97,6 +97,32 @@ uint32_t BackdropStamp(const BackdropInput& bd) {
   return h;
 }
 
+// 2026-10-25 整理：把玻璃背板贴到窗口坐标并用指定几何裁剪。
+//   原先"建位图 / 算 dest / PushLayer / DrawBitmap"这一串在面板与收起块两处各写一遍。
+//   ⚠ 调用方必须先把变换设为 Identity（背板是屏幕真实像素，不能跟着 xf 缩放）；
+//     本函数不恢复变换 —— 两条路径的恢复点不同（xf / fillXf），由调用方自己决定。
+bool DrawBackdropBitmap(ID2D1RenderTarget* rt, const BackdropInput& bd, const RECT& origin,
+                        ID2D1Geometry* clip) {
+  if (!rt || !clip || !bd.valid()) return false;
+  const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+  ComPtr<ID2D1Bitmap> bmp;
+  if (FAILED(rt->CreateBitmap(D2D1::SizeU((UINT32)bd.w, (UINT32)bd.h), bd.bgra,
+                              (UINT32)bd.stride, props, bmp.GetAddressOf()))) {
+    return false;
+  }
+  ComPtr<ID2D1Layer> layer;
+  if (FAILED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) return false;
+  const D2D1_RECT_F dest =
+      RectF((float)(bd.screenRect.left - origin.left), (float)(bd.screenRect.top - origin.top),
+            (float)(bd.screenRect.right - origin.left), (float)(bd.screenRect.bottom - origin.top));
+  const D2D1_RECT_F src = RectF(0.0f, 0.0f, (float)bd.w, (float)bd.h);
+  rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clip), layer.Get());
+  rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
+  rt->PopLayer();
+  return true;
+}
+
 // ---- Apple 控制中心对齐试验（2026-10-22）----
 // 连续圆角（squircle）：D2D 只有圆弧圆角，Apple 的"连续曲率"角在 45° 处更"满"。
 //   做法：把每个角按超椭圆采样成折线（16 段/角，1px 内足够平滑），再闭合。
@@ -1106,37 +1132,18 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       return RectF(minx, miny, maxx, maxy);
     };
     if (in.backdrop.valid()) {
-      const BackdropInput& bd = in.backdrop;
       const D2D1_RECT_F wr = xfRect(cr);
       const float rs = 0.5f * (std::fabs(xf._11) + std::fabs(xf._22));
       const D2D1_ROUNDED_RECT clipRR = D2D1::RoundedRect(wr, radiusPx * rs, radiusPx * rs);
-      ComPtr<ID2D1Bitmap> bmp;
-      const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-      if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)bd.w, (UINT32)bd.h), bd.bgra,
-                                     (UINT32)bd.stride, props, bmp.GetAddressOf()))) {
-        const D2D1_RECT_F dest =
-            RectF((float)(bd.screenRect.left - origin.left),
-                  (float)(bd.screenRect.top - origin.top),
-                  (float)(bd.screenRect.right - origin.left),
-                  (float)(bd.screenRect.bottom - origin.top));
-        const D2D1_RECT_F src = RectF(0.0f, 0.0f, (float)bd.w, (float)bd.h);
-        ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        const bool hasClip =
-            (appleLook && sqBase) ? true
-                                  : (impl_->d2d && SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(
-                                                                   clipRR, geo.GetAddressOf())));
-        if (hasClip) {
-          ComPtr<ID2D1Layer> layer;
-          if (SUCCEEDED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
-            rt->SetTransform(D2D1::Matrix3x2F::Identity());
-            ID2D1Geometry* clipGeo = (appleLook && sqBase) ? (ID2D1Geometry*)sqBase.Get()
-                                                           : (ID2D1Geometry*)geo.Get();
-            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo), layer.Get());
-            rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
-            rt->PopLayer();
-          }
-        }
+      ComPtr<ID2D1RoundedRectangleGeometry> geo;
+      ID2D1Geometry* clipGeo = (appleLook && sqBase) ? (ID2D1Geometry*)sqBase.Get() : nullptr;
+      if (!clipGeo && impl_->d2d &&
+          SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(clipRR, geo.GetAddressOf()))) {
+        clipGeo = geo.Get();
+      }
+      if (clipGeo) {
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        DrawBackdropBitmap(rt, in.backdrop, origin, clipGeo);
       }
     }
     rt->SetTransform(xf);
@@ -1184,12 +1191,6 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         //   （门禁实测竖线落在 15 而不是 29）。省 3–5ms/帧 不值这个正确性代价。
         //   要用性能换，只能换呈现 API（GPU 贴图 + 位移着色器），不能在这里做局部优化。
         if (rebuild) {
-          BackdropView bv;
-          bv.bgra = in.backdrop.bgra;
-          bv.w = in.backdrop.w;
-          bv.h = in.backdrop.h;
-          bv.stride = in.backdrop.stride;
-          bv.screenRect = in.backdrop.screenRect;
           PlateSpec spec;
           spec.w = pw;
           spec.h = ph;
@@ -1199,7 +1200,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
           spec.opacity = kGlassBodyOpacity;
           std::vector<uint8_t> px;
-          if (ComposeGlass(bv, spec, &px)) {
+          if (ComposeGlass(in.backdrop, spec, &px)) {
             const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
             ComPtr<ID2D1Bitmap> bmp;
@@ -1270,12 +1271,6 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                   morphGlassDrawn = true;
                   plateDrawn = true;
                 }
-                BackdropView bv;
-                bv.bgra = in.backdrop.bgra;
-                bv.w = in.backdrop.w;
-                bv.h = in.backdrop.h;
-                bv.stride = in.backdrop.stride;
-                bv.screenRect = in.backdrop.screenRect;
                 // ---- D72b：形变期**半分辨率合成** ----
                 //   收缩早期尺寸步长 >8px ⇒ 每帧都缓存未命中，275² 全分辨率合成 3.65ms
                 //   把工作顶过 8.33ms 合成边界（实测收缩前 3 帧连续 16–17ms 间隔）。
@@ -1300,7 +1295,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                 spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
                 spec.opacity = kGlassBodyOpacity;
                 std::vector<uint8_t> px;
-                const bool composed = !cacheHit && ComposeGlass(bv, spec, &px);
+                const bool composed = !cacheHit && ComposeGlass(in.backdrop, spec, &px);
                 if (composed) {
                   const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
                       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -2180,12 +2175,6 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                              std::fabs(impl_->plateTileBlur - in.backdropBlur) > 1.0e-4f ||
                              contentChanged || !sameScreen;
         if (rebuild) {
-          BackdropView bv;
-          bv.bgra = in.backdrop.bgra;
-          bv.w = in.backdrop.w;
-          bv.h = in.backdrop.h;
-          bv.stride = in.backdrop.stride;
-          bv.screenRect = in.backdrop.screenRect;
           PlateSpec spec;
           spec.w = tw;
           spec.h = th;
@@ -2195,7 +2184,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
           spec.opacity = kGlassBodyOpacity;
           std::vector<uint8_t> px;
-          if (ComposeGlass(bv, spec, &px)) {
+          if (ComposeGlass(in.backdrop, spec, &px)) {
             const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
                 D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
             ComPtr<ID2D1Bitmap> bmp;
@@ -2239,35 +2228,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   只在静止收起态画（形变期由 fillXf 缩放，背板必须保持屏幕锚定，另见 B7a-2 B）。
     //   ⚠ D66：玻璃贴图已经画出来时**跳过**这一层 —— 否则"贴图 + 原背板"叠两次（画面发白）。
     if (!tilePlateDrawn && !hasFill && in.backdrop.valid()) {
-      const BackdropInput& bd = in.backdrop;
-      ComPtr<ID2D1Bitmap> bmp;
-      const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
-          D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
-      if (SUCCEEDED(rt->CreateBitmap(D2D1::SizeU((UINT32)bd.w, (UINT32)bd.h), bd.bgra,
-                                     (UINT32)bd.stride, props, bmp.GetAddressOf()))) {
-        const D2D1_RECT_F dest =
-            RectF((float)(bd.screenRect.left - origin.left),
-                  (float)(bd.screenRect.top - origin.top),
-                  (float)(bd.screenRect.right - origin.left),
-                  (float)(bd.screenRect.bottom - origin.top));
-        const D2D1_RECT_F src = RectF(0.0f, 0.0f, (float)bd.w, (float)bd.h);
-        ComPtr<ID2D1RoundedRectangleGeometry> geo;
-        const bool hasClip =
-            tilePath ? true
-                     : (impl_->d2d && SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(
-                                               tile, geo.GetAddressOf())));
-        if (hasClip) {
-          ComPtr<ID2D1Layer> layer;
-          if (SUCCEEDED(rt->CreateLayer(nullptr, layer.GetAddressOf()))) {
-            rt->SetTransform(D2D1::Matrix3x2F::Identity());
-            ID2D1Geometry* clipGeo =
-                tilePath ? (ID2D1Geometry*)tilePath.Get() : (ID2D1Geometry*)geo.Get();
-            rt->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), clipGeo), layer.Get());
-            rt->DrawBitmap(bmp.Get(), dest, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, src);
-            rt->PopLayer();
-            rt->SetTransform(fillXf);
-          }
-        }
+      ComPtr<ID2D1RoundedRectangleGeometry> geo;
+      ID2D1Geometry* clipGeo = tilePath ? (ID2D1Geometry*)tilePath.Get() : nullptr;
+      if (!clipGeo && impl_->d2d &&
+          SUCCEEDED(impl_->d2d->CreateRoundedRectangleGeometry(tile, geo.GetAddressOf()))) {
+        clipGeo = geo.Get();
+      }
+      if (clipGeo) {
+        rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        DrawBackdropBitmap(rt, in.backdrop, origin, clipGeo);
+        rt->SetTransform(fillXf);
       }
     }
     // ---- 2026-10-22：收起态也走样板的 specular 镜面层（tile 半径 = 块宽/4）----

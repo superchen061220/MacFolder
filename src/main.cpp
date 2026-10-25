@@ -960,7 +960,6 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   } else if (cl.Has(L"capture-region")) {
     // G4 临时验证：--capture-region=x,y,w,h,out.png —— 抓屏一次（验证 GPU 玻璃上屏）
     const std::wstring spec2 = cl.Get(L"capture-region", L"0,0,100,100,out.png");
-    auto num = [&spec2](int idx) { return _wtoi(spec2.c_str()); };
     const int cx = _wtoi(spec2.c_str());
     const int c1 = (int)spec2.find(L',');
     const int c2 = (int)spec2.find(L',', c1 + 1);

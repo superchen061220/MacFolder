@@ -26,22 +26,12 @@
 #include <cstdint>
 #include <vector>
 
+#include "ui/Backdrop.h"
 #include "ui/Theme.h"
 
 namespace mf {
 
-// 背板视图（不拥有像素，只在本次调用期间有效）
-struct BackdropView {
-  const uint8_t* bgra = nullptr;   // 直通 alpha 或预乘都可（本模块只读 RGB 分量）
-  int w = 0;
-  int h = 0;
-  int stride = 0;                  // 字节
-  RECT screenRect{};               // 这块像素在屏幕上的矩形
-  bool valid() const {
-    return bgra != nullptr && w > 0 && h > 0 && stride >= w * 4 &&
-           screenRect.right > screenRect.left && screenRect.bottom > screenRect.top;
-  }
-};
+// 背板视图见 ui/Backdrop.h（`BackdropView` / `BackdropInput` 同一类型）。
 
 // 一块玻璃的几何 + 观感
 struct PlateSpec {

@@ -30,6 +30,7 @@ struct IDWriteTextLayout;
 #include <string>
 #include <vector>
 
+#include "ui/Backdrop.h"
 #include "ui/LayoutEngine.h"
 
 namespace mf {
@@ -60,22 +61,8 @@ struct FloatRect {
   bool valid() const { return right > left && bottom > top; }
 };
 
-// B7a-2（2026-10-22）：玻璃**背板**（已完成 blur + saturation 的 BGRA8，opaque）。
-//   · `screenRect` = 这块像素在屏幕上的矩形（物理像素）；渲染器用
-//     `screenRect - origin` 把它落到本帧位图里（origin = viewportOverride / layout.widget）。
-//   · 数据只在本次 Render 期间有效（调用方负责生命周期）。
-//   · 不提供时行为与 B7a-2 之前**完全一致**（保底路径）。
-struct BackdropInput {
-  const uint8_t* bgra = nullptr;
-  int w = 0;
-  int h = 0;
-  int stride = 0;           // 字节
-  RECT screenRect{};
-  bool valid() const {
-    return bgra != nullptr && w > 0 && h > 0 && stride >= w * 4 &&
-           screenRect.right > screenRect.left && screenRect.bottom > screenRect.top;
-  }
-};
+// B7a-2（2026-10-22）：玻璃**背板**类型见 ui/Backdrop.h（`BackdropInput` 是
+// `BackdropView` 的别名；字段/生命周期/坐标约定都写在那个头文件里）。
 
 struct RenderInput {
   LayoutResult layout{};                 // 矩形全部来自 LayoutEngine（物理像素）

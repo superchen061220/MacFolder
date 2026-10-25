@@ -1809,7 +1809,7 @@ void FolderWindow::RenderGpuGlassFrame() {
   spec.h = gh;
   spec.radiusPx = radiusPx;
   spec.scale = scale;
-  spec.look = theme::LookForStrengthAndBlur(glassStrength_, backdropBlur_);
+  spec.look = theme::LookForStrengthAndBlur((float)glassStrength_, (float)backdropBlur_);
   GpuGlassParams p = ParamsFromLook(spec, glassRect, bdRect);
   // 透明度口径：全部由设置面板滑块驱动（G4；默认 0.68 / 0.5 = 用户迭代出的起点）。
   //   baseAlpha = 玻璃体不透明度（越低越透，rim 公式下边缘仍加深）；veil = 白纱权重系数。
@@ -1832,7 +1832,7 @@ void FolderWindow::RenderGpuGlassFrame() {
   comp_->SetGlassOffset(glassRect.left - win.left, glassRect.top - win.top);
 }
 
-static DWORD RenderGpuGlassFrameGuard(FolderWindow* self, void** faultAddr) {
+DWORD RenderGpuGlassFrameGuard(FolderWindow* self, void** faultAddr) {
   __try {
     self->RenderGpuGlassFrame();
     *faultAddr = nullptr;
@@ -1856,7 +1856,6 @@ static DWORD RenderGpuGlassFrameGuard(FolderWindow* self, void** faultAddr) {
 }
 
 void FolderWindow::UpdateLayeredContent(double progress) {
-  const bool trace = std::getenv("MF_TRACE_G4") != nullptr;
   if (!hwnd_) return;
   // ---- 渲染（B4 切片 2 的 Renderer：D2D → 预乘 BGRA 缓冲）----
   RenderInput in;

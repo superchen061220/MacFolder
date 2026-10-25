@@ -78,6 +78,44 @@ inline float RoundedRectSdf(float px, float py, float hw, float hh, float r) {
   return std::sqrt(ax * ax + ay * ay) + std::min(std::max(qx, qy), 0.0f) - r;
 }
 
+// 两条折射场构建路径（Avenra 剖面 / liquid-gl 平滑带）的公共初始化。
+// 2026-10-25 整理：原先这段在 BuildGlassField 与 BuildGlassFieldSmooth 各写一遍，
+//   以后加字段只改一处，避免两边悄悄不同步。
+void InitGlassField(int w, int h, const RECT& panelLocal, float radiusPx, GlassField* out) {
+  out->w = w;
+  out->h = h;
+  out->panelLeft = panelLocal.left;
+  out->panelTop = panelLocal.top;
+  out->panelW = panelLocal.right - panelLocal.left;
+  out->panelH = panelLocal.bottom - panelLocal.top;
+  out->radiusPx = radiusPx;
+  out->maxDisp = 0.0f;
+  out->dx.assign((size_t)w * (size_t)h, 0.0f);
+  out->dy.assign((size_t)w * (size_t)h, 0.0f);
+}
+
+// 圆角矩形外法线（SDF 梯度）：两条构建路径原先逐行重复这一段。
+inline void RoundedRectNormal(float px, float py, float hw, float hh, float r,
+                              float* nx, float* ny) {
+  const float qx = std::fabs(px) - (hw - r);
+  const float qy = std::fabs(py) - (hh - r);
+  const float sx = (px < 0.0f) ? -1.0f : 1.0f;
+  const float sy = (py < 0.0f) ? -1.0f : 1.0f;
+  *nx = 0.0f;
+  *ny = 0.0f;
+  if (qx > 0.0f && qy > 0.0f) {
+    const float len = std::sqrt(qx * qx + qy * qy);
+    if (len > 1e-6f) {
+      *nx = sx * qx / len;
+      *ny = sy * qy / len;
+    }
+  } else if (qx > qy) {
+    *nx = sx;
+  } else {
+    *ny = sy;
+  }
+}
+
 }  // namespace
 
 float BlurSigmaPx(const GlassParams& p) {
@@ -190,16 +228,7 @@ bool BuildGlassField(int w, int h, const RECT& panelLocal, float radiusPx,
   const int ph = panelLocal.bottom - panelLocal.top;
   if (pw <= 0 || ph <= 0) return false;
 
-  out->w = w;
-  out->h = h;
-  out->panelLeft = panelLocal.left;
-  out->panelTop = panelLocal.top;
-  out->panelW = pw;
-  out->panelH = ph;
-  out->radiusPx = radiusPx;
-  out->maxDisp = 0.0f;
-  out->dx.assign((size_t)w * (size_t)h, 0.0f);
-  out->dy.assign((size_t)w * (size_t)h, 0.0f);
+  InitGlassField(w, h, panelLocal, radiusPx, out);
 
   const float dipScale = (float)params.dpi / 96.0f;
   const float bezelPx = std::max(1.0f, params.bezelDip * dipScale);
@@ -231,23 +260,8 @@ bool BuildGlassField(int w, int h, const RECT& panelLocal, float radiusPx,
       const float mag = table[i0] * (1.0f - frac) + table[i0 + 1] * frac;
       if (mag == 0.0f) continue;
 
-      // 圆角矩形外法线（SDF 梯度）。
-      const float qx = std::fabs(px) - (hw - r);
-      const float qy = std::fabs(py) - (hh - r);
-      const float sx = (px < 0.0f) ? -1.0f : 1.0f;
-      const float sy = (py < 0.0f) ? -1.0f : 1.0f;
       float nx = 0.0f, ny = 0.0f;
-      if (qx > 0.0f && qy > 0.0f) {
-        const float len = std::sqrt(qx * qx + qy * qy);
-        if (len > 1e-6f) {
-          nx = sx * qx / len;
-          ny = sy * qy / len;
-        }
-      } else if (qx > qy) {
-        nx = sx;
-      } else {
-        ny = sy;
-      }
+      RoundedRectNormal(px, py, hw, hh, r, &nx, &ny);
       const float dx = -nx * mag;                  // 向内 = 放大（凸面）
       const float dy = -ny * mag;
       out->dx[row + (size_t)x] = dx;
@@ -266,16 +280,7 @@ bool BuildGlassFieldSmooth(int w, int h, const RECT& panelLocal, float radiusPx,
   const int ph = panelLocal.bottom - panelLocal.top;
   if (pw <= 0 || ph <= 0) return false;
 
-  out->w = w;
-  out->h = h;
-  out->panelLeft = panelLocal.left;
-  out->panelTop = panelLocal.top;
-  out->panelW = pw;
-  out->panelH = ph;
-  out->radiusPx = radiusPx;
-  out->maxDisp = 0.0f;
-  out->dx.assign((size_t)w * (size_t)h, 0.0f);
-  out->dy.assign((size_t)w * (size_t)h, 0.0f);
+  InitGlassField(w, h, panelLocal, radiusPx, out);
 
   const float hw = (float)pw * 0.5f, hh = (float)ph * 0.5f;
   const float r = std::clamp(radiusPx, 0.0f, std::min(hw, hh));
@@ -302,22 +307,8 @@ bool BuildGlassFieldSmooth(int w, int h, const RECT& panelLocal, float radiusPx,
       const float edge = 1.0f - smoothstep(0.0f, bevelPx, inset);
       if (edge <= 0.0f) continue;
 
-      const float qx = std::fabs(px) - (hw - r);
-      const float qy = std::fabs(py) - (hh - r);
-      const float sx = (px < 0.0f) ? -1.0f : 1.0f;
-      const float sy = (py < 0.0f) ? -1.0f : 1.0f;
       float nx = 0.0f, ny = 0.0f;
-      if (qx > 0.0f && qy > 0.0f) {
-        const float len = std::sqrt(qx * qx + qy * qy);
-        if (len > 1e-6f) {
-          nx = sx * qx / len;
-          ny = sy * qy / len;
-        }
-      } else if (qx > qy) {
-        nx = sx;
-      } else {
-        ny = sy;
-      }
+      RoundedRectNormal(px, py, hw, hh, r, &nx, &ny);
 
       const float lenN = std::sqrt(px * px + py * py) / minDim;
       const float centreBlend = smoothstep(0.15f, 0.45f, lenN);
@@ -335,7 +326,8 @@ bool BuildGlassFieldSmooth(int w, int h, const RECT& panelLocal, float radiusPx,
 }
 
 void ApplyRefraction(const uint8_t* src, int w, int h, int stride, const GlassField& field,
-                     float chroma, std::vector<uint8_t>* dst) {  if (!src || !dst || w <= 0 || h <= 0 || stride < w * 4 || !field.valid() || field.w != w ||
+                     float chroma, std::vector<uint8_t>* dst) {
+  if (!src || !dst || w <= 0 || h <= 0 || stride < w * 4 || !field.valid() || field.w != w ||
       field.h != h) {
     return;
   }
