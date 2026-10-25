@@ -3,14 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>MacFolder · 液态玻璃对照预览 v2</title>
+<title>MacFolder · 液态玻璃对照预览 v5</title>
 <!--
-  MacFolder · 液态玻璃「当前 vs 参考」预览 v2（2026-10-25）
+  MacFolder · 液态玻璃「当前 vs 参考」预览 v5（2026-10-25）
   - 预览件：不写产品代码、不改 src/、不接设置；只用于拍板前看效果。
   - 左 = 当前上屏形态（D74：无背板 → alpha 0.42 + 边光 + 内阴影）。
-  - 右 = 参考光学模型（逐像素：SDF → 高度场法线 → 折射 → 色散 → 菲涅尔 → 多光源高光）。
-  - 数学来源：Avenra（MIT，Snell/凸方圆形）、liquid-gl（MIT，宽折射带）、
-    @ybouane/liquidglass（MIT，biconvex 高度场/菲涅尔/多光源）。按数学重写，未复制代码。
+  - 右 = 参考光学模型（v5：折射/色散/磨砂固定 0，只剩模糊 + 软边 + 菲涅尔/高光）。
+  - 数学来源（均为 MIT，按数学重写，未复制代码）：
+    · Avenra：Snell / 凸方圆形剖面、向内折射方向；
+    · liquid-gl：软折射带与"锐边"分离（本版把锐边收细、其余全部软化）；
+    · @ybouane/liquidglass：高度场法线、双面折射、边缘加权模糊、宽光源高光；
+    · liquid-glass-js：smoothstep 边缘衰减与逐通道色散。
+  - v3（2026-10-25）：针对"折射调高后偏锐"改了三处 ——
+    ① 位移剖面 pow(edgeT,2) → 余弦钟形（两端导数为 0，不再有硬折）；
+    ② 边缘取样从 v2 的 30%（70% 锐）改为 55%→25%（由「边缘柔和」控制），边光从 1px 亮线改为 ~5px 软带；
+    ③ 高光指数 90/120 → 36/48，并加一片椭圆面光；新增「边缘柔和」滑杆。
+  - v5（2026-10-25）：**精简** —— 删除「折射强度 / 色散 / 磨砂」三个滑杆并固定为 0，
+    只保留背景模糊、参考不透明度、边缘柔和。此时参考模型 = 模糊 + 软边 + 菲涅尔/高光，不再做折射与颗粒。
   - 背景是程序化画出来的（壁纸 + 桌面图标 + 文档窗 + Dock），因为纯色背景下折射不可见。
 -->
 <style>
@@ -187,7 +196,7 @@
 
 <div id="top">
   <div class="brand">MacFolder <span>液态玻璃对照预览</span></div>
-  <div class="chips"><i>预览件 v2 · 未改产品代码</i><i>左：当前 D74</i><i>右：参考光学</i></div>
+  <div class="chips"><i>预览件 v5 · 未改产品代码</i><i>左：当前 D74</i><i>右：参考光学</i></div>
 </div>
 
 <div id="stage">
@@ -204,13 +213,13 @@
       <div class="mini"><i style="background:linear-gradient(150deg,#5aa7ff,#2f66e0)"></i><i style="background:linear-gradient(150deg,#4fd7c2,#189e8c)"></i><i style="background:linear-gradient(150deg,#ffc46b,#e5892e)"></i><i style="background:linear-gradient(150deg,#ff9ec2,#d8548a)"></i></div>
       <div class="full"></div>
     </div>
-    <div class="cap"><b>参考光学模型</b>折射 · 色散 · 菲涅尔 · 多光源高光</div>
+    <div class="cap"><b>参考光学模型</b>模糊 · 软边 · 菲涅尔</div>
   </section>
 </div>
 
 <aside id="hud">
-  <h1>液态玻璃 · 对照预览 <em>v2</em></h1>
-  <p class="sub">同一张桌面、同一几何。左=当前上屏；右=参考光学。参数只作用于预览。</p>
+  <h1>液态玻璃 · 对照预览 <em>v5</em></h1>
+  <p class="sub">左=当前上屏；右=参考光学。v5 已移除折射/色散/磨砂调节（固定为 0），只剩模糊与软边。</p>
 
   <div class="grp">对照方式</div>
   <div class="seg" id="segMode">
@@ -220,10 +229,9 @@
   </div>
 
   <div class="grp">参考模型参数</div>
-  <div class="row"><label>折射强度</label><input id="sRefract" type="range" min="0" max="100" value="78"><span class="val" id="vRefract">78</span></div>
   <div class="row"><label>背景模糊</label><input id="sBlur" type="range" min="0" max="100" value="45"><span class="val" id="vBlur">45</span></div>
   <div class="row"><label>参考不透明度</label><input id="sOpacity" type="range" min="30" max="100" value="90"><span class="val" id="vOpacity">90</span></div>
-  <div class="row"><label>色散</label><input id="sChroma" type="range" min="0" max="100" value="20"><span class="val" id="vChroma">20</span></div>
+  <div class="row"><label>边缘柔和</label><input id="sSoft" type="range" min="0" max="100" value="65"><span class="val" id="vSoft">65</span></div>
 
   <div class="prow">
     <button data-p="restraint">克制</button>
@@ -272,10 +280,12 @@
     open: true,
     t: 1,                 // 展开进度 0..1（已缓动）
     anim: null,
-    refract: .78,
+    refract: 0,
     blur: .45,
     opacity: .90,
-    chroma: .20,
+    chroma: 0,
+    soft: .65,
+    frost: 0,
     still: 0
   };
 
@@ -457,11 +467,15 @@
       bgx.beginPath(); bgx.arc(W*0.50, H*0.50, r, 0, Math.PI*2); bgx.stroke();
     }
 
-    // 细竖线：高频，边缘折射会把它压弯/折断
-    bgx.strokeStyle = state.wall==='dark' ? 'rgba(255,255,255,.065)' : 'rgba(16,24,40,.055)';
+    // 细竖线 + 横线：高频，边缘折射会把它压弯/折断
+    bgx.strokeStyle = state.wall==='dark' ? 'rgba(255,255,255,.11)' : 'rgba(16,24,40,.09)';
     bgx.lineWidth = 1;
-    for (let x=W*0.24; x<W*0.86; x+=26){
+    for (let x=W*0.24; x<W*0.86; x+=24){
       bgx.beginPath(); bgx.moveTo(x, H*0.18); bgx.lineTo(x, H*0.82); bgx.stroke();
+    }
+    bgx.strokeStyle = state.wall==='dark' ? 'rgba(255,255,255,.055)' : 'rgba(16,24,40,.045)';
+    for (let y=H*0.20; y<H*0.80; y+=24){
+      bgx.beginPath(); bgx.moveTo(W*0.20, y); bgx.lineTo(W*0.90, y); bgx.stroke();
     }
 
     // 细斜线
@@ -590,7 +604,9 @@ uniform float uPower;
 uniform float uMode;       // 0 = current (no backdrop), 1 = reference optics
 uniform float uRefract;
 uniform float uBlur;
-uniform float uChroma;
+uniform float uChroma;   // v5 固定 0
+uniform float uSoft;
+uniform float uFrost;    // v5 固定 0
 uniform float uOpacity;
 
 uniform sampler2D uBg;
@@ -637,6 +653,22 @@ vec3 samp(vec2 screenPx, float lod){
   return textureLod(uBg, uv, lod).rgb;
 }
 
+// 磨砂用：hash / 值噪声（贴玻璃表面，不随时间闪烁）
+float hash21(vec2 p){
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
 void main(){
   vec2 p = vLocal;
   vec2 nrm;
@@ -644,14 +676,22 @@ void main(){
   float cov = sat(dist + 0.5);
   if (cov <= 0.0) discard;
 
-  float band = 10.0 + uRefract * 20.0;
-  float peak = 4.0 + uRefract * 8.0;
-  float edgeT = sat(1.0 - dist / band);
-  float disp = peak * pow(edgeT, 2.0);
+  float soft = clamp(uSoft + uRefract * 0.12, 0.0, 1.0);   // 强度越高，自动再软一档
+  float scale = uSize.y / 440.0;
 
-  // 高度场 → 法线（只用近边 zR 内的区域）
-  float zR = 16.0 + uRefract * 30.0;
-  float e = 2.0;
+  // 软透镜带：宽度随强度/柔和度增加、峰值封顶 —— 越强只是更宽更厚，不是更硬
+  float band = (12.0 + uRefract * 20.0) * (1.0 + soft * 0.50);
+  float peak = uRefract * 12.0 * (1.0 - soft * 0.18);   // 0 = 不折射
+  float t = clamp(dist / band, 0.0, 1.0);
+
+  // 余弦钟形：外缘=1、带内=0，两端一阶导都为 0
+  // （pow(edgeT,2) 在边缘会留下硬折，正是"锐利"的来源之一）
+  float bell = 0.5 + 0.5 * cos(t * 3.14159265);
+  float disp = peak * bell;
+
+  // 高度场 → 法线；柔和度越高，差分步长越大（法线越平滑）
+  float zR = (12.0 + uRefract * 24.0) * (1.0 + soft * 0.45);
+  float e = mix(2.0, 5.0, soft);
   vec2 tmp;
   float dR = edge(p + vec2(e, 0.0), tmp);
   float dL = edge(p - vec2(e, 0.0), tmp);
@@ -661,85 +701,123 @@ void main(){
   vec3 N = normalize(vec3(-grad, 1.0));
 
   vec2 screen = uOrigin + p;
-  // 向内采样（与 Avenra/ybouane 一致）：边缘把玻璃内部的内容"拉"出来，
-  // 而不是把外面一大条挤进带内（后者会糊成竖条）。
+  // 向内采样 + 全画面轻微放大：整块玻璃都有"透镜"，不是只有边缘
   vec2 refr = -N.xy * disp;
+  refr += (uSize * 0.5 - p) * 0.010 * uRefract;
+
+  float frost = clamp(uFrost, 0.0, 1.0);
 
   vec3 col;
   if (uMode > 0.5){
-    // ---- 参考：模糊 + 折射 + 色散 + 边缘锐化 ----
-    vec2 caD = N.xy * uChroma * 8.0 * (0.2 + 0.8 * edgeT);
-    float lod = uBlur * 4.6;
+    // ---- 参考：模糊 + 软边（uRefract / uChroma / uFrost 固定 0；代码保留以便回退）----
+    // 磨砂微扰：像素级抖动 + 低频"橘皮"起伏（贴玻璃表面，不随时间闪烁）
+    // gp 按面板高度归一：收起时不把颗粒拉粗
+    vec2 gp = p * (440.0 / max(uSize.y, 1.0));
+    vec2 jit = vec2(hash21(floor(gp * 0.9)), hash21(floor(gp * 0.9) + 17.3)) - 0.5;
+    vec2 peel = vec2(vnoise(gp * 0.085 + 3.1), vnoise(gp * 0.085 + 7.7)) - 0.5;
+    vec2 base = screen + refr + jit * (1.6 * frost) + peel * (3.5 * frost);
+
+    vec2 caD = N.xy * uChroma * 8.0 * bell;
+    float lod = uBlur * 4.6 + soft * 0.9 + frost * 0.45;
     vec3 sharp = vec3(
-      samp(screen + refr + caD, 0.0).r,
-      samp(screen + refr,       0.0).g,
-      samp(screen + refr - caD, 0.0).b
+      samp(base + caD, 0.0).r,
+      samp(base,       0.0).g,
+      samp(base - caD, 0.0).b
     );
     vec3 blur = vec3(
-      samp(screen + refr + caD, lod).r,
-      samp(screen + refr,       lod).g,
-      samp(screen + refr - caD, lod).b
+      samp(base + caD, lod).r,
+      samp(base,       lod).g,
+      samp(base - caD, lod).b
     );
-    float edgeMix = 1.0 - 0.70 * edgeT;   // 边缘偏锐：让"线被掰弯"看得见
+    // 边缘锐度由「边缘柔和」控制：soft=0 → 22% 锐，soft=1 → 84% 模糊
+    float keepSharp = mix(0.78, 0.16, soft);
+    float edgeMix = mix(keepSharp, 1.0, smoothstep(0.0, 1.0, t));
     col = mix(sharp, blur, edgeMix);
+
+    // 粗糙扩散（4 次旋转采样）+ 双尺度颗粒：磨砂面不是"干净的高斯"
+    if (frost > 0.001){
+      float ang = hash21(floor(gp * 0.37)) * 6.2831853;
+      float r = 1.2 + frost * 5.5;
+      vec2 t1 = vec2(cos(ang), sin(ang)) * r;
+      vec2 t2 = vec2(-sin(ang), cos(ang)) * r;
+      vec3 diff = (samp(base + t1, lod) + samp(base - t1, lod)
+                 + samp(base + t2, lod) + samp(base - t2, lod)) * 0.25;
+      col = mix(col, diff, frost * 0.65);
+
+      // 三档值噪声：细颗粒 + 中频磨砂 + 低频云斑，避免"电视雪花"
+      float body = smoothstep(0.0, 0.55, t);   // 边光保持干净，磨砂集中在玻璃体
+      float tex = vnoise(gp * 0.55) * 0.6
+                + vnoise(gp * 0.18) * 0.3
+                + vnoise(gp * 0.05) * 0.1;
+      col *= 1.0 + (tex - 0.5) * 0.26 * frost * body;
+      col = mix(col, vec3(0.94, 0.96, 0.99), 0.045 * frost);
+    }
   } else {
     // ---- 当前：没有背景像素，只有中性底色（靠 alpha 透桌面）----
     col = TINT_BASE;
   }
 
-  // 饱和 / 提亮（参考略提饱和，保证背景可读）
+  // 饱和 / 提亮（frost 固定 0，磨砂分支不执行）
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(vec3(lum), col, (uMode > 0.5) ? 1.08 : 1.12);
+  float satRef = 1.08 - frost * 0.22;
+  col = mix(vec3(lum), col, (uMode > 0.5) ? satRef : 1.12);
   col *= (uMode > 0.5) ? 1.00 : 1.02;
 
   // 白纱 + 冷偏移：参考更薄（否则背景被洗成奶白）
   float vT = p.y / uSize.y;
-  float vTop = (uMode > 0.5) ? 0.050 : 0.090;
-  float vBot = (uMode > 0.5) ? 0.022 : 0.040;
+  float vTop = (uMode > 0.5) ? 0.045 : 0.090;
+  float vBot = (uMode > 0.5) ? 0.018 : 0.040;
   col = mix(col, vec3(1.0), mix(vTop, vBot, vT));
   col = mix(col, vec3(0.80, 0.87, 1.0), (uMode > 0.5) ? 0.020 : 0.035);
 
-  // 内阴影：底缘最重
-  float innerH = max(1.0, 14.0 * uSize.y / 440.0);
-  float sh = sat(1.0 - dist / innerH); sh *= sh;
+  // 内阴影：底缘最重（smoothstep，避免内圈硬边）
+  float innerH = max(1.0, 15.0 * scale);
+  float sh = 1.0 - smoothstep(0.0, innerH, dist);
   float down = sat(nrm.y);
-  col *= 1.0 - 0.16 * sh * (0.25 + 0.75 * down);
+  col *= 1.0 - 0.14 * sh * (0.20 + 0.80 * down);
 
-  // 内侧柔光（光来自左上）
+  // 内侧柔光（更宽、更淡）
   float rad = radians(-135.0);
   vec2 L = vec2(cos(rad), sin(rad));
   float ndl = sat(dot(nrm, L));
-  float glowW = max(1.0, 5.0 * uSize.y / 440.0);
-  float gl = sat(1.0 - dist / glowW); gl *= gl;
-  col = mix(col, vec3(1.0), 0.10 * gl * ndl);
+  float glowW = max(1.0, 7.0 * scale);
+  float gl = 1.0 - smoothstep(0.0, glowW, dist);
+  col = mix(col, vec3(1.0), 0.07 * gl * ndl);
 
-  // 镜面环：随法线变化（左上亮、右下弱）
-  float rimPx = max(1.2, 1.8 * uSize.y / 440.0);
-  float dir = 0.10 + 0.90 * pow(ndl, 1.6);
-  float bandMask = sat(1.0 - abs(dist - rimPx * 0.45) / (rimPx * 1.35));
-  float catchEdge = sat(1.0 - abs(dist) / (rimPx * 0.9));
-  float rimA = sat((0.06 + (0.85 - 0.06) * dir) * bandMask + 0.22 * catchEdge);
-  col = mix(col, vec3(1.0), rimA * 0.95);
+  // 镜面环：内移 + 更宽 + 更低峰值（软边光，不是 1px 亮线）
+  float rimPx = max(1.4, (1.9 + soft * 0.9) * scale);
+  float dir = 0.06 + 0.94 * pow(ndl, 1.25);
+  float rimMask = smoothstep(0.0, rimPx * 0.65, dist)
+                * (1.0 - smoothstep(rimPx * 0.65, rimPx * 2.6, dist));
+  float catchEdge = 1.0 - smoothstep(0.0, rimPx * 1.0, abs(dist));
+  float rimGain = mix(1.0, 0.76, soft);
+  float rimA = sat((0.06 + 0.74 * dir) * rimMask * rimGain
+                 + 0.12 * catchEdge * (1.0 - soft * 0.35));
+  col = mix(col, vec3(1.0), rimA);
 
-  // 菲涅尔 + 多光源高光（仅参考）
+  // 菲涅尔 + 更宽的多光源高光 + 顶部柔和面光（仅参考）
   if (uMode > 0.5){
     vec3 V = vec3(0.0, 0.0, 1.0);
     vec3 L1 = normalize(vec3(0.40, 0.70, 1.0));
     vec3 L2 = normalize(vec3(-0.30, -0.50, 1.0));
     vec3 L3 = normalize(vec3(0.10, 0.30, 1.0));
     vec3 L4 = normalize(vec3(0.00, 0.90, 0.40));
-    float sp1 = pow(max(dot(N, normalize(L1 + V)), 0.0), 90.0);
-    float sp2 = pow(max(dot(N, normalize(L2 + V)), 0.0), 50.0) * 0.30;
-    float spB = pow(max(dot(N, L3), 0.0), 6.0) * 0.10;
-    float sp4 = pow(max(dot(N, normalize(L4 + V)), 0.0), 120.0) * 0.55;
-    col += vec3((sp1 + sp2 + spB + sp4) * 0.55);
+    float sp1 = pow(max(dot(N, normalize(L1 + V)), 0.0), 36.0) * 0.35;
+    float sp2 = pow(max(dot(N, normalize(L2 + V)), 0.0), 14.0) * 0.18;
+    float spB = pow(max(dot(N, L3), 0.0), 5.0) * 0.06;
+    float sp4 = pow(max(dot(N, normalize(L4 + V)), 0.0), 48.0) * 0.28;
+    col += vec3((sp1 + sp2 + spB + sp4) * 0.50);
 
-    float fres = pow(1.0 - abs(N.z), 4.0) * 0.60;
-    col = mix(col, vec3(1.0), fres * 0.18);
-    col += vec3(fres * 0.05);
+    float fres = pow(1.0 - abs(N.z), 3.0) * 0.55;
+    col = mix(col, vec3(1.0), fres * 0.12);
+
+    // 顶部柔和面高光（椭圆，不是线性渐变）
+    vec2 sc = (p - vec2(uSize.x * 0.32, uSize.y * 0.10)) / vec2(uSize.x * 0.55, uSize.y * 0.34);
+    float sheen = 1.0 - smoothstep(0.0, 1.0, length(sc));
+    col = mix(col, vec3(1.0), sheen * 0.055);
   }
 
-  float a0 = (uMode > 0.5) ? uOpacity : 0.42;
+  float a0 = (uMode > 0.5) ? min(1.0, uOpacity + uFrost * 0.04) : 0.42;
   float a = cov * (a0 + (1.0 - a0) * rimA);
   col = clamp(col, 0.0, 1.0);
   outColor = vec4(col * a, a);   // 预乘
@@ -786,6 +864,8 @@ void main(){
     loc.refract = gl.getUniformLocation(p, 'uRefract');
     loc.blur = gl.getUniformLocation(p, 'uBlur');
     loc.chroma = gl.getUniformLocation(p, 'uChroma');
+    loc.soft = gl.getUniformLocation(p, 'uSoft');
+    loc.frost = gl.getUniformLocation(p, 'uFrost');
     loc.opacity = gl.getUniformLocation(p, 'uOpacity');
     loc.bg = gl.getUniformLocation(p, 'uBg');
 
@@ -890,6 +970,8 @@ void main(){
     gl.uniform1f(loc.refract, state.refract);
     gl.uniform1f(loc.blur, state.blur);
     gl.uniform1f(loc.chroma, state.chroma);
+    gl.uniform1f(loc.soft, state.soft);
+    gl.uniform1f(loc.frost, state.frost);
     gl.uniform1f(loc.opacity, state.opacity);
 
     const rects = computeLayout(now);
@@ -943,14 +1025,12 @@ void main(){
   }
 
   function syncSliders(){
-    $('#sRefract').value = Math.round(state.refract*100);
     $('#sBlur').value = Math.round(state.blur*100);
     $('#sOpacity').value = Math.round(state.opacity*100);
-    $('#sChroma').value = Math.round(state.chroma*100);
-    $('#vRefract').textContent = $('#sRefract').value;
+    $('#sSoft').value = Math.round(state.soft*100);
     $('#vBlur').textContent = $('#sBlur').value;
     $('#vOpacity').textContent = $('#sOpacity').value;
-    $('#vChroma').textContent = $('#sChroma').value;
+    $('#vSoft').textContent = $('#sSoft').value;
   }
 
   $('#segMode').addEventListener('click', e => {
@@ -959,17 +1039,16 @@ void main(){
   $('#segWall').addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return; setWall(b.dataset.w);
   });
-  $('#sRefract').addEventListener('input', e => { state.refract = +e.target.value/100; $('#vRefract').textContent = e.target.value; });
   $('#sBlur').addEventListener('input', e => { state.blur = +e.target.value/100; $('#vBlur').textContent = e.target.value; });
   $('#sOpacity').addEventListener('input', e => { state.opacity = +e.target.value/100; $('#vOpacity').textContent = e.target.value; });
-  $('#sChroma').addEventListener('input', e => { state.chroma = +e.target.value/100; $('#vChroma').textContent = e.target.value; });
+  $('#sSoft').addEventListener('input', e => { state.soft = +e.target.value/100; $('#vSoft').textContent = e.target.value; });
   $('#btnOpen').addEventListener('click', () => setOpen(!state.open));
   $('#hudToggle').addEventListener('click', () => document.body.classList.toggle('hud-open'));
 
   const PRESETS = {
-    restraint: { refract:.35, blur:.30, opacity:.85, chroma:.12 },
-    standard:  { refract:.78, blur:.45, opacity:.90, chroma:.20 },
-    vivid:     { refract:.95, blur:.65, opacity:.96, chroma:.50 }
+    restraint: { blur:.30, opacity:.85, soft:.80 },
+    standard:  { blur:.45, opacity:.90, soft:.65 },
+    vivid:     { blur:.65, opacity:.96, soft:.50 }
   };
   document.querySelectorAll('.prow button').forEach(b => {
     b.addEventListener('click', () => {
@@ -1001,7 +1080,7 @@ void main(){
     if (['compare','current','reference'].includes(q.get('mode'))) state.mode = q.get('mode');
     if (['dark','light'].includes(q.get('wall'))) state.wall = q.get('wall');
     if (q.get('open') === '0') state.open = false;
-    ['refract','blur','opacity','chroma'].forEach(k => {
+    ['blur','opacity','soft'].forEach(k => {
       if (q.has(k)) state[k] = clamp(parseFloat(q.get(k))/100, 0, 1);
     });
     if (location.hash.includes('light')) state.wall = 'light';
