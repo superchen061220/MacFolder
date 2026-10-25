@@ -2770,3 +2770,35 @@ UI-v8 §11.2：**展开时立刻枚举一次 + 每 2s 轮询；静止（收起�
 > **仍然留档的 P3（未在本轮修）**：`CaptureReadPixel` 无边界参数、`/analyze` 的
 > `CoInitializeEx`/`Log::ReadFile` 返回值、`FolderWindow` 依赖显式 `Destroy`（已加析构兜底）、
 > 网络路径的图标/存在性探测已改为跳过（避免 UI 卡死；代价是网络项可能沿用旧状态）。
+
+---
+
+## 82. 2026-10-25 液态玻璃方向同步（C1 快照 / WinUI 3 Acrylic）
+
+### 82.1 C1 桌面宿主快照（`5537531`）
+
+- 探针 `--probe-desktop-snapshot`：`PrintWindow(Progman, PW_RENDERFULLCONTENT)` 拿到壁纸+图标，
+  1920×1200、非黑 **996/1000**、平均亮度 **178**；owner=Progman 的品红标记窗在快照里 **0** 像素，
+  同帧 BitBlt **33600** 像素 ⇒ 不设 WDA 也不会把本窗口拍进去。
+- **用户否决**：快照是静态帧，不是“实时知道玻璃后面”；探针保留为能力证据，**不接入产品**。
+- 证据：[C1-desktop-snapshot-20261025](evidence/C1-desktop-snapshot-20261025.md)。
+
+### 82.2 WinUI 3 + `DesktopAcrylicBackdrop`（`53fd23a`）
+
+- 系统 Acrylic 实测：窗口后放黑白斜条纹 → 窗口内实时平均成灰；换红窗 → 窗口内呈红；
+  **无抓屏、无 WDA、普通屏幕抓取可见**。
+- **完全无边框会失效**：`OverlappedPresenter.SetBorderAndTitleBar(false,false)` 时 Acrylic 退回纯色。
+- **近无边框可用**：保留 DWM 框架、去掉标题栏，再用 `DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE`
+  隐藏边框；Acrylic 仍生效，截图里无标题栏/边框。
+- **取舍**：系统 Acrylic 是磨砂，不是 v5 的软边/折射/色散；v5 预览保留为参照。
+- 证据：[design/winui-acrylic-spike/README](../design/winui-acrylic-spike/README.md)。
+
+### 82.3 未闭合
+
+| 编号 | 级别 | 位置 | 问题 | 现状 / 下一步 |
+|---|---|---|---|---|
+| **KI-226** | P1（架构/观感） | WinUI 3 探针 | 完全无边框会让 Acrylic 退回纯色；当前只能“保留 DWM 框架 + 隐藏边框”近无边框；`owner=Progman` 桌面层语义未测；默认 Acrylic tint 偏深 | 垂直切片先测 owner=Progman；更透需 `DesktopAcrylicController` 自定义 tint；不接受近无边框则需另找方案 |
+| **KI-227** | P1（文档/契约） | docs | 设计 v6 / UI v8+v9 **只描述 Win32**；WinUI 3 的 UI 规格尚未立项；D75 已定方向但未开工 | 先新建 WinUI 3 UI 规格版本（面板/软边/内容/动画），再做垂直切片；**未立项前不得按旧 UI 文档写 WinUI 代码** |
+
+> **范围口径**：D74 仍有效（WinUI 3 也不设 WDA）；D75 只改“框架与背景源”，不改变“截图可见”的硬约束。
+
