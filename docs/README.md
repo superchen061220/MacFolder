@@ -1,6 +1,6 @@
 # docs/ 索引 —— 哪份是现行、哪份是历史
 
-> **本文用途**：`docs/` 下平铺了 **22 份 `.md`（含本索引）**、`evidence/` 下 **21 个证据子目录 + 顶层 581 个文件**（计数为 2026-10-25 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
+> **本文用途**：`docs/` 下平铺了 **22 份 `.md`（含本索引）**、`evidence/` 下 **21 个证据子目录 + 顶层 582 个文件**（计数为 2026-10-25 实测，命令见下）。新会话（或隔一阵子回来）不必再靠猜。
 > **计数怎么复核**：`(Get-ChildItem docs -Filter *.md).Count` · `(Get-ChildItem docs\evidence -Directory).Count` · `(Get-ChildItem docs\evidence -File).Count`。
 > **维护规则**：**每次升版/新增文档时同步本文件**（与 [批次计划-v8 §F.1](MacFolder-工作流程与批次计划-v8.md) 的"改版新建文件"规则配套）。
 > **最后同步**：2026-10-25（**代码审查修复轮 / D74**）：逐条修复审查发现的 **P1 拖入串窗 / 占位漂移 / 线程生命周期**、**多文件夹桥**、**配置/JSON/路径安全**、**OleDrop 边界**、**GDI/句柄/图标/撤销备份泄漏**、**Capture 忙等 / 单实例管道 / DComp / Glass / Renderer**；新增 **D74**（任何截图/录屏必须可见：移除全部 WDA，产品停止读屏背板，玻璃退回 `hasBg=false`）；known-issues 追加 **§81 / KI-217…224**；门禁 **68/149/288/71/34/39/68/57/19/38/23 全绿**（widget/settings 新增 `WDA_NONE`；drop 新增多窗口隔离/路径安全；config 新增极端 number/既有备份）。
@@ -116,6 +116,7 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 | `B6-*` / `B6b-*` | **B6 持久化与多文件夹（2026-10-21）**：`B6-gates-*`（八支门禁）· `B6-gate0-*`（三支 break 均 exit=2）· `B6-bench-*`（A4 两工况）· `B6-recheck-*`（独立复检的破坏覆盖）。**B6b 设置面板（2026-10-21）**：`B6b-gates-*`（九支门禁 + settings-break，全绿）· `B6b-test-settings-*`（判定表 57/0，含 2 条接线层断言）· `B6b-settings-{96,144}dpi.png`（面板自证图）· `B6b-gate0-dispatch-*`（删 `case kPanelMenuSettings` ⇒ 报红 → 还原 + 重编 ⇒ 回绿；含"Copy-Item 旧 mtime 漏编"的留痕）· `B6b-bench-*`（A4 复测）· `B6b-build-warnings-*`（门禁 #1：全清重建 0 warning / 0 error） |
 | `B5-*` | **B5 · 拖放与排序（2026-10-17）**：`B5-recheck-breaks-*`（**独立复检的破坏点覆盖**：6 个破坏点各自被指定门禁抓到 + 还原后回绿 = PROOF PASS）；门禁逐轮日志沿用 `ANIM-scale-gate-b5*` 前缀 |
 | `shots` | B1 验收截图（部分因环境限制如实 SKIP） |
+| `D74-visible-20261025-live-glass.png` | **D74 可见性实拍（2026-10-25）**：`--dump-widget` 先显示窗口再 BitBlt，面板出现在截图里（证明产品未使用 `WDA_EXCLUDEFROMCAPTURE`）；该图也用于回归“窗口能被抓屏拍到” |
 | `AUDIT-ui-20261022` | **UI/动画实机审计（2026-10-22）**：`live/` 抓帧 · `dump/` · `layout/` · `material/` · `settings/` · `widget/` · `render/` 七组判定与截图；结论见 [UI 与动画审计](MacFolder-UI与动画审计-20261022-v1.md) |
 | `B4k-align` | **B4k 桌面网格对齐（2026-10-15）**：`grid-overlay`（真渲染帧叠桌面格线）· `desktop-physical` · `before-block-at-cell-topleft` |
 | `B7c-morph-*` | **B7c 形变模型对照（2026-10-15）**：`B7c-morph-scale-models`（三种缩放模型）· `B7c-morph-container`（容器 vs 内容）· `B7c-morph-single-content`（单趟内容）逐 progress 出图 |
