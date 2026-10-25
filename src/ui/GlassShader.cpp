@@ -141,14 +141,21 @@ float RimAlphaAt(const PlateSpec& spec, float nx, float ny, float distanceToEdge
   const float ndl = Clamp01(nx * lx + ny * ly);
   const float dir = sp.ambient + (1.0f - sp.ambient) * std::pow(ndl, 1.6f);
 
-  // 环带：贴在轮廓内侧一窄条（rimDip 的宽度）
-  const float rimW = std::max(0.6f, sp.rimDip * spec.scale);
-  float band = 1.0f - std::fabs(distanceToEdge - rimW * 0.45f) / (rimW * 1.35f);
-  band = Clamp01(band);
-  // 轮廓最外一丝"接光"：无论朝向都有一点（否则某些角度整圈断掉，看着像缺口）
-  const float catchEdge = Clamp01(1.0f - std::fabs(distanceToEdge) / (rimW * 0.9f));
+  // 环带：v5 软边（2026-10-25 用户「优化边缘质感」）——
+  //   原来是 ±1.35×rimW 的三角带 + 外侧 0.22 硬接光，实拍是一条硬白描边；
+  //   改为宽 smoothstep 带，峰值不变、边缘过渡拉到 ~2.6×rimW。
+  const float rimW = std::max(2.4f, sp.rimDip * spec.scale * 1.35f);
+  auto smooth = [](float a, float b, float x) {
+    const float t = Clamp01((x - a) / (b - a));
+    return t * t * (3.0f - 2.0f * t);
+  };
+  const float inner = smooth(0.0f, rimW * 0.50f, distanceToEdge);
+  const float outer = 1.0f - smooth(rimW * 0.50f, rimW * 2.60f, distanceToEdge);
+  const float band = inner * outer;
+  // 轮廓最外一丝"接光"：保留，但压低成柔光，不再是 1px 白线
+  const float catchEdge = 1.0f - smooth(0.0f, rimW * 1.10f, std::fabs(distanceToEdge));
   const float amp = sp.rimFloor + (sp.rimStrength - sp.rimFloor) * dir;
-  return Clamp01(amp * band + 0.22f * catchEdge);
+  return Clamp01(amp * band + 0.10f * catchEdge);
 }
 
 bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uint8_t>* out) {
@@ -184,7 +191,8 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
     for (int xx = 0; xx < w; ++xx) {
       const float x = (float)xx + 0.5f;
       const Edge e = EdgeAt(spec, x, y);
-      const float cov = Clamp01(e.dist + 0.5f);
+      // 2026-10-25：轮廓抗锯齿从 1px 线性放宽到 1.5px，圆角不再有台阶。
+      const float cov = Clamp01((e.dist + 0.75f) / 1.5f);
       if (cov <= 0.0f) continue;   // 轮廓外：保持全透明
 
       // ---- 1. 采样（透镜位移 + 色散）----
