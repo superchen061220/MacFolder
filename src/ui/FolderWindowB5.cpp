@@ -266,6 +266,17 @@ std::wstring FolderWindow::CopyIntoOwnedBlocking(const std::wstring& sourcePath,
 }
 
 void FolderWindow::PumpDropCompletions() {
+  // 2026-10-25（P2 收尾）：把已经结束的复制线程 join 掉并移除，避免长期运行/多次拖入
+  //   累积线程句柄（线程对象 joinable 不会自动释放 OS 句柄）。
+  for (auto it = copyThreads_.begin(); it != copyThreads_.end();) {
+    if (it->joinable() &&
+        WaitForSingleObject((HANDLE)it->native_handle(), 0) == WAIT_OBJECT_0) {
+      it->join();
+      it = copyThreads_.erase(it);
+    } else {
+      ++it;
+    }
+  }
   std::vector<std::pair<uint64_t, std::wstring>> done;
   {
     const auto sink = copySink_;
