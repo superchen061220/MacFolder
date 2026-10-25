@@ -1,9 +1,14 @@
 #include "b5/ItemModel.h"
 
+#include <shlwapi.h>
+#include <windows.h>
+
 #include <algorithm>
 #include <filesystem>
 
 #include "common/Util.h"
+
+#pragma comment(lib, "shlwapi.lib")
 
 namespace mf::b5 {
 namespace {
@@ -155,6 +160,9 @@ void ToConfig(const std::vector<Item>& items, FolderConfig* cfg) {
 void RefreshMissing(std::vector<Item>* items) {
   if (!items) return;
   for (auto& e : *items) {
+    // 2026-10-25（P2）：网络路径的 GetFileAttributes 可能阻塞数秒；UI 线程刷新
+    //   面板时不能把整个窗口卡住。网络项沿用上一次状态（不做同步探测）。
+    if (PathIsNetworkPathW(e.path.c_str())) continue;
     const DWORD a = GetFileAttributesW(e.path.c_str());
     e.missing = (a == INVALID_FILE_ATTRIBUTES);
   }

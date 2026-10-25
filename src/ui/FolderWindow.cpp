@@ -349,6 +349,7 @@ void FolderWindow::Destroy() {
   ownedBackups_.clear();
   StopProcessPolling();    // B7b-3：先摘轮询定时器（窗口销毁后 KillTimer 仍可用，但没必要留）
   StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
+  capture_ = nullptr;      // 2026-10-25：析构期不再持有可能先被销毁的 CaptureService
 
   if (hwnd_) {
     // ---- B7c 热点③：GDI 资源必须在窗口**销毁之前**释放 ----

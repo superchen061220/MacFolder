@@ -845,6 +845,13 @@ bool CaptureService::BenchRegion(const RECT& regionPx, int iterations,
             }
           }
           o1->Release();
+          // 2026-10-25（P3）：这个 output 失败时释放设备，避免下一次循环 D3D11CreateDevice
+          //   覆盖 dev/ctx 造成泄漏。
+          if (!found) {
+            if (dup) { dup->Release(); dup = nullptr; }
+            if (ctx) { ctx->Release(); ctx = nullptr; }
+            if (dev) { dev->Release(); dev = nullptr; }
+          }
         }
       }
       output->Release();

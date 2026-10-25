@@ -917,7 +917,12 @@ void SettingsWindow::Paint() {
     }
   }
 
-  impl_->rt->EndDraw();
+  const HRESULT endHr = impl_->rt->EndDraw();
+  if (FAILED(endHr)) {
+    // 2026-10-25（P3）：设备丢失/绘制失败不能静默 UpdateLayered 旧内容。
+    Log::Warn(L"SettingsWindow: EndDraw 失败 " + HrText(endHr));
+    return;
+  }
   if (hwnd_) UpdateLayered();
 }
 

@@ -146,6 +146,14 @@ IconResult IconService::GetPng(const std::wstring& path, int dim) {
   IconResult r;
   double t0 = NowMs();
 
+  // 2026-10-25（P2）：网络路径的 GetFileAttributes/GetImage 可能把 UI 卡住数秒；
+  //   产品不在 UI 线程上对网络项做同步 shell 提取（先显示占用位，等用户本地点开）。
+  if (PathIsNetworkPathW(path.c_str())) {
+    r.ms = NowMs() - t0;
+    Log::Warn(L"IconService: 跳过网络路径图标提取（避免 UI 阻塞）: " + path);
+    return r;
+  }
+
   // 设计-v4 §7.2 的键式：路径 + mtime + size + 目标 .lnk 的 mtime。
   // KI-066：原实现只有"路径 + dim + 自身 mtime"，目标换图标不会失效。
   long long lnkTargetMtime = 0;

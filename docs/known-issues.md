@@ -2746,3 +2746,26 @@ UI-v8 §11.2：**展开时立刻枚举一次 + 每 2s 轮询；静止（收起�
 而报红**一次**；紧接着复跑两轮都是 19/0 全绿。这与 KI-192 同族（杀点/时序类的阈值判据），
 **不是 F7 引入**（F7 的轮询只在展开态挂，且 `--save-loop` 子进程不进窗口路径）。
 如实登记，不为了让门禁变绿去下调阈值。
+
+---
+
+## 81. 2026-10-25 代码审查修复轮（P1/P2 已修；P3 部分留档）
+
+审查方法：全量读产品代码 + MSVC `/analyze`（`build-analyze`，42 条 warning，产品侧 4 条）
++ 对每个候选回查调用链与已知缺陷。修复后 11 支门禁 **68 / 149 / 288 / 71 / 34 / 39 / 68 / 57 / 19 / 38 / 23**
+全绿（widget/settings 新增 D74 断言；drop 新增多窗口隔离/路径安全；config 新增极端 number/既有备份）。
+
+| 编号 | 级别 | 位置 | 缺陷 | 处置 |
+|---|---|---|---|---|
+| **KI-217** | P1（数据串窗） | `FolderWindowB5.cpp` | 多文件夹共用进程级 `g_copyDone`；A 窗口会把 B 的复制结果按 B 的下标写进 A 的 model 并落盘 | 改为每窗口 `PendingCopySink`（shared_ptr，worker 不持有窗口）；`--test-drop` 新增双窗口隔离 3 条 |
+| **KI-218** | P1（数据错位） | `FolderWindowB5.cpp` | 占位用数组下标定位；复制期间删除/排序/失败会让结果写到别的条目 | `Item::placeholderId` 稳定身份；完成结果按 id 找回，删除的占位直接丢弃；不再调整全局下标 |
+| **KI-219** | P1/P2（生命周期） | `FolderWindowB5.cpp` / `FolderWindow.cpp` | 复制线程 `detach()` 且捕获 `this`；`g_bridgeForWindow` 多文件夹时删错桥/泄漏 | 线程由窗口持有，`Destroy` 先 `alive=false` 再 join；桥改为窗口成员；`~FolderWindow` 调幂等 `Destroy` |
+| **KI-220** | P2（用户要求） | `FolderWindow.cpp` / `SettingsWindow.cpp` / `ProbeDump.cpp` | 挂件/设置窗使用 `WDA_EXCLUDEFROMCAPTURE`，用户截图/录屏里窗口消失 | **D74**：移除全部 WDA；产品停止读屏背板（`StartBackdropCapture` 全模式短路）；新增 `WDA_NONE` 门禁 |
+| **KI-221** | P2（数据/安全） | `Json.*` / `ConfigStore.*` / `ItemModel.*` | JSON 超大数转 `long long` UB；`IsUnderRoot` 字符串前缀可被 `..` 穿透；folder id 可含路径分隔符；已有 `.bak-v1` 会永久阻止迁移；`migratedFromV2_` 不复位 | `AsInt/Dump` 先 clamp/isfinite；路径 `lexically_normal` + id 字符校验；迁移备份改名继续；Load 开头复位；新增 S3b/S4c/路径安全断言 |
+| **KI-222** | P2（越界读） | `OleDrop.cpp` | `CF_HDROP` 用 `std::wstring(p+i)` 无界扫描，畸形数据可越过 HGLOBAL | 按 `GlobalSize` 有界找终止符、要求双空结尾、校验 `pFiles` 对齐；畸形数据拒绝 |
+| **KI-223** | P2（泄漏） | `SettingsWindow.cpp` / `IconService.cpp` / `main.cpp` / `FolderWindowB5.cpp` | 设置窗删除仍被选中的位图；PNG 半成品被当缓存；启动进程句柄泄漏；撤销备份永久滞留/恢复覆盖新文件 | 删位图前选回旧对象；PNG `.tmp` 原子改名 + 非空命中；启动后 `CloseHandle(r.process)`；备份唯一名 + Destroy 清理 + 目标存在拒绝覆盖 |
+| **KI-224** | P2/P3（运行时） | `CaptureService.cpp` / `SingleInstance.cpp` / `CompositionHost.cpp` / `GlassShader.cpp` / `Renderer.cpp` | 无 duplication 时 busy loop；overlapped 管道用 NULL OVERLAPPED 且 StopServer 可挂死；DComp surface 固定 1024/失败不 EndDraw；CPU 玻璃负通道未下钳；WIC 回读未校验 stride | 20ms 退避；管道改 OVERLAPPED 读 + 可打断；surface 至少 1024 且按内容扩大 + 失败 EndDraw；双端 clamp；回读守卫 |
+
+> **仍然留档的 P3（未在本轮修）**：`CaptureReadPixel` 无边界参数、`/analyze` 的
+> `CoInitializeEx`/`Log::ReadFile` 返回值、`FolderWindow` 依赖显式 `Destroy`（已加析构兜底）、
+> 网络路径的图标/存在性探测已改为跳过（避免 UI 卡死；代价是网络项可能沿用旧状态）。
