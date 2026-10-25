@@ -313,12 +313,9 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   // B7b-1（2026-10-24）：主题 —— settings.theme 此前"写而不读"，本轮转成消费方。
   //   auto 由窗口侧读系统 AppsUseLightTheme 解析（Theme.cpp 保持零 Windows 依赖）。
   widget->SetThemeMode(app->store.cfg.settings.theme);
-  // 2026-10-22：**已删除 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`**。
-  //   它原本只为 B7a-2 的抓帧自反馈存在（防止抓桌面时把自己抓进去），而 D63 之后
-  //   产品**不再读桌面像素**（`StartBackdropCapture` 直接 return）⇒ 这个排除**没有消费方**。
-  //   副作用还很大：用户的截图工具 / 录屏 / 远程桌面里，挂件会整块消失（本机实测：
-  //   屏幕抓帧对该窗口 A/B 恒等、一个像素都拍不到），自动化验证也因此瞎掉。
-  //   ⚠ 若将来恢复背景识别，再按"分层窗能否被 WDA 排除"的实测结论加回来，别顺手套上。
+  // 2026-10-25（D74）：任何窗口都不设 WDA；D74 同时停用产品读屏背板，
+  //   因此不存在“抓帧把自己拍进去”的自反馈。若将来恢复读屏，不能只加回 WDA ——
+  //   那会再次让窗口从用户截图/录屏里消失，必须先找到不依赖 WDA 的方案。
   if (!fc->positions.empty()) widget->RestorePosition(*fc);
 
   // 图标解析（全部文件夹共用一个 IconService）

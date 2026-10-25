@@ -88,9 +88,8 @@ int RunDumpWidget(const std::wstring& outDir) {
 
   // G4 验证：**实拍真实窗口**（GPU 玻璃 visual 只存在于实屏合成，RenderToSurface 不含）
   {
-    // G4 取证：WDA_EXCLUDEFROMCAPTURE 会让 BitBlt 抓屏剔除本窗口（订阅背板时设置的自排除）。
-    //   实拍前临时关掉，拍完恢复——否则拍到的是"窗口下面的桌面"而非窗口本身。
-    SetWindowDisplayAffinity(w.hwnd(), WDA_NONE);
+    // D74：产品不再设置 WDA；这里也**不要**再临时关闭/恢复自排除（否则本文件会
+    //   重新引入“某些状态下窗口拍不到”的副作用）。
     // 实拍前提顶：探针窗口无 TOPMOST，会被其他前台窗口盖住（实测拍到的是盖窗者）
     SetWindowPos(w.hwnd(), HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -118,7 +117,6 @@ int RunDumpWidget(const std::wstring& outDir) {
     ReleaseDC(nullptr, screen);
     // BitBlt 出的是不透明 BGRA（alpha=0）——补 alpha=255 后落盘
     for (size_t i = 3; i < sb.size(); i += 4) sb[i] = 255;
-    SetWindowDisplayAffinity(w.hwnd(), WDA_EXCLUDEFROMCAPTURE);   // 恢复自排除
     std::wstring se;
     if (mf::WriteBgraToPng(sb, cwx, cwy, dir + L"\\live-glass.png", &se)) {
       Log::Info(L"dump-widget: 实拍窗口 " + std::to_wstring(cwx) + L"x" + std::to_wstring(cwy) +

@@ -50,19 +50,20 @@ class FolderDropBridge final : public b5::DropHost {
   FolderWindow* w_ = nullptr;
 };
 
-FolderDropBridge* g_bridgeForWindow = nullptr;   // 单文件夹阶段只有一个窗口（B6 多文件夹时改成映射）
+// 2026-10-25（P1 修复）：桥改成 FolderWindow 成员（dropBridge_），不再有进程级单例。
+//   旧实现 g_bridgeForWindow 在第二个文件夹注册时被覆盖，销毁任意窗口又会 delete
+//   最后一个窗口的桥 —— 多文件夹下是 UAF + 泄漏。见 known-issues/本轮审查。
 
-// 后台复制的完成通知队列（唯一被 worker 写、UI 线程读的地方，故加锁）
-struct CopyResult {
-  int placeholder = -1;
-  std::wstring finalPath;   // 空 = 失败
-};
-std::mutex g_copyMutex;
-std::vector<CopyResult> g_copyDone;
+// 后台复制的完成通知队列：每个窗口一个 sink（shared_ptr），worker 只持有 sink，
+// **不持有 FolderWindow***。窗口销毁时先置 alive=false 再 join，避免回调摸到已析构对象。
+using CopySink = PendingCopySink;
 
-void PostCopyResult(int ph, const std::wstring& finalPath) {
-  std::lock_guard<std::mutex> lk(g_copyMutex);
-  g_copyDone.push_back(CopyResult{ph, finalPath});
+void PostCopyResult(const std::shared_ptr<CopySink>& sink, uint64_t placeholderId,
+                    const std::wstring& finalPath) {
+  if (!sink) return;
+  std::lock_guard<std::mutex> lk(sink->mu);
+  if (!sink->alive) return;
+  sink->done.emplace_back(placeholderId, finalPath);
 }
 
 // "是不是可执行文件"：只按后缀判（不查盘，避免 IO 时序影响判定）
@@ -198,34 +199,44 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
   // ---- A2：**先出占位条目**（≤300ms），复制在后台完成后替换 ----
   //   为什么不能同步复制完再建条目：几百 MB 的文档复制要数秒，那几秒里用户看不到任何反馈。
   int at = insertionIndex;
-  std::vector<int> placeholders;
+  std::vector<uint64_t> placeholderIds;
   for (const auto& p : accepted) {
     b5::Item ph;
     ph.path = p;           // 占位期间先指向源，图标能立刻出来
     ph.sourcePath = p;
     ph.missing = true;     // 占位：复制完成前不解锁"移除引用"的删文件逻辑
+    ph.placeholderId = nextPlaceholderId_++;
+    const uint64_t id = ph.placeholderId;
     int dest = (at < 0) ? (int)model_.size() : at;
     if (dest > (int)model_.size()) dest = (int)model_.size();
     model_.insert(model_.begin() + dest, std::move(ph));
-    placeholders.push_back(dest);
+    placeholderIds.push_back(id);
     ++at;
   }
   ApplyModelAndPersist(L"拖入占位条目");
 
-  // 后台复制：worker 只做文件 IO + 往队列里放结果，**不碰任何窗口状态**（纪律②）
+  // 后台复制：worker 只做文件 IO + 往**本窗口的** sink 里放结果，不碰任何窗口状态。
+  //   线程捕获的是 shared_ptr sink（不是 this）；Destroy 会 alive=false + join。
   const std::wstring ownedRoot = ownedRoot_;
-  std::thread([this, accepted, placeholders, ownedRoot]() {
-    for (size_t i = 0; i < accepted.size() && i < placeholders.size(); ++i) {
-      const std::wstring& src = accepted[i];
-      const b5::IngestAction act = b5::DecideIngest(src, false, false);
-      if (act != b5::IngestAction::CopyIntoOwned) {
-        // .exe：不复制实体，直接定稿（worker 只投递结果，定稿仍在 UI 线程做）
-        PostCopyResult(placeholders[i], src);
-        continue;
+  const auto sink = copySink_;
+  try {
+    copyThreads_.emplace_back([accepted, placeholderIds, ownedRoot, sink]() {
+      for (size_t i = 0; i < accepted.size() && i < placeholderIds.size(); ++i) {
+        const std::wstring& src = accepted[i];
+        const b5::IngestAction act = b5::DecideIngest(src, false, false);
+        if (act != b5::IngestAction::CopyIntoOwned) {
+          // .exe：不复制实体，直接定稿（worker 只投递结果，定稿仍在 UI 线程做）
+          PostCopyResult(sink, placeholderIds[i], src);
+          continue;
+        }
+        PostCopyResult(sink, placeholderIds[i], FolderWindow::CopyIntoOwnedBlocking(src, ownedRoot));
       }
-      PostCopyResult(placeholders[i], CopyIntoOwnedBlocking(src, ownedRoot));
-    }
-  }).detach();
+    });
+  } catch (...) {
+    // 线程建不起来：占位已经入表，保留并让用户在下次启动时看到（比静默丢条目好）
+    Log::Error(L"B5 拖入：后台复制线程创建失败，占位条目保留");
+    return false;
+  }
   return true;
 }
 
@@ -255,42 +266,52 @@ std::wstring FolderWindow::CopyIntoOwnedBlocking(const std::wstring& sourcePath,
 }
 
 void FolderWindow::PumpDropCompletions() {
-  std::vector<CopyResult> done;
+  std::vector<std::pair<uint64_t, std::wstring>> done;
   {
-    std::lock_guard<std::mutex> lk(g_copyMutex);
-    if (g_copyDone.empty()) return;
-    done.swap(g_copyDone);
+    const auto sink = copySink_;
+    if (!sink) return;
+    std::lock_guard<std::mutex> lk(sink->mu);
+    if (sink->done.empty()) return;
+    done.swap(sink->done);
   }
   bool changed = false;
   for (const auto& r : done) {
-    if (r.placeholder < 0 || r.placeholder >= (int)model_.size()) continue;
-    if (r.finalPath.empty()) {
-      Log::Error(L"B5 拖入失败，移除占位: " + model_[(size_t)r.placeholder].sourcePath);
-      model_.erase(model_.begin() + r.placeholder);
-      // 后续占位下标要整体前移一位（否则结果会错位到别的条目上）
-      {
-        std::lock_guard<std::mutex> lk(g_copyMutex);
-        for (auto& rest : done) {
-          if (rest.placeholder > r.placeholder) --rest.placeholder;
-        }
+    // 用稳定占位 id 找条目，**绝不用下标**：复制期间删除/排序会让下标漂移。
+    int idx = -1;
+    for (size_t i = 0; i < model_.size(); ++i) {
+      if (model_[i].placeholderId == r.first) {
+        idx = (int)i;
+        break;
       }
+    }
+    if (idx < 0) {
+      // 用户已在复制完成前删掉占位：结果没有归属，记日志并丢弃（文件仍在 owned 目录，可手动清理）
+      Log::Info(L"B5 拖入完成但占位已不存在，丢弃结果: " + r.second);
+      continue;
+    }
+    if (r.second.empty()) {
+      Log::Error(L"B5 拖入失败，移除占位: " + model_[(size_t)idx].sourcePath);
+      model_.erase(model_.begin() + idx);
       changed = true;
       continue;
     }
-    auto& it = model_[(size_t)r.placeholder];
-    it.path = r.finalPath;
-    it.ownedCopy = b5::IsUnderRoot(r.finalPath, ownedRoot_);
+    auto& it = model_[(size_t)idx];
+    it.path = r.second;
+    it.ownedCopy = b5::IsUnderRoot(r.second, ownedRoot_);
     it.origin = it.ownedCopy ? b5::ItemOrigin::OwnedCopy : b5::ItemOrigin::External;
     it.missing = false;
+    it.placeholderId = 0;
     changed = true;
-    Log::Info(L"B5 拖入完成: " + r.finalPath);
+    Log::Info(L"B5 拖入完成: " + r.second);
   }
   if (changed) ApplyModelAndPersist(L"拖入完成");
 }
 
 int FolderWindow::pendingDropCopies() const {
-  std::lock_guard<std::mutex> lk(g_copyMutex);
-  return (int)g_copyDone.size();
+  const auto sink = copySink_;
+  if (!sink) return 0;
+  std::lock_guard<std::mutex> lk(sink->mu);
+  return (int)sink->done.size();
 }
 
 bool FolderWindow::RegisterDropTarget(std::wstring* err) {
@@ -299,13 +320,13 @@ bool FolderWindow::RegisterDropTarget(std::wstring* err) {
     if (err) *err = L"窗口尚未创建";
     return false;
   }
-  g_bridgeForWindow = new FolderDropBridge(this);
-  dropTarget_ = new b5::DropTarget(g_bridgeForWindow, hwnd_);
+  // 桥随窗口走：多文件夹时每个 DropTarget 的 host_ 必须指向自己的桥。
+  dropBridge_ = std::make_unique<FolderDropBridge>(this);
+  dropTarget_ = new b5::DropTarget(dropBridge_.get(), hwnd_);
   if (!dropTarget_->Register(err)) {
     dropTarget_->Release();
     dropTarget_ = nullptr;
-    delete g_bridgeForWindow;
-    g_bridgeForWindow = nullptr;
+    dropBridge_.reset();
     return false;
   }
   return true;
@@ -317,8 +338,7 @@ void FolderWindow::UnregisterDropTarget() {
     dropTarget_->Release();
     dropTarget_ = nullptr;
   }
-  delete g_bridgeForWindow;
-  g_bridgeForWindow = nullptr;
+  dropBridge_.reset();   // 只释放**本窗口**的桥
 }
 
 // ===========================================================================

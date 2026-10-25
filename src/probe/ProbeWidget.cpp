@@ -456,6 +456,11 @@ int RunTestWidget(const std::wstring& outDir) {
     const bool isExp = widget.expanded();
     Check(L"SetExpanded(true) 生效", ch && isExp,
           std::wstring(L"changed=") + (ch ? L"1" : L"0"));
+    // D74（2026-10-25 用户要求）：任何截图/录屏都必须能看到挂件。
+    DWORD aff = 0;
+    const bool got = GetWindowDisplayAffinity(widget.hwnd(), &aff) != FALSE;
+    Check(L"D74 挂件可被截图（WDA_NONE）", got && aff == WDA_NONE,
+          L"aff=" + std::to_wstring(aff));
   }
   // ---- B7b-2（2026-10-24）：悬停接线（鼠标消息 → 命中表 → 渲染输入）----
   //   像素断言（`--test-render`）只能证明"给了 hoverIndex 会画高光"，

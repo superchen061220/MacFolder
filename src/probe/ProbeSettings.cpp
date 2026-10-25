@@ -112,6 +112,14 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     WriteReport(dir, L"B6b-test-settings.md", g_table);
     return 2;
   }
+  // D74（2026-10-25 用户要求）：产品任何窗口都必须能被截图/录屏拍到。
+  //   WDA_EXCLUDEFROMCAPTURE 会让窗口从截图与录屏中整块消失 ⇒ 必须为 WDA_NONE。
+  {
+    DWORD aff = 0;
+    const bool got = GetWindowDisplayAffinity(win.hwnd(), &aff) != FALSE;
+    Check(L"D74 设置窗可被截图（WDA_NONE）", got && aff == WDA_NONE,
+          L"aff=" + std::to_wstring(aff));
+  }
 
   // ---- ① 结构：3 组 / 12 行 / 两处"写而不读"（B7b-1 起 theme 出列；glass 早已生效）----
   {

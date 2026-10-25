@@ -267,10 +267,8 @@ bool SettingsWindow::Create(HINSTANCE hInst, Deps deps) {
     Log::Error(L"SettingsWindow: CreateWindowExW 失败 " + LastErrorText());
     return false;
   }
-  // B7a-2 自反馈：设置面板同样是分层窗，一并排除在桌面捕获之外。
-  if (!SetWindowDisplayAffinity(hwnd_, WDA_EXCLUDEFROMCAPTURE)) {
-    Log::Warn(L"设置窗 WDA_EXCLUDEFROMCAPTURE 失败（老系统不支持）: " + LastErrorText());
-  }
+  // D74（2026-10-25）：**不设置 WDA_EXCLUDEFROMCAPTURE**。设置窗口也必须出现在
+  //   用户的截图/录屏/远程桌面里；本产品已停用读屏背板，没有“自反馈”需要排除。
   Log::Info(L"SettingsWindow: 已创建（B6b 设置面板；材质/主题归 B7a-2 / B7b）");
   return true;
 }

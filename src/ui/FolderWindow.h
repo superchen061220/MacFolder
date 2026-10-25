@@ -17,6 +17,8 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "b5/DropPolicy.h"
@@ -35,7 +37,22 @@ namespace mf {
 
 class CaptureService;   // B7a-2：抓帧服务（SetCaptureService 注入）
 
+// ---- 2026-10-25（P1 修复）：拖入异步复制的完成队列 ----
+// 为什么不再用进程级全局队列：多文件夹时每个窗口都从同一队列取结果，A 会把 B 的
+//   结果按 B 的下标写进 A 的 model（数据串窗）。队列必须随窗口走。
+// 为什么用 shared_ptr 而不是裸成员：worker 线程只持有这个 sink，不持有 FolderWindow*；
+//   窗口销毁时先置 alive=false，再 join，杜绝“回调摸到已析构对象”。
+struct PendingCopySink {
+  std::mutex mu;
+  std::vector<std::pair<uint64_t, std::wstring>> done;   // (placeholderId, finalPath)
+  bool alive = true;
+};
+
+
 class FolderWindow {
+ public:
+  FolderWindow() = default;
+  ~FolderWindow();
 
  public:  // ---- G2（2026-10-23）：DComp 呈现层实验开关（`--dcomp`），**默认关（走 ULW）** ----
   //   为什么默认关：DComp 提交段 +1.5ms 把自走循环的工作时长顶过 8.3ms 合成边界，
@@ -100,6 +117,8 @@ class FolderWindow {
   bool contentDark() const { return contentDark_; }
 
   // ---- D70（2026-10-23）：拖动时让背板订阅区**跟着窗口走** ----
+  //   ⚠ D74（2026-10-25）：产品已停用读屏背板，本函数在产品路径不再被调用；
+  //     保留实现给探针/未来（但恢复时必须先解决“窗口可见 vs 自排除”的互斥）。
   //   旧口径只按"展开行程"订一次；拖出该矩形后采样越界被 clamp 成拉丝错位，
   //   且挂件被 WDA 排除、桌面静止 ⇒ duplication 不送帧，背板永远追不上（用户实测"拖动跳变"）。
   //   覆盖判定按"已请求区域"（含提前量），天然节流；挪完矩形必须 RequestPump 逼一帧。
@@ -849,6 +868,11 @@ class FolderWindow {
   PersistFn persist_;
   b5::UndoStack undo_;
   b5::DropTarget* dropTarget_ = nullptr;
+  std::unique_ptr<b5::DropHost> dropBridge_;   // 每个窗口自己的桥（不能是全局）
+  // 拖入后台复制：队列 + 线程都由本窗口持有；Destroy 时 alive=false → join。
+  std::shared_ptr<PendingCopySink> copySink_ = std::make_shared<PendingCopySink>();
+  std::vector<std::thread> copyThreads_;
+  uint64_t nextPlaceholderId_ = 1;
   int injectedMenuChoice_ = -2;   // -2 = 未注入（走真实菜单）
   int dropIndex_ = -1;            // 当前插入位（供日志与断言）
   int menuCell_ = -1;

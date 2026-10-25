@@ -31,17 +31,6 @@ namespace mf {
 bool FolderWindow::sDCompEnabled_ = false;   // G2：DComp 呈现开关（--dcomp）
 namespace {
 
-// D67：读屏期间必须把**挂件自己**从抓帧里排除，否则玻璃里会看到自己的上一帧（无限镜）。
-//   只在"有订阅"的窗口上生效 —— 空闲时恢复 WDA_NONE，用户的截图/录屏/远程桌面照常能拍到挂件
-//   （这是 D63 期间用户实际抱怨过的问题，别为了省事一开机就永久排除）。
-void SetCaptureExclusion(HWND h, bool on) {
-  if (!h) return;
-  if (!SetWindowDisplayAffinity(h, on ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE)) {
-    Log::Warn(std::wstring(L"Frost: 抓帧排除设置失败 err=") + std::to_wstring(GetLastError()) +
-              L"（玻璃可能抓到自己）");
-  }
-}
-
 constexpr wchar_t kClassName[] = L"MacFolder.FolderWidget";
 
 // 动画帧定时器（设计 §7.8：只在动画期间存在）
@@ -335,9 +324,26 @@ void FolderWindow::SetLabel(const std::wstring& label) {
   RelayoutAndRedraw();   // 标签影响收起态包围盒（高度）与渲染内容
 }
 
+FolderWindow::~FolderWindow() { Destroy(); }
+
 void FolderWindow::Destroy() {
+  // 2026-10-25（P1）：先停掉后台复制并 join。worker 只持有 copySink_（不持有 this），
+  //   置 alive=false 后它不会再往队列里投结果；join 保证退出时没有线程还在碰静态对象。
+  if (copySink_) {
+    {
+      std::lock_guard<std::mutex> lk(copySink_->mu);
+      copySink_->alive = false;
+    }
+    for (auto& t : copyThreads_) {
+      if (t.joinable()) t.join();
+    }
+    copyThreads_.clear();
+    std::lock_guard<std::mutex> lk(copySink_->mu);
+    copySink_->done.clear();
+  }
   StopProcessPolling();    // B7b-3：先摘轮询定时器（窗口销毁后 KillTimer 仍可用，但没必要留）
   StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
+
   if (hwnd_) {
     // ---- B7c 热点③：GDI 资源必须在窗口**销毁之前**释放 ----
     //   原因：`GetDC(hwnd_)` 拿到的 DC 绑定该窗口，窗口销毁后再 ReleaseDC 属未定义
@@ -699,12 +705,18 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) 
   //   ⚠ 恢复方法 = 删掉下面这个 return（整条链路原样保留：Legacy / FollowBackdrop /
   //     SetBackdropBlur / FrostForBlur / RequestPump，D67→D70 的学费没有白交）。
   // ============================================================================
-  // D71：ULW 模式不读屏（D63 形态）；G4：DComp 模式恢复读屏（GPU 玻璃需要背板——
-  //   背板 = 本链路 PrepareBackdrop 的输出（模糊+未饱和），着色器自己做 saturate；
-  //   D67/D70 时代的成本教训（CPU 逐帧合成/缓存陈旧）在 GPU 路径不成立，见 §73/§74）。
-  if (!DCompPresentationEnabled()) return;
-  if (!capture_) return;
-  StartBackdropCaptureLegacy(travelScreen, oneShot);
+  // D74（2026-10-25，用户明确要求）：**产品必须在任何截图/录屏下可见**。
+  //   可见性与读屏背板在同一个窗口上互斥：
+  //     · 要读到"面板背后的真实桌面"，就必须把自己从桌面复制里排除（WDA）；
+  //     · 一旦排除，用户的截图/录屏/远程桌面里这个窗口就消失了（D63/D67 都踩过）。
+  //   用户选择可见性 ⇒ 产品**不再读屏**：抓帧服务仍保留给探针/未来，但产品侧不订阅。
+  //   DComp 模式也走这条短路，玻璃退回 `hasBg=false` 的透明/边光路径（D71 形态）。
+  //   ⚠ 恢复读屏 = 先解决"窗口不依赖 WDA 也能拿到背后背景"（本机没有可行 API），
+  //     否则就是拿可见性换模糊，不能只删这个 return。
+  // ============================================================================
+  (void)travelScreen;
+  (void)oneShot;
+  return;
 }
 
 void FolderWindow::StartBackdropCaptureLegacy(const RECT& travelScreen, bool oneShot) {
@@ -774,7 +786,8 @@ void FolderWindow::StartBackdropCaptureLegacy(const RECT& travelScreen, bool one
     prewarmOnly_ = false;
     prewarmTried_ = false;
   } else {
-    SetCaptureExclusion(hwnd_, true);
+    // D74（2026-10-25）：**不再设置 WDA_EXCLUDEFROMCAPTURE**。产品必须始终可被
+    //   截图/录屏/远程桌面拍到；抓帧背板已停用（见 StartBackdropCapture 的 D74 短路）。
     backdropWantRect_ = r;          // D70：拖动跟随的覆盖判定基准
     hasBackdropWant_ = true;
     Log::Info(L"B7a-2: 背板订阅 " + std::to_wstring(r.right - r.left) + L"x" +
@@ -787,8 +800,7 @@ void FolderWindow::StopBackdropCapture() {
   if (capture_ && backdropToken_) capture_->Unsubscribe(backdropToken_);
   backdropToken_ = 0;
   hasBackdropWant_ = false;       // D70
-  // 没有订阅就不再读屏 ⇒ 立刻解除自我排除，恢复"能被截图拍到"。
-  SetCaptureExclusion(hwnd_, false);
+  // D74：产品从不设置 WDA，这里不需要恢复（保留注释避免以后又加回来）。
   // ⚠ 刻意**不清** backdropCur_：同位置再次展开可立即复用（消除背板晚到的突变）。
   //   位置变化时由 StartBackdropCapture 的中心距判据作废旧背板。
 }
@@ -1690,10 +1702,10 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.expandProgress = expandProgress;
   // 2026-10-22：直接对齐样板（Avenra 位移 + specular 镜面层 + 样板 CSS 边线/内阴影）。
   in.glassStyle = RenderInput::GlassStyle::Sample;
-  // ---- G4：DComp 模式内容层不画玻璃体（GPU 玻璃层提供）；morph 期间仍用 CPU 玻璃 ----
-  const bool morphingNow = anim_.running() &&
-      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse);
-  in.noGlassBody = (comp_ && comp_->ready() && !morphingNow);
+  // D74：产品不读屏后 GPU 玻璃层没有背板可用；内容层必须自己画玻璃体，
+  //   否则 DComp 模式会出现“没有玻璃”的透明空面板。RenderGpuGlassFrame 仍会因
+  //   backdropCur_ 为空直接返回，因此不会双重叠玻璃。
+  in.noGlassBody = false;
   // iOS 26（2026-10-22）：折射强度交给渲染器 —— 它在出图那一刻才知道这块玻璃的精确几何，
   //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
   in.glassStrength = (float)glassStrength_;
@@ -1869,7 +1881,10 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   // ---- G4：DComp 模式内容层不画玻璃体（GPU 玻璃层提供）；morph 期间仍用 CPU 玻璃 ----
   const bool morphingNow = anim_.running() &&
       (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse);
-  in.noGlassBody = (comp_ && comp_->ready() && !morphingNow);
+  // D74：产品不读屏后 GPU 玻璃层没有背板可用；内容层必须自己画玻璃体，
+  //   否则 DComp 模式会出现“没有玻璃”的透明空面板。RenderGpuGlassFrame 仍会因
+  //   backdropCur_ 为空直接返回，因此不会双重叠玻璃。
+  in.noGlassBody = false;
   // iOS 26（2026-10-22）：折射强度交给渲染器 —— 它在出图那一刻才知道这块玻璃的精确几何，
   //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
   in.glassStrength = (float)glassStrength_;

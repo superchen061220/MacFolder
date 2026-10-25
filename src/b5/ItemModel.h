@@ -9,6 +9,7 @@
 // 本层**不做 IO**：复制/删除/落盘由调用方（DropTarget / FolderWindow）来做，
 //   这样 B5 的判定逻辑可以在没有窗口、没有第二个进程的情况下被穷举测试（b5-test-core）。
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,10 @@ struct Item {
   ItemOrigin origin = ItemOrigin::External;
   bool ownedCopy = false;    // path 指向 owned 目录里的副本？（决定"移除引用"是否连带删文件）
   bool missing = false;      // A7：目标已丢失（灰显）
+  // 2026-10-25（P1 修复）：拖入占位的稳定身份。0 = 非占位。
+  //   **不进磁盘配置**（ToConfig 忽略）；只用于把异步复制结果对回原占位，
+  //   不能再用数组下标 —— 复制期间删除/排序会让下标漂移。
+  uint64_t placeholderId = 0;
 };
 
 // 显示名：display 非空用它；否则取文件名去掉扩展名（.lnk/.url 去掉，.exe 保留？—— 不留，与桌面观感一致）
