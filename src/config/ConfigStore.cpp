@@ -18,11 +18,18 @@ namespace {
 
 std::wstring AppDataRoot() {
   PWSTR raw = nullptr;
-  std::wstring out = L"%APPDATA%\\MacFolder";
+  std::wstring out;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &raw)) && raw) {
     out = std::wstring(raw) + L"\\MacFolder";
     CoTaskMemFree(raw);
+    return out;
   }
+  // 兜底：旧实现返回字面量 L"%APPDATA%\\MacFolder"（不会展开），会在当前目录建出
+  //   一个名为 `%APPDATA%` 的目录。这里优先读环境变量，拿不到再落到当前目录。
+  wchar_t buf[MAX_PATH]{};
+  const DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
+  if (n > 0 && n < MAX_PATH) out = std::wstring(buf, n) + L"\\MacFolder";
+  else out = L".\\MacFolder";
   return out;
 }
 
@@ -46,6 +53,17 @@ int ClampCoord(double v, bool* clamped) {
   if (v > (double)kCoordAbsMax) { if (clamped) *clamped = true; return kCoordAbsMax; }
   if (v < -(double)kCoordAbsMax) { if (clamped) *clamped = true; return -kCoordAbsMax; }
   return (int)v;
+}
+
+// 2026-10-25（P2）：folder id 会被拼进 owned 目录名（DefaultOwnedRoot）；
+//   若 id 含路径分隔符/盘符/`.`/`..`，用户配置文件就能把 owned 根指到任意目录。
+//   这里只拒绝“能改变路径层级”的字符，普通非 ASCII 名字仍可用。
+bool UnsafeFolderId(const std::wstring& id) {
+  if (id.empty() || id == L"." || id == L"..") return true;
+  for (wchar_t c : id) {
+    if (c == L'\\' || c == L'/' || c == L':' || c < 0x20) return true;
+  }
+  return false;
 }
 
 bool JsonToPos(const mf::json::Value& v, Position* out) {
@@ -220,10 +238,13 @@ void ParseItems(const mf::json::Value* its, FolderConfig* out) {
       mf::Log::Warn(L"ConfigStore: items[" + std::to_wstring(i) + L"] 缺 path，已跳过");
       continue;
     }
-    if (const auto* o = e.Find("order"); o && o->IsNumber())
-      ci.order = (int)o->AsInt((long long)i);
-    else
+    if (const auto* o = e.Find("order"); o && o->IsNumber()) {
+      // JSON number → long long 可能超 int；先 clamp 再转换，避免实现定义/溢出。
+      const long long v = o->AsInt((long long)i);
+      ci.order = (int)std::max<long long>(-1000000, std::min<long long>(1000000, v));
+    } else {
       ci.order = (int)i;
+    }
     if (const auto* d = e.Find("display"); d && d->IsString()) ci.display = mf::json::ToWide(d->AsString());
     if (const auto* ic = e.Find("icon"); ic && ic->IsString()) ci.icon = mf::json::ToWide(ic->AsString());
     out->items.push_back(std::move(ci));
@@ -332,15 +353,18 @@ void NormalizeItems(FolderConfig* folder) {
 
 std::wstring NextFolderId(const AppConfig& app) {
   // g-01, g-02 …：取已有 id 里最大的数字 + 1；非 g-NN 形态的 id 不参与编号
-  int maxN = 0;
+  long long maxN = 0;
   for (const auto& f : app.folders) {
     if (f.id.size() > 2 && f.id[0] == L'g' && f.id[1] == L'-') {
-      const int n = _wtoi(f.id.c_str() + 2);
+      const long long n = _wtoi(f.id.c_str() + 2);
       if (n > maxN) maxN = n;
     }
   }
-  wchar_t buf[16]{};
-  swprintf_s(buf, L"g-%02d", maxN + 1);
+  // 2026-10-25（P3）：`maxN + 1` 在 int 溢出时是 UB；配置里的超长 id 也可能让
+  //   _wtoi 饱和到 INT_MAX。这里夹到安全范围，极端情况下给出可读的 g-99999999。
+  if (maxN > 99999998) maxN = 99999998;
+  wchar_t buf[32]{};
+  swprintf_s(buf, L"g-%02lld", maxN + 1);
   return buf;
 }
 
@@ -378,11 +402,17 @@ void NormalizeAppConfig(AppConfig* app) {
   // id / name 补空、id 去重（重复 id 会让两个窗口共用同一份位置与条目）
   for (size_t i = 0; i < app->folders.size(); ++i) {
     FolderConfig& f = app->folders[i];
-    if (f.id.empty()) {
+    if (f.id.empty() || UnsafeFolderId(f.id)) {
       AppConfig prefix = *app;
       prefix.folders.assign(app->folders.begin(), app->folders.begin() + (long)i);
+      const std::wstring old = f.id;
       f.id = NextFolderId(prefix);
-      mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] 缺 id → 补 " + f.id);
+      if (old.empty()) {
+        mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] 缺 id → 补 " + f.id);
+      } else {
+        mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] id 不安全(\"" + old +
+                      L"\") → 改为 " + f.id);
+      }
     }
     if (f.name.empty()) {
       f.name = (i == 0) ? L"程序文件夹" : L"新建文件夹 " + std::to_wstring(i + 1);
@@ -487,7 +517,9 @@ bool ConfigStore::Load(std::wstring* err) {
 
   int schema = 2;
   if (const auto* sc = root.Find("schema"); sc && sc->IsNumber()) {
-    schema = (int)sc->AsInt(2);
+    // 先按 long long 取，再 clamp 到 int；`1e300` 直接 (int) 是 UB（审查 P2）。
+    const long long raw = sc->AsInt(2);
+    schema = (int)std::max<long long>(-1000, std::min<long long>(1000, raw));
   } else {
     mf::Log::Warn(L"ConfigStore: 缺 schema 字段 → 按 2 处理");
   }
@@ -499,6 +531,7 @@ bool ConfigStore::Load(std::wstring* err) {
   }
 
   migratedFromV1_ = false;
+  migratedFromV2_ = false;
   migrationBackupPath_.clear();
 
   const mf::json::Value* foldersV = root.Find("folders");
@@ -509,7 +542,15 @@ bool ConfigStore::Load(std::wstring* err) {
   const bool v1 = (schema < 2) || (!foldersV && singleV);
   if (schema < 2) {
     // 迁移必须**先备份再写**（设计-v6 §7.1 实现纪律）。备份放在解析成功之后、任何写盘之前。
-    const std::wstring bak = path + L".bak-v1";
+    // 2026-10-25（P2）：`.bak-v1` 已存在时不能再用 bFailIfExists=TRUE —— 上次迁移
+    //   备份成功但写回前崩溃，会让之后每次启动都“拒绝迁移”。已有备份说明原文件已留底，
+    //   改用带 pid/tick 的新名字继续迁移，绝不覆盖旧备份。
+    std::wstring bak = path + L".bak-v1";
+    if (mf::FileExists(bak)) {
+      bak = path + L".bak-v1." + std::to_wstring(GetCurrentProcessId()) + L"-" +
+            std::to_wstring((unsigned long long)GetTickCount64());
+      mf::Log::Warn(L"ConfigStore: 迁移备份已存在，改用新备份路径 " + bak);
+    }
     // 备份失败 = 不迁移（宁可不升级，也不能在没有退路的情况下改用户配置）
     if (!CopyFileW(path.c_str(), bak.c_str(), TRUE)) {
       const std::wstring e = mf::LastErrorText();

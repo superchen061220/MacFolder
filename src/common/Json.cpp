@@ -3,8 +3,10 @@
 #include <windows.h>
 
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <sstream>
 
 namespace mf::json {
@@ -144,8 +146,10 @@ struct Parser {
               else return Fail("bad hex in \\u escape");
             }
             // 代理对
-            if (cp >= 0xD800 && cp <= 0xDBFF && p + 1 < end && p[0] == '\\' && p[1] == 'u') {
-              Advance(); Advance();
+            if (cp >= 0xD800 && cp <= 0xDBFF) {
+              if (p + 1 >= end || p[0] != '\\' || p[1] != 'u') return Fail("lone high surrogate");
+              Advance();
+              Advance();
               unsigned lo = 0;
               for (int i = 0; i < 4; ++i) {
                 if (Eof()) return Fail("truncated surrogate");
@@ -157,7 +161,10 @@ struct Parser {
                 else if (h >= 'A' && h <= 'F') lo |= (unsigned)(h - 'A' + 10);
                 else return Fail("bad hex in surrogate");
               }
+              if (lo < 0xDC00 || lo > 0xDFFF) return Fail("bad low surrogate");
               cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+              return Fail("lone low surrogate");
             }
             // 编码为 UTF-8
             if (cp < 0x80) {
@@ -299,8 +306,12 @@ void Value::DumpTo(std::string& out, int indent, int depth) const {
     case Type::Null: out += "null"; break;
     case Type::Bool: out += (b_ ? "true" : "false"); break;
     case Type::Number: {
-      // 整数不带小数点，避免 2 被写成 2.0
-      if (n_ == (double)(long long)n_ && n_ > -1e15 && n_ < 1e15) {
+      // 整数不带小数点，避免 2 被写成 2.0；但先确认 double 在 long long 范围内，
+      // 否则 `(long long)n_` 是 UB（NaN/Inf/1e300 都能从 JSON 解析出来）。
+      const double lo = (double)std::numeric_limits<long long>::min();
+      const double hi = (double)std::numeric_limits<long long>::max();
+      if (std::isfinite(n_) && n_ > lo && n_ < hi && n_ == (double)(long long)n_ &&
+          n_ > -1e15 && n_ < 1e15) {
         char buf[32];
         _snprintf_s(buf, _TRUNCATE, "%lld", (long long)n_);
         out += buf;

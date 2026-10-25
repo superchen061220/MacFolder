@@ -341,6 +341,12 @@ void FolderWindow::Destroy() {
     std::lock_guard<std::mutex> lk(copySink_->mu);
     copySink_->done.clear();
   }
+  // 2026-10-25（P2）：撤销栈只在内存里，进程退出后备份无法再被撤销使用 ⇒ 清掉，
+  //   避免 owned 目录长期堆积隐藏副本。仍在撤销栈里的记录在退出后本来就无效。
+  for (const auto& bak : ownedBackups_) {
+    if (!bak.empty()) DeleteFileW(bak.c_str());
+  }
+  ownedBackups_.clear();
   StopProcessPolling();    // B7b-3：先摘轮询定时器（窗口销毁后 KillTimer 仍可用，但没必要留）
   StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
 

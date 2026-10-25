@@ -58,8 +58,9 @@ bool Autostart::SetEnabled(bool on, std::wstring* err, const std::wstring& value
   RegCloseKey(key);
 
   if (rc != ERROR_SUCCESS) {
-    if (err) *err = L"写/删 Run 值失败: " + LastErrorText();
-    Log::Error(L"Autostart: 写/删 Run 值失败");
+    // 2026-10-25（P3）：RegCloseKey 之后 GetLastError 可能已变；用 rc 本身给准确错误。
+    if (err) *err = L"写/删 Run 值失败: " + HrText(HRESULT_FROM_WIN32(rc));
+    Log::Error(L"Autostart: 写/删 Run 值失败 rc=" + std::to_wstring(rc));
     return false;
   }
   Log::Info(std::wstring(L"Autostart: ") + (on ? L"已开启" : L"已关闭") + L"（值名 " + valueName +

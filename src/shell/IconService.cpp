@@ -87,12 +87,15 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, const std::wstring& pngPath) {
   if (FAILED(wic.f->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &bmp)) || !bmp)
     return false;
   bool ok = false;
+  // 2026-10-25（P2）：先写 `.tmp`，成功后再原子改名。旧实现直接写最终缓存名，
+  //   编码中途失败会留下半成品；下次 FileExists 命中后永久显示坏图标。
+  const std::wstring tmpPath = pngPath + L".tmp";
   IWICStream* stream = nullptr;
   IWICBitmapEncoder* enc = nullptr;
   IWICBitmapFrameEncode* frame = nullptr;
   do {
     if (FAILED(wic.f->CreateStream(&stream)) || !stream) break;
-    if (FAILED(stream->InitializeFromFilename(pngPath.c_str(), GENERIC_WRITE))) break;
+    if (FAILED(stream->InitializeFromFilename(tmpPath.c_str(), GENERIC_WRITE))) break;
     if (FAILED(wic.f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) || !enc) break;
     if (FAILED(enc->Initialize(stream, WICBitmapEncoderNoCache))) break;
     if (FAILED(enc->CreateNewFrame(&frame, nullptr)) || !frame) break;
@@ -109,6 +112,10 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, const std::wstring& pngPath) {
   if (enc) enc->Release();
   if (stream) stream->Release();
   bmp->Release();
+  if (ok) {
+    ok = MoveFileExW(tmpPath.c_str(), pngPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+  }
+  if (!ok) DeleteFileW(tmpPath.c_str());   // 失败不留半成品
   return ok;
 }
 
@@ -150,7 +157,7 @@ IconResult IconService::GetPng(const std::wstring& path, int dim) {
   std::wstring png = cacheDir_ + L"\\" + key + L"-" + SanitizeName(path) + L".png";
   r.pngPath = png;
 
-  if (FileExists(png)) {          // 缓存命中（键含 mtime，源变了键就变，自然重建）
+  if (FileExists(png) && FileSize(png) > 0) {   // 缓存命中（键含 mtime，源变了键就变，自然重建）
     r.ok = true;
     r.fromCache = true;
     r.ms = NowMs() - t0;

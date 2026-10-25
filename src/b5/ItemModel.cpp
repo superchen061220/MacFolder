@@ -1,6 +1,7 @@
 #include "b5/ItemModel.h"
 
 #include <algorithm>
+#include <filesystem>
 
 #include "common/Util.h"
 
@@ -100,10 +101,19 @@ std::vector<Item> BuildItems(const std::vector<std::wstring>& paths) {
 
 bool IsUnderRoot(const std::wstring& path, const std::wstring& root) {
   if (path.empty() || root.empty()) return false;
-  std::wstring r = root;
-  std::wstring p = path;
-  std::transform(r.begin(), r.end(), r.begin(), ::towlower);
-  std::transform(p.begin(), p.end(), p.begin(), ::towlower);
+  // 2026-10-25（P2）：原实现只做字符串前缀，`C:\owned\..\..\Windows\a` 会被判为
+  //   “在 owned 下”，移除引用时就会把系统文件移走。先用 lexically_normal 消掉
+  //   `.`/`..`/重复分隔符，再按组件边界比较；不访问磁盘。
+  auto norm = [](const std::wstring& s) -> std::wstring {
+    try {
+      return ToLower(std::filesystem::path(s).lexically_normal().wstring());
+    } catch (...) {
+      return ToLower(s);
+    }
+  };
+  std::wstring r = norm(root);
+  std::wstring p = norm(path);
+  if (r.empty()) return false;
   if (r.back() != L'\\') r += L'\\';
   if (p.size() <= r.size()) return false;
   // 必须是**组件边界**：C:\owned\a 在 C:\owned\ 之下；C:\ownedX\a 不在

@@ -911,6 +911,10 @@ class FolderWindow {
   std::wstring BackupOwnedCopy(const std::wstring& path);
   bool RestoreFromBackup(const std::wstring& backup, const std::wstring& target);
   std::wstring lastUndoMessage_;
+  // 2026-10-25（P2）：撤销备份的生命周期。撤销栈只在内存里，进程退出后备份无法再被
+  //   使用 ⇒ Destroy 时清掉；成功恢复的一条从列表移除，避免长期占盘/被误覆盖。
+  std::vector<std::wstring> ownedBackups_;
+  uint64_t backupSeq_ = 0;
 };
 
 }  // namespace mf

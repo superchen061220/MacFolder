@@ -35,9 +35,15 @@ inline float HalfToFloat(unsigned short hf) {
   const unsigned exp = (hf >> 10u) & 0x1Fu;
   const unsigned man = hf & 0x3FFu;
   float v;
-  if (exp == 0) v = std::ldexp((float)man, -24);
-  else if (exp == 31) v = man ? 1.0f : 0.0f;
-  else v = std::ldexp((float)(man + 1024), (int)exp - 25);
+  if (exp == 0) {
+    v = std::ldexp((float)man, -24);
+  } else if (exp == 31) {
+    // 2026-10-25（P3）：Inf 应映射到最亮（1.0），NaN 应映射到 0；旧实现正好反了，
+    //   会让 HDR 高光溢出变成黑斑、NaN 变成白点。
+    v = (man == 0) ? 1.0f : 0.0f;
+  } else {
+    v = std::ldexp((float)(man + 1024), (int)exp - 25);
+  }
   return sign ? -v : v;
 }
 
@@ -284,7 +290,7 @@ bool CaptureService::EnsureOutputs(std::wstring* err) {
       if (os->dev) os->dev->Release();
       output->Release();
     }
-    adapter->Release();
+    if (adapter) adapter->Release();
   }
   factory->Release();
   if (list.empty()) {
@@ -318,6 +324,7 @@ bool CaptureService::RebuildOutput(size_t index) {
   IDXGIOutput1* o1 = nullptr;
   if (!os.output || FAILED(os.output->QueryInterface(__uuidof(IDXGIOutput1), (void**)&o1)) || !o1) {
     os.unavailable = true;
+    os.retryAtMs = NowMs() + 1000.0;   // 2026-10-25：失败也要退避，否则工作线程会忙等
     return false;
   }
   IDXGIOutputDuplication* dup = nullptr;
@@ -642,7 +649,10 @@ bool CaptureService::ShouldAutoSuspend() const {
 }
 
 void CaptureService::WorkerLoop() {
-  CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
+    mf::Log::Warn(L"CaptureService: CoInitializeEx 失败 hr=" + HrText(comHr) + L"（继续）");
+  }
   std::vector<unsigned char> composite;
   double lastEmitMs = 0;
   double lastAutoCheckMs = 0;
@@ -769,10 +779,16 @@ void CaptureService::WorkerLoop() {
       }
       frame.seq = seq;
       EmitFrame(frame);
+    } else {
+      // 2026-10-25（P2）：所有 output 都没有可用帧（无 duplication / 1ms 多屏超时 /
+      //   ACCESS_LOST 重试窗口）时，原实现会立刻进入下一轮 busy loop。这里统一退避
+      //   20ms，避免“另一个抓帧程序占用/安全桌面”时抓帧线程 100% CPU。
+      std::unique_lock<std::mutex> lk(wakeMu_);
+      wake_.wait_for(lk, std::chrono::milliseconds(20));
     }
   }
   ReleaseOutputs();
-  CoUninitialize();
+  if (SUCCEEDED(comHr)) CoUninitialize();
 }
 
 void CaptureService::EmitFrame(const CaptureFrame& f) {
@@ -833,10 +849,15 @@ bool CaptureService::BenchRegion(const RECT& regionPx, int iterations,
       }
       output->Release();
     }
-    adapter->Release();
+    if (adapter) adapter->Release();
   }
   factory->Release();
   if (!found) {
+    // 2026-10-25（P3）：失败路径也要释放已经创建的设备/上下文（旧实现直接 return，
+    //   多次 bench 会累积）。
+    if (dup) dup->Release();
+    if (ctx) ctx->Release();
+    if (dev) dev->Release();
     if (err) *err = L"找不到包含该区域的 output（或 DuplicateOutput 失败）";
     return false;
   }

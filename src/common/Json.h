@@ -7,6 +7,8 @@
 //   · 解析失败返回 false 并给出错误位置，**绝不猜**；
 //   · 写出为紧凑单行 + 2 空格缩进二选一，UTF-8 无 BOM。
 
+#include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -46,8 +48,15 @@ class Value {
   // 取错类型不抛，返回默认值（调用方用 IsXxx 判定更严谨）
   bool AsBool(bool def = false) const { return type_ == Type::Bool ? b_ : def; }
   double AsNumber(double def = 0.0) const { return type_ == Type::Number ? n_ : def; }
+  // 2026-10-25（P2）：`(long long)n_` 对 NaN/Inf/超出 long long 的有限值是 UB。
+  //   这里对非有限值返回 def，超范围按端点钳制（宁可给保守值，也不能触发 UB）。
   long long AsInt(long long def = 0) const {
-    return type_ == Type::Number ? (long long)n_ : def;
+    if (type_ != Type::Number || !std::isfinite(n_)) return def;
+    const double lo = (double)std::numeric_limits<long long>::min();
+    const double hi = (double)std::numeric_limits<long long>::max();
+    if (n_ <= lo) return std::numeric_limits<long long>::min();
+    if (n_ >= hi) return std::numeric_limits<long long>::max();
+    return (long long)n_;
   }
   const std::string& AsString(std::string* def = nullptr) const {
     static const std::string kEmpty;

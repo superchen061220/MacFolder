@@ -249,6 +249,35 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S3 原值进了日志（不是静默丢弃）", LogContains(token), token);
   }
 
+  // ---- S3b（2026-10-25）：超大 JSON number 不得触发 UB ----
+  {
+    const std::wstring p = sandbox + L"\\huge-schema.json";
+    Check(L"S3b 夹具写 schema=1e300", WriteTextFile(p, R"({"schema":1e300,"folders":[]})"));
+    ConfigStore s;
+    s.path = p;
+    std::wstring err;
+    const bool ok = s.Load(&err);
+    Check(L"S3b 超大 schema 不崩溃且拒绝（高于 3）", !ok, err);
+    Check(L"S3b 拒绝时文件未被改写",
+          [&] {
+            std::string a, b;
+            return ReadAllBytes(p, &a) && a == std::string(R"({"schema":1e300,"folders":[]})");
+          }());
+  }
+  {
+    const std::wstring p = sandbox + L"\\huge-order.json";
+    Check(L"S3b 夹具写 order=1e300", WriteTextFile(
+        p, R"({"schema":2,"folders":[{"id":"g-01","name":"x","items":[{"path":"C:\\a.lnk","order":1e300},{"path":"C:\\b.lnk","order":2}]}]})"));
+    ConfigStore s;
+    s.path = p;
+    std::wstring err;
+    const bool ok = s.Load(&err);
+    Check(L"S3b 超大 order 不崩溃、载入成功", ok, err);
+    Check(L"S3b 超大 order 被收敛到正常顺序", s.cfg.folders.size() == 1 &&
+                                                   s.cfg.folders[0].items.size() == 2 &&
+                                                   s.cfg.folders[0].items[1].path == L"C:\\a.lnk");
+  }
+
   // ---- S4：schema 1→2 迁移（KI-032）----
   {
     const std::wstring v1Path = sandbox + L"\\v1.json";
@@ -298,6 +327,22 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
               after.find("\"folders\"") != std::string::npos &&
               after.find("\"monitor\"") == std::string::npos &&
               after.find("\"expand\"") == std::string::npos);
+  }
+
+  // ---- S4c（2026-10-25）：已有 .bak-v1 时迁移必须继续，且不覆盖旧备份 ----
+  {
+    const std::wstring p = sandbox + L"\\v1-existing-bak.json";
+    const std::string v1 = R"({"schema":1,"folder":{"id":"g-01","name":"旧","monitor":"M","x":1,"y":2}})";
+    Check(L"S4c 夹具写 v1 + 既有备份",
+          WriteTextFile(p, v1) && WriteTextFile(p + L".bak-v1", "OLD-BACKUP"));
+    ConfigStore s;
+    s.path = p;
+    std::wstring err;
+    const bool ok = s.Load(&err);
+    Check(L"S4c 既有备份不阻止迁移", ok, err);
+    std::string bak;
+    Check(L"S4c 旧备份未被覆盖",
+          ReadAllBytes(p + L".bak-v1", &bak) && bak == "OLD-BACKUP");
   }
 
   // ---- S4b（B7b-1 / D73）：schema 2 → 3 **只做 theme 归正** ----

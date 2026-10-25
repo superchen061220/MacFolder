@@ -78,6 +78,7 @@ struct SettingsWindow::Impl {
   // 逐帧位图（layered window）
   HDC memDC = nullptr;
   HBITMAP bmp = nullptr;
+  HGDIOBJ oldBmp = nullptr;   // bmp 进 DC 前的旧对象：删除前必须先选回
   void* bits = nullptr;
   int bmpW = 0;
   int bmpH = 0;
@@ -279,6 +280,10 @@ void SettingsWindow::Destroy() {
     hwnd_ = nullptr;
   }
   if (impl_) {
+    if (impl_->memDC && impl_->oldBmp) {
+      SelectObject(impl_->memDC, impl_->oldBmp);
+      impl_->oldBmp = nullptr;
+    }
     if (impl_->bmp) DeleteObject(impl_->bmp);
     if (impl_->memDC) DeleteDC(impl_->memDC);
     delete impl_;
@@ -649,7 +654,14 @@ void SettingsWindow::Paint() {
 
   // ---- 位图（尺寸变才重建）----
   if (impl_->bmpW != widthPx_ || impl_->bmpH != heightPx_) {
+    // 2026-10-25（P2）：位图仍被 SelectObject 选进 memDC 时 DeleteObject 会失败，
+    //   DPI/尺寸变化一次就漏一张面板大小的 DIB。删除前先把旧对象选回去。
+    if (impl_->memDC && impl_->oldBmp) {
+      SelectObject(impl_->memDC, impl_->oldBmp);
+      impl_->oldBmp = nullptr;
+    }
     if (impl_->bmp) DeleteObject(impl_->bmp);
+    impl_->bmp = nullptr;
     if (impl_->memDC) DeleteDC(impl_->memDC);
     impl_->memDC = CreateCompatibleDC(nullptr);
     BITMAPINFO bi{};
@@ -664,7 +676,7 @@ void SettingsWindow::Paint() {
       Log::Error(L"SettingsWindow: CreateDIBSection 失败");
       return;
     }
-    SelectObject(impl_->memDC, impl_->bmp);
+    impl_->oldBmp = SelectObject(impl_->memDC, impl_->bmp);
     impl_->bmpW = widthPx_;
     impl_->bmpH = heightPx_;
   }

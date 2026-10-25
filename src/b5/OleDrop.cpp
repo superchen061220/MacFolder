@@ -49,17 +49,22 @@ bool PathsFromHDrop(HGLOBAL hglobal, std::vector<std::wstring>* out) {
   const DROPFILES* df = (const DROPFILES*)base;
   bool ok = false;
   // 只认 fWide=TRUE：设计里没有 ANSC 路径（UNICODE 全程）；拼错格式宁可拒绝也不要猜编码
-  if (total >= sizeof(DROPFILES) && df->fWide && df->pFiles < total) {
+  if (total >= sizeof(DROPFILES) && df->fWide && df->pFiles >= sizeof(DROPFILES) &&
+      df->pFiles < total && (df->pFiles % sizeof(wchar_t)) == 0) {
     const wchar_t* p = (const wchar_t*)(base + df->pFiles);
     const SIZE_T chars = (total - df->pFiles) / sizeof(wchar_t);
+    // 2026-10-25（P2）：原实现 `std::wstring(p+i)` 会一直读到某个 \0，若来源没有
+    //   双空结尾就会越过 HGLOBAL 边界。这里按 chars 上限手动找终止符，绝不越界。
+    out->clear();
     SIZE_T i = 0;
     while (i < chars) {
-      std::wstring s(p + i);
-      if (s.empty()) break;   // 双空结尾
-      out->push_back(s);
-      i += s.size() + 1;
+      SIZE_T len = 0;
+      while (i + len < chars && p[i + len] != L'\0') ++len;
+      if (i + len >= chars) break;   // 没有终止符 ⇒ 拒绝整块，不猜
+      if (len == 0) { ok = !out->empty(); break; }   // 列表结束（双空）
+      out->emplace_back(p + i, len);
+      i += len + 1;
     }
-    ok = !out->empty();
   }
   GlobalUnlock(hglobal);
   return ok;

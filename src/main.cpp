@@ -371,7 +371,13 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
 
   // 启动钩子（键盘 1-9 / Enter / 菜单共用）。B6：顺带消费 collapseAfterLaunch（D20）
   widget->SetLaunchHook([app, index](const mf::b5::Item& it, bool admin) {
-    const mf::LaunchResult r = mf::LaunchService::Launch(it.path, L"", L"", admin);
+    mf::LaunchResult r = mf::LaunchService::Launch(it.path, L"", L"", admin);
+    // 2026-10-25（P2）：SEE_MASK_NOCLOSEPROCESS 返回的进程句柄归调用方；
+    //   产品只关心“起来了没有”，必须立刻关闭，否则每次启动泄漏一个句柄。
+    if (r.process) {
+      CloseHandle(r.process);
+      r.process = nullptr;
+    }
     if (!r.ok) {
       mf::Log::Error(L"启动失败: " + it.path + L"  " + r.failureHint);
       return false;

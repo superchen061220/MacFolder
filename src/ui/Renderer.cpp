@@ -2494,6 +2494,13 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   }
   UINT stride = 0;
   lock->GetStride(&stride);
+  // 2026-10-25（P3/MSVC C6385）：按 w*4 逐行拷贝前先确认行距与缓冲足够；
+  //   合法 WIC 位图通常 stride==w*4，但这条守卫把“读越界”变成可控失败。
+  if (stride < (UINT)w * 4u || (size_t)cb < (size_t)stride * (size_t)h) {
+    Log::Error(L"Renderer: WIC 回读缓冲不足（cb=" + std::to_wstring(cb) + L" stride=" +
+               std::to_wstring(stride) + L" " + std::to_wstring(w) + L"x" + std::to_wstring(h) + L"）");
+    return false;
+  }
   surface->w = w;
   surface->h = h;
   surface->bgra.resize((size_t)w * (size_t)h * 4);

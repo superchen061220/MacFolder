@@ -8,6 +8,7 @@
 #include <dcomp.h>
 #include <wrl/client.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "common/Log.h"
@@ -55,16 +56,20 @@ struct CompositionHost::Impl {
 
 // surface 固定尺寸一次分配（动画期窗口逐帧变尺寸 ⇒ 每帧 Resize 会把两块 surface 的
 //   tile 全部失效重分配 = 每帧停顿，G3 实测抖动 46% 的主要嫌疑）。
-//   改为固定 1024×1024，每帧只 BeginDraw 当前可见矩形（虚拟 surface 支持增量更新）。
+//   改为**至少 1024×1024**，每帧只 BeginDraw 当前可见矩形（虚拟 surface 支持增量更新）。
 //   超出窗口的部分不可见；窗口长大时新增带必然落在当帧的更新矩形内 ⇒ 无陈旧鬼影。
-static constexpr UINT kSurfMax = 1024;
+//   2026-10-25（P2）：300% DPI 的 5×4 面板宽约 1068 > 1024，固定尺寸会让 BeginDraw
+//   失败；改为按需扩到内容尺寸（只在第一次遇到更大内容时重建）。
+static constexpr UINT kSurfMin = 1024;
 
 bool CompositionHost::Impl::EnsureSurface(int w, int h) {
-  if (surf[0] && surfW == (int)kSurfMax) return true;
-  (void)w;
-  (void)h;
+  const UINT needW = (UINT)std::max<int>(kSurfMin, w);
+  const UINT needH = (UINT)std::max<int>(kSurfMin, h);
+  if (surf[0] && surfW >= (int)needW && surfH >= (int)needH) return true;
+  if (w <= 0 || h <= 0) return false;
   for (int i = 0; i < 2; ++i) {
-    HRESULT hr = dcomp->CreateVirtualSurface(kSurfMax, kSurfMax, DXGI_FORMAT_B8G8R8A8_UNORM,
+    surf[i].Reset();   // 扩大尺寸时重建；旧 surface 由 ComPtr 释放
+    HRESULT hr = dcomp->CreateVirtualSurface(needW, needH, DXGI_FORMAT_B8G8R8A8_UNORM,
                                              DXGI_ALPHA_MODE_PREMULTIPLIED,
                                              surf[i].GetAddressOf());
     if (FAILED(hr)) {
@@ -77,8 +82,8 @@ bool CompositionHost::Impl::EnsureSurface(int w, int h) {
     err = L"SetContent 失败 hr=" + std::to_wstring((long)hr);
     return false;
   }
-  surfW = (int)kSurfMax;
-  surfH = (int)kSurfMax;
+  surfW = (int)needW;
+  surfH = (int)needH;
   return true;
 }
 
@@ -213,15 +218,19 @@ bool CompositionHost::PresentContent(const uint8_t* bgra, int w, int h) {
     m->err = L"BeginDraw 失败 hr=" + std::to_wstring((long)hr);
     return false;
   }
+  // 2026-10-25（P2）：BeginDraw 成功后任何提前 return 都必须 EndDraw，否则 surface
+  //   会一直停在“绘制中”，后续 BeginDraw 可能永久失败。
+  auto failDraw = [&](const std::wstring& msg) {
+    m->err = msg;
+    surface->EndDraw();
+    return false;
+  };
   // ⚠ BeginDraw 返回的是**整张** surface 纹理，off 是本次更新在其中的偏移。
   //   ⚠⚠ 上传必须走 **staging + CopySubresourceRegion**，不能用 UpdateSubresource 直写：
   //     D64 首次真机切换"窗口不可见"，事后复盘最可疑的就是这里 —— 部分 DWM/驱动组合下
   //     UpdateSubresource 对 DComp surface 纹理**静默不生效**（命令被丢，HRESULT 还是 S_OK）。
   //     staging 拷贝是官方文档给的路径，两条路都写在这里供 parity 对照。
-  if (!dst) {
-    m->err = L"BeginDraw 返回 S_OK 但纹理为空";
-    return false;
-  }
+  if (!dst) return failDraw(L"BeginDraw 返回 S_OK 但纹理为空");
   // ⚠⚠ 两个实测坑（G1 探针抓到，2026-10-23）：
   //   ① DComp surface 的底层纹理是**虚拟化 tile**（240×180 的 surface 拿到 1024×960 的纹理，
   //      misc 含 SHARED_NTHANDLE）—— 绝不能按 surface 尺寸 CopyResource 整块；
@@ -248,8 +257,7 @@ bool CompositionHost::PresentContent(const uint8_t* bgra, int w, int h) {
     stg.MiscFlags = 0;
     HRESULT thr = m->d3d->CreateTexture2D(&stg, nullptr, m->staging.GetAddressOf());
     if (FAILED(thr)) {
-      m->err = L"建 staging 纹理失败 hr=" + std::to_wstring((long)thr);
-      return false;
+      return failDraw(L"建 staging 纹理失败 hr=" + std::to_wstring((long)thr));
     }
     m->stgW = w;
     m->stgH = h;
@@ -258,8 +266,7 @@ bool CompositionHost::PresentContent(const uint8_t* bgra, int w, int h) {
     D3D11_MAPPED_SUBRESOURCE map{};
     hr = m->ctx->Map(m->staging.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map);
     if (FAILED(hr)) {
-      m->err = L"Map staging 失败 hr=" + std::to_wstring((long)hr);
-      return false;
+      return failDraw(L"Map staging 失败 hr=" + std::to_wstring((long)hr));
     }
     const size_t rowBytes = (size_t)w * 4;
     const uint8_t* src = bgra;
@@ -346,6 +353,12 @@ bool CompositionHost::PresentGlassFrame(const uint8_t* bgraPremul, int w, int h)
     m->err = L"玻璃 BeginDraw 失败 hr=" + std::to_wstring((long)hr);
     return false;
   }
+  auto failGlass = [&](const std::wstring& msg) {
+    m->err = msg;
+    surface->EndDraw();
+    return false;
+  };
+  if (!tex) return failGlass(L"玻璃 BeginDraw 返回空纹理");
   // 与内容层同一模式（staging + CopySubresourceRegion，G1 验证过安全）：
   //   UpdateSubresource 直写 DComp tile 会静默失效（G1 实测）。
   D3D11_TEXTURE2D_DESC sd{};
@@ -362,14 +375,12 @@ bool CompositionHost::PresentGlassFrame(const uint8_t* bgraPremul, int w, int h)
   stg.MiscFlags = 0;
   ComPtr<ID3D11Texture2D> staging;
   if (FAILED(m->d3d->CreateTexture2D(&stg, nullptr, staging.GetAddressOf()))) {
-    m->err = L"玻璃 staging 创建失败";
-    return false;
+    return failGlass(L"玻璃 staging 创建失败");
   }
   {
     D3D11_MAPPED_SUBRESOURCE map{};
     if (FAILED(m->ctx->Map(staging.Get(), 0, D3D11_MAP_WRITE, 0, &map))) {
-      m->err = L"玻璃 Map staging 失败";
-      return false;
+      return failGlass(L"玻璃 Map staging 失败");
     }
     const size_t rowBytes = (size_t)w * 4;
     const uint8_t* src = bgraPremul;

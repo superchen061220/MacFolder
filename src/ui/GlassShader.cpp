@@ -318,9 +318,11 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       //   预乘输出下，桌面锐利像素按 (1-a) 从贴图后面补进来，与烘焙的模糊背景同场景 ⇒ 无重影。
       const float a0 = hasBg ? spec.opacity : look.tint.baseAlpha;
       const float a = cov * (a0 + (1.0f - a0) * rimA);
-      if (r > 255.0f) r = 255.0f;
-      if (g > 255.0f) g = 255.0f;
-      if (b > 255.0f) b = 255.0f;
+      // 2026-10-25（P2）：双端 clamp。sat>1 时低通道会算成负数（例如黄色 + sat=1.20
+      //   的蓝通道约 −11），只钳上界会让 `(uint8_t)(负值)` 变成 UB/回绕。
+      r = std::clamp(r, 0.0f, 255.0f);
+      g = std::clamp(g, 0.0f, 255.0f);
+      b = std::clamp(b, 0.0f, 255.0f);
       uint8_t* px = row + (size_t)xx * 4;
       px[0] = (uint8_t)(b * a + 0.5f);
       px[1] = (uint8_t)(g * a + 0.5f);

@@ -53,7 +53,28 @@ void PipeServerLoop(std::function<void(std::wstring)> cb) {
     if (connected) {
       wchar_t buf[2048]{};
       DWORD read = 0;
-      if (ReadFile(pipe, buf, sizeof(buf) - sizeof(wchar_t), &read, nullptr) && read > 0) {
+      // 2026-10-25（P2）：管道句柄是 FILE_FLAG_OVERLAPPED，ReadFile 不能再传 NULL
+      //   OVERLAPPED（微软文档明确说会“错误报告读取完成”）。这里用 overlapped 读，
+      //   同时把 g_pipeWake 放进等待集合，StopServer 才能真正打断一个空闲客户端。
+      OVERLAPPED rov{};
+      rov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+      BOOL rok = FALSE;
+      if (rov.hEvent) {
+        rok = ReadFile(pipe, buf, sizeof(buf) - sizeof(wchar_t), nullptr, &rov);
+        if (!rok && GetLastError() == ERROR_IO_PENDING) {
+          HANDLE waits[2] = {rov.hEvent, g_pipeWake};
+          const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+          if (w == WAIT_OBJECT_0 + 1) {
+            CancelIoEx(pipe, &rov);
+          } else if (w == WAIT_OBJECT_0) {
+            rok = GetOverlappedResult(pipe, &rov, &read, FALSE);
+          }
+        } else if (rok) {
+          rok = GetOverlappedResult(pipe, &rov, &read, TRUE);
+        }
+        CloseHandle(rov.hEvent);
+      }
+      if (rok && read > 0) {
         buf[read / sizeof(wchar_t)] = L'\0';
         if (cb) cb(buf);
       }
@@ -112,8 +133,12 @@ bool SingleInstance::SendToPrimary(const std::wstring& cmd) {
       CloseHandle(pipe);
       return ok && written == cmd.size() * sizeof(wchar_t);
     }
-    if (GetLastError() != ERROR_PIPE_BUSY) return false;
-    WaitNamedPipeW(kPipeName, 100);
+    const DWORD e = GetLastError();
+    // 2026-10-25（P3）：首实例先建 mutex、后建管道；这段窗口期 CreateFile 返回
+    //   FILE_NOT_FOUND。旧实现直接失败 ⇒ 第二个实例的 show/newfolder 指令丢失。
+    if (e != ERROR_PIPE_BUSY && e != ERROR_FILE_NOT_FOUND) return false;
+    if (e == ERROR_FILE_NOT_FOUND) Sleep(50);   // 管道还没建出来，别空转
+    else WaitNamedPipeW(kPipeName, 100);
   }
   return false;
 }

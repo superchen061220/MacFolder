@@ -450,24 +450,34 @@ bool FolderWindow::RestoreFromBackup(const std::wstring& backup, const std::wstr
     Log::Warn(L"B5 撤销：备份文件已不存在: " + backup);
     return false;
   }
-  if (!MoveFileExW(backup.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+  // 2026-10-25（P2）：目标已存在时**不要**覆盖。用户可能在移除后重新拖入同名文件；
+  //   用 REPLACE_EXISTING 会把新文件静默删掉（数据丢失）。宁可不恢复并报错。
+  if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    Log::Error(L"B5 撤销：目标路径已被占用，拒绝覆盖: " + target);
+    return false;
+  }
+  if (!MoveFileExW(backup.c_str(), target.c_str(), 0)) {
     Log::Warn(std::wstring(L"B5 从备份恢复失败: ") + LastErrorText());
     return false;
   }
+  ownedBackups_.erase(std::remove(ownedBackups_.begin(), ownedBackups_.end(), backup),
+                      ownedBackups_.end());
   Log::Info(L"B5 已从备份恢复 owned 副本: " + target);
   return true;
 }
 
 std::wstring FolderWindow::BackupOwnedCopy(const std::wstring& path) {
-  // 备份名：<同目录>\.<文件名>.b5bak-<pid>（同目录 ⇒ 同一卷 ⇒ 移动是改名，不需要拷贝）
+  // 备份名：<同目录>\.<文件名>.b5bak-<pid>-<seq>（同目录 ⇒ 同一卷 ⇒ 移动是改名，不需要拷贝）
   const size_t slash = path.find_last_of(L'\\');
   const std::wstring dir = (slash == std::wstring::npos) ? std::wstring() : path.substr(0, slash + 1);
   const std::wstring leaf = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
-  const std::wstring bak = dir + L"." + leaf + L".b5bak-" + std::to_wstring(GetCurrentProcessId());
-  if (!MoveFileExW(path.c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+  const std::wstring bak = dir + L"." + leaf + L".b5bak-" + std::to_wstring(GetCurrentProcessId()) +
+                           L"-" + std::to_wstring(backupSeq_++);
+  if (!MoveFileExW(path.c_str(), bak.c_str(), 0)) {   // 0 = 不覆盖既有备份
     Log::Warn(std::wstring(L"B5 建立 owned 备份失败: ") + LastErrorText());
     return std::wstring();
   }
+  ownedBackups_.push_back(bak);
   Log::Info(L"B5 owned 副本已备份（撤销可恢复）: " + bak);
   return bak;
 }
