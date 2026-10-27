@@ -61,7 +61,12 @@ $gates = @(
   @{ Name = 'b5-test-undo'; Arg = { param($d) @(('--test-undo=' + $d)) }; Report = 'b5-undo-report.txt' },
   # 门禁 0：同一套夹具在**故意破坏**下必须报红（对照组在上，实验组在此）
   @{ Name = 'b5-test-drop-break'; Arg = { param($d) @(('--test-drop-break=' + $d)) }; Report = 'b5-drop-report.txt'; ExpectRed = $true },
-  @{ Name = 'b5-test-undo-break'; Arg = { param($d) @(('--test-undo-break=' + $d)) }; Report = 'b5-undo-report.txt'; ExpectRed = $true }
+  @{ Name = 'b5-test-undo-break'; Arg = { param($d) @(('--test-undo-break=' + $d)) }; Report = 'b5-undo-report.txt'; ExpectRed = $true },
+  # ---- D77（2026-10-25）：桌面宿主快照背板（不读屏、不设 WDA）----
+  #   正常组：背板非黑 / 背板进了着色器 / 色散在跑 / 无背板对照组≈0
+  #   门禁 0：故意不把背板喂给着色器 ⇒ 中间两条必须红（双向证明，防假绿）
+  @{ Name = 'probe-glass-snapshot'; Arg = { param($d) @(('--probe-glass-snapshot=' + $d)) }; Report = 'glass-snapshot-report.txt' },
+  @{ Name = 'probe-glass-snapshot-break'; Arg = { param($d) @(('--probe-glass-snapshot-break=' + $d)) }; Report = 'glass-snapshot-report.txt'; ExpectRed = $true }
 )
 
 Emit ("=== MacFolder gate run: tag={0} at {1} ===" -f $tag, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))

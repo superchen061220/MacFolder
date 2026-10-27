@@ -633,12 +633,19 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
     };
     const double dark = centerLuma(18);     // 近黑壁纸
     const double bright = centerLuma(235);  // 亮壁纸
-    Check(L"暗背景：玻璃不许塌成黑（中心亮度 > 60）", dark > 60.0,
+    // ---- D77h（2026-10-27）：改成**双向**窗口 ----
+    //   原判据只有下界 60（防"塌成黑"），那是 D74 时代的产物：当时 `hasBg` 恒假、
+    //   明暗自适应整段不执行，没人见过它真跑起来的样子。
+    //   D77 之后它真的在跑，实测 **背景 18 ⇒ 玻璃 79（4.4 倍）** = 发光的板，
+    //   与用户「深色下太亮、不通透」的裁决冲突 ⇒ 抬升上限从 0.22 降到 0.10（令牌
+    //   `Frost::darkLiftGain`），暗背景玻璃落到 ~53（2.9 倍）。
+    //   阈值改窗口：>38 防塌黑（关掉抬升是 42，留 4 的余量）、<70 防"发光"。
+    Check(L"暗背景：玻璃不许塌成黑、也不许发光（38 < lum < 70）", dark > 38.0 && dark < 70.0,
           L"lum=" + std::to_wstring((int)dark) +
-              L"（背景 18。破坏性验证实测：关掉抬升分支只有 42 ⇒ 阈值取 60，两侧余量都够）");
+              L"（背景 18；关掉抬升=42，旧值 0.22 时=79 ⇒ 上界 70 能抓住「发光」回归）");
     Check(L"亮背景：玻璃必须比背景压暗（保白字可读）", bright < 235.0 * 0.92,
           L"lum=" + std::to_wstring((int)bright) + L"（背景 235）");
-    Check(L"明暗自适应方向正确（暗处抬升、亮处压暗）", dark > 60.0 && bright < 216.0,
+    Check(L"明暗自适应方向正确（暗处抬升、亮处压暗）", dark > 38.0 && bright < 216.0,
           L"dark=" + std::to_wstring((int)dark) + L" bright=" + std::to_wstring((int)bright));
   }
 
@@ -765,6 +772,76 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
   //     · `LayoutEngine` 从 v1 起就算 `dotCenters`，渲染器**一次都没画过** ⇒ 满员时看不出还有第 2 页；
   //     · `RenderInput::hoverIndex` 长期是注释里的"预留（B7b 悬停）；本切片忽略"。
   //   判据都要求**几何**对上（不只是"多了点像素"），否则"画在错误位置"也会绿。
+  // ================= D77f（2026-10-27）：两个滑块**必须真的改像素** =================
+  //   为什么加这条：上一轮我把 glassOpacity / veilStrength 接进了合成，但三个玻璃贴图
+  //   缓存键里都没有它们 ⇒ 静态面板上"改了参数、贴图照用旧的" ⇒ 滑块假死。
+  //   判据必须走**同一个 Renderer 连续渲染**（第二张会撞缓存），逐像素比差异。
+  Row(L"\n## D77f 滑块消费方（不透明度 / 白纱）");
+  {
+    LayoutInput li;
+    li.grid = GridSpec{3, 3};
+    li.itemCount = 0;                                  // 空面板：背景占主导，差异更纯
+    li.anchor = MakeRect(200, 200, ScaleDipLocal(96, 96), ScaleDipLocal(96, 96));
+    li.workArea = MakeRect(0, 0, ScaleDipLocal(1920, 96), ScaleDipLocal(1080, 96));
+    li.dpi = 96;
+    LayoutResult lay = LayoutEngine::Compute(li);
+
+    // 合成背板：横向灰阶渐变（不依赖真实桌面；折射/模糊都不参与，只走已被模糊的口径）
+    const int BW = 256, BH = 256;
+    std::vector<uint8_t> bg((size_t)BW * (size_t)BH * 4, 0);
+    for (int y = 0; y < BH; ++y) {
+      for (int x = 0; x < BW; ++x) {
+        const size_t i = ((size_t)y * (size_t)BW + (size_t)x) * 4;
+        const uint8_t v = (uint8_t)(40 + x * 3 / 4);
+        bg[i + 0] = v; bg[i + 1] = (uint8_t)(v * 3 / 4); bg[i + 2] = (uint8_t)(255 - v);
+        bg[i + 3] = 255;
+      }
+    }
+    BackdropInput bd;
+    bd.bgra = bg.data();
+    bd.w = BW;
+    bd.h = BH;
+    bd.stride = BW * 4;
+    bd.screenRect = MakeRect(0, 0, BW, BH);
+
+    RenderInput base;
+    base.layout = lay;
+    base.dpi = 96;
+    base.collapsed = false;
+    base.expandProgress = 1.0;
+    base.viewportOverride = lay.widget;
+    base.backdrop = bd;
+    base.backdropSeq = 7;            // 固定序号：不让"背板变了"顶替掉我们要测的判据
+
+    RenderInput oFull = base, oLow = base, vFull = base, vNone = base;
+    oFull.glassOpacity = 1.0f;  oLow.glassOpacity = 0.35f;
+    vFull.veilStrength = 1.0f;  vNone.veilStrength = 0.0f;
+
+    auto pixelDiff = [](const RenderSurface& a2, const RenderSurface& b2) -> long long {
+      if (a2.w != b2.w || a2.h != b2.h || a2.bgra.size() != b2.bgra.size()) return -1;
+      long long d = 0;
+      for (size_t i = 0; i + 3 < a2.bgra.size(); i += 4) {
+        if (a2.bgra[i] != b2.bgra[i] || a2.bgra[i + 1] != b2.bgra[i + 1] ||
+            a2.bgra[i + 2] != b2.bgra[i + 2] || a2.bgra[i + 3] != b2.bgra[i + 3]) ++d;
+      }
+      return d;
+    };
+
+    RenderSurface sFull, sLow, sVFull, sVNone;
+    const bool okA = renderer.Render(oFull, &sFull);
+    const bool okB = okA && renderer.Render(oLow, &sLow);      // 紧接上一张 ⇒ 撞缓存
+    const bool okC = okB && renderer.Render(vFull, &sVFull);
+    const bool okD = okC && renderer.Render(vNone, &sVNone);
+    Check(L"D77f 四张均出图", okD, L"");
+    const long long dOp = okB ? pixelDiff(sFull, sLow) : -1;
+    const long long dVeil = okD ? pixelDiff(sVFull, sVNone) : -1;
+    Check(L"D77f 不透明度 1.0 → 0.35 必须改像素（≥500 且 <100% 尺寸）", dOp >= 500,
+          L"差异像素=" + std::to_wstring(dOp) +
+              L"（=0 ⇒ 缓存键漏了 glassOpacity，滑块假死）");
+    Check(L"D77f 白纱 1.0 → 0.0 必须改像素（≥200）", dVeil >= 200,
+          L"差异像素=" + std::to_wstring(dVeil) + L"（=0 ⇒ 缓存键漏了 veilStrength）");
+  }
+
   Row(L"\n## B7b-2 分页圆点与悬停");
   {
     LayoutInput li;

@@ -28,6 +28,7 @@
 #include "config/ConfigStore.h"
 #include "ui/Animator.h"
 #include "ui/CompositionHost.h"   // D64：DComp 呈现层
+#include "ui/DesktopBackdropService.h"   // D77b：宿主快照（异步）
 #include "ui/GpuGlass.h"           // G4：GPU 玻璃（直渲 DComp surface）
 #include "ui/LayoutEngine.h"
 #include "ui/Material.h"
@@ -437,6 +438,26 @@ class FolderWindow {
   //   返回 0 = 未采用格步（引擎走回退）。
   void TileStepForTest(int* px) const;
 
+  // ---- KI-229（2026-10-27）：背板"断流"观测（用户上报「拖动小窗时玻璃背景闪动」）----
+  //   为什么要两个计数：`drops` 是**原因**（谁把 backdropCur_ 作废了），`miss` 是**现象**
+  //   （上一帧有背板、这一帧没有 ⇒ 用户看到的一次闪动）。只判 drops 会漏掉"别处又清了"，
+  //   只判 miss 又看不出是谁清的 —— 两个都要。
+  int backdropDropsForTest() const { return backdropDrops_; }
+  int backdropMissFramesForTest() const { return backdropMissFrames_; }
+  // 手里的背板是否还在、覆盖矩形有没有被改写（加锁读；非 const 因为要拿 mutex）
+  bool hasBackdropForTest() {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    return backdropCur_ && !backdropCur_->empty() && backdropRect_.right > backdropRect_.left;
+  }
+  RECT backdropRectForTest() {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    return backdropRect_;
+  }
+  // 装一张合成背板（纯色、覆盖面板四周 200 DIP）。给探针用：
+  //   真实背板要 PrintWindow(Progman)（40–55ms 且依赖桌面状态），门禁里既慢又不确定；
+  //   而"拖动期间不得作废/不得断流"是**纯逻辑**判据，塞一张假底图就能确定性地测。
+  void SeedBackdropForTest();
+
   // 静止时必须为 0（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
 
@@ -519,6 +540,11 @@ class FolderWindow {
   CaptureService* capture_ = nullptr;
   uint64_t backdropToken_ = 0;
   std::mutex backdropMu_;
+  // ---- D77b（2026-10-25）：桌面宿主快照的异步执行器（不占用 UI 线程）----
+  std::unique_ptr<DesktopBackdropService> desktopSvc_;
+  double lastShotRequestMs_ = -1.0e9;   // 上一次请求的时刻（节流用；anim_ 的单调时钟）
+  double lastRefreshMs_ = -1.0e9;       // 上一次陈旧刷新（4s 节流）
+  double createMs_ = -1.0;              // D77e：窗口创建时刻（预热延后判据）
   // D64（2026-10-22）：DComp 呈现层（内容层；玻璃层 S3 叠在它下面）
   std::unique_ptr<CompositionHost> comp_;
 
@@ -559,13 +585,25 @@ class FolderWindow {
   bool prewarmOnly_ = false;     // 启动预热：拿到首帧后背板即退订（不常驻抓帧）
   bool prewarmTried_ = false;
   RECT prewarmPanelRect_{};      // 预热时的面板几何；变了就允许再预热
-  void StartBackdropCapture(const RECT& travelScreen, bool oneShot = false);
+  // ---- KI-229（2026-10-27）：拖动闪动的观测（见 backdropDropsForTest 的说明）----
+  int backdropDrops_ = 0;        // backdropCur_ 被作废的次数（原因侧；正常拖动应恒为 0）
+  int backdropMissFrames_ = 0;   // "上一帧有、这一帧没有"的次数（现象侧）
+  bool hadBackdropLastFrame_ = false;
+  int dragStatDrops0_ = 0;       // 本次拖动起点快照（松手时打印增量，便于人工复核）
+  int dragStatMiss0_ = 0;
+  // force=true：忽略"已覆盖"与节流（陈旧刷新用）
+  void StartBackdropCapture(const RECT& travelScreen, bool oneShot = false, bool force = false);
   // D63（2026-10-22，用户裁定「取消背景识别」）：**产品不再调用**下面的旧实现。
   //   保留它只为一次可回滚的开关（把 StartBackdropCapture 里的 early-return 去掉即可恢复），
   //   下一批会把整条背板链（订阅/材质/BackdropInput）一并删除，届时此声明也删。
   void StartBackdropCaptureLegacy(const RECT& travelScreen, bool oneShot);
   void StopBackdropCapture();
   void MaybePrewarmBackdrop();      // 收起态预热一次背板，避免首次展开"先灰后跳"
+  void RefreshBackdropWhenIdle();   // D77：动画落定后补抓（只在静止时抓，不占动画预算）
+  // D77b：把工作线程的结果搬进 backdropCur_。
+  //   为什么渲染前也要调：消息路径（kBackdropMsg）只在真正跑消息循环时有；
+  //   探针/夹具（`--dump-widget` 用 Sleep 等背板、不发消息）会永远取不到 ⇒ 出图是假的。
+  bool TakeBackdropIfReady();
   void RestartBackdropForGlass();   // 滑块去抖后重建（正展开时）
 
   Renderer renderer_;

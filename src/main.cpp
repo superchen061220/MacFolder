@@ -985,6 +985,13 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   } else if (cl.Has(L"probe-desktop-snapshot")) {
     // C1（2026-10-25）：桌面宿主快照能否作为“面板背后的背景”源
     rc = mf::RunProbeDesktopSnapshot(cl.Get(L"probe-desktop-snapshot", L"snapshot-out"));
+  } else if (cl.Has(L"probe-glass-snapshot")) {
+    // D77（2026-10-25）：宿主快照背板的视觉 A/B（桌面 / 背板 / 有背板 / 无背板）
+    rc = mf::RunProbeGlassSnapshot(cl.Get(L"probe-glass-snapshot", L"glass-snapshot-out"));
+  } else if (cl.Has(L"probe-glass-snapshot-break")) {
+    // 门禁 0（双向证明）：故意不把背板喂给着色器 ⇒ 两条核心断言必须报红
+    rc = mf::RunProbeGlassSnapshot(cl.Get(L"probe-glass-snapshot-break", L"glass-snapshot-break-out"),
+                                   true);
   } else if (cl.Has(L"test-crash")) {
     rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
   } else if (cl.Has(L"test-crash-break")) {

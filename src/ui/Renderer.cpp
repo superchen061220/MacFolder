@@ -26,9 +26,7 @@ double animNowMsForTest() {
 
 // D70（2026-10-23）：玻璃体不透明度（三处合成点共用：面板贴图 / 形变期逐帧玻璃 / 收起块贴图）。
 //   有背板时 ComposeGlass 的 alpha = 此值（0.85 = 85% 模糊背景 + 15% 真透，用户裁定"背景不透明"打回）。
-static constexpr float kGlassBodyOpacity = 0.85f;
-
-
+static constexpr float kGlassBodyOpacity = 0.85f;   // 默认档（RenderInput::glassOpacity 的默认值）
 #include <d2d1_1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -54,6 +52,16 @@ using Microsoft::WRL::ComPtr;
 
 namespace mf {
 namespace {
+
+// ---- D77c（2026-10-25）：设置面板两个滑块的**唯一换算点** ----
+//   三处合成点（面板贴图 / 形变期逐帧玻璃 / 收起块贴图）共用，别各写一份（KI-102 纪律）。
+//   白纱只乘令牌的 alpha，不动颜色 —— 令牌仍是观感的唯一真源。
+static theme::GlassLook LookForInput(const RenderInput& in) {
+  theme::GlassLook look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
+  look.tint.top.a *= in.veilStrength;
+  look.tint.bottom.a *= in.veilStrength;
+  return look;
+}
 
 D2D1_COLOR_F Rgba(int r, int g, int b, float a) {
   return D2D1::ColorF(r / 255.0f, g / 255.0f, b / 255.0f, a);
@@ -276,11 +284,16 @@ struct Renderer::Impl {
   int morphW = 0, morphH = 0;
   float morphRadius = -1.0f;
   float morphStrength = -1.0f, morphBlur = -1.0f;
+  // D77f（2026-10-27）：opacity / veil **必须进缓存键**，否则滑块改了贴图不重建 ⇒
+  //   "接了线但没效果"（上一轮就是这样：三个缓存键都只看 strength/blur/seq）。
+  float morphOpacity = -1.0f, morphVeil = -1.0f;
   int plateW = 0;
   int plateH = 0;
   float plateRadiusPx = 0.0f;
   float plateStrength = -1.0f;
   float plateBlur = -1.0f;      // D67：blur 也进缓存键（否则拖滑块贴图不更新）
+  float plateOpacity = -1.0f;   // D77f：同上（不透明度滑块）
+  float plateVeil = -1.0f;      // D77f：同上（白纱滑块）
   uint32_t plateStamp = 0;
   uint64_t plateSeq = 0;      // 背板序号（精确失效判据，见 RenderInput::backdropSeq）
   RECT plateScreen{};
@@ -294,6 +307,8 @@ struct Renderer::Impl {
   float plateTileRadius = 0.0f;
   float plateTileStrength = -1.0f;
   float plateTileBlur = -1.0f;
+  float plateTileOpacity = -1.0f;   // D77f：同面板贴图（否则收起块画不出滑块效果）
+  float plateTileVeil = -1.0f;
   uint32_t plateTileStamp = 0;
   uint64_t plateTileSeq = 0;
   RECT plateTileScreen{};
@@ -1185,6 +1200,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                        std::fabs(impl_->plateRadiusPx - nominalRadiusPx) > 0.25f ||
                        std::fabs(impl_->plateStrength - in.glassStrength) > 1.0e-4f ||
                        std::fabs(impl_->plateBlur - in.backdropBlur) > 1.0e-4f ||
+                       std::fabs(impl_->plateOpacity - in.glassOpacity) > 1.0e-4f ||
+                       std::fabs(impl_->plateVeil - in.veilStrength) > 1.0e-4f ||
                        contentChanged || !sameScreen));
         // ⚠ 2026-10-22 试过"形变期不重建"来省预算，**已撤回**：
         //   形变期的容器矩形每帧在变，复用上一帧的贴图会让"背板屏幕对齐"当场破
@@ -1197,8 +1214,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           spec.panelScreen = pscr;
           spec.radiusPx = nominalRadiusPx;
           spec.scale = scale;
-          spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
-          spec.opacity = kGlassBodyOpacity;
+          spec.look = LookForInput(in);
+          spec.opacity = in.glassOpacity;
           std::vector<uint8_t> px;
           if (ComposeGlass(in.backdrop, spec, &px)) {
             const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
@@ -1212,6 +1229,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
               impl_->plateRadiusPx = nominalRadiusPx;
               impl_->plateStrength = in.glassStrength;
               impl_->plateBlur = in.backdropBlur;
+              impl_->plateOpacity = in.glassOpacity;
+              impl_->plateVeil = in.veilStrength;
               impl_->plateStamp = stamp;
               impl_->plateSeq = in.backdropSeq;
               impl_->plateScreen = pscr;
@@ -1262,7 +1281,9 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                     std::fabs((float)ih - (float)impl_->morphH) <= 8.0f &&
                     std::fabs(radiusPx - impl_->morphRadius) <= 4.0f &&
                     std::fabs(in.glassStrength - impl_->morphStrength) < 1.0e-3f &&
-                    std::fabs(in.backdropBlur - impl_->morphBlur) < 1.0e-3f;
+                    std::fabs(in.backdropBlur - impl_->morphBlur) < 1.0e-3f &&
+                    std::fabs(in.glassOpacity - impl_->morphOpacity) < 1.0e-4f &&
+                    std::fabs(in.veilStrength - impl_->morphVeil) < 1.0e-4f;
                 if (cacheHit) {
                   rt->SetTransform(D2D1::Matrix3x2F::Identity());
                   rt->DrawBitmap(impl_->morphBmp.Get(), containerRect, 1.0f,
@@ -1292,8 +1313,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                 spec.panelScreen.bottom = spec.panelScreen.top + ih;
                 spec.radiusPx = radiusPx * geomScale;   // 与容器几何同一半径 ⇒ 轮廓与掩码同族同值
                 spec.scale = scale * geomScale;
-                spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
-                spec.opacity = kGlassBodyOpacity;
+                spec.look = LookForInput(in);
+                spec.opacity = in.glassOpacity;
                 std::vector<uint8_t> px;
                 const bool composed = !cacheHit && ComposeGlass(in.backdrop, spec, &px);
                 if (composed) {
@@ -1313,6 +1334,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                     impl_->morphRadius = radiusPx;
                     impl_->morphStrength = in.glassStrength;
                     impl_->morphBlur = in.backdropBlur;
+                    impl_->morphOpacity = in.glassOpacity;
+                    impl_->morphVeil = in.veilStrength;
                     morphGlassDrawn = true;
                     plateDrawn = true;   // 新玻璃已含全部观感 ⇒ 跳过旧叠层
                   }
@@ -2173,6 +2196,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                              std::fabs(impl_->plateTileRadius - collapsedRadius) > 0.25f ||
                              std::fabs(impl_->plateTileStrength - in.glassStrength) > 1.0e-4f ||
                              std::fabs(impl_->plateTileBlur - in.backdropBlur) > 1.0e-4f ||
+                             std::fabs(impl_->plateTileOpacity - in.glassOpacity) > 1.0e-4f ||
+                             std::fabs(impl_->plateTileVeil - in.veilStrength) > 1.0e-4f ||
                              contentChanged || !sameScreen;
         if (rebuild) {
           PlateSpec spec;
@@ -2181,8 +2206,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           spec.panelScreen = iconRect;   // 块自己在屏幕上的矩形（采样对齐）
           spec.radiusPx = collapsedRadius;
           spec.scale = scale;
-          spec.look = theme::LookForStrengthAndBlur(in.glassStrength, in.backdropBlur);
-          spec.opacity = kGlassBodyOpacity;
+          spec.look = LookForInput(in);
+          spec.opacity = in.glassOpacity;
           std::vector<uint8_t> px;
           if (ComposeGlass(in.backdrop, spec, &px)) {
             const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
@@ -2196,6 +2221,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
               impl_->plateTileRadius = collapsedRadius;
               impl_->plateTileStrength = in.glassStrength;
               impl_->plateTileBlur = in.backdropBlur;
+              impl_->plateTileOpacity = in.glassOpacity;
+              impl_->plateTileVeil = in.veilStrength;
               impl_->plateTileStamp = stamp;
               impl_->plateTileSeq = in.backdropSeq;
               impl_->plateTileScreen = iconRect;

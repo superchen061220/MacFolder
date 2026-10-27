@@ -118,6 +118,11 @@ int RunProbeDcompShow(const std::wstring& outDir);
 //   退出码 0 = 全部通过；2 = 失败（落盘对照图）。
 int RunProbeDesktopSnapshot(const std::wstring& outDir);
 
+// --probe-glass-snapshot=<目录>：D77 桌面宿主快照背板的视觉 A/B（2026-10-25）。
+//   同一块面板出四张图：真实桌面 / 模糊背板 / 有背板上屏 / 无背板上屏，
+//   并断言「背板真的进了着色器」「色散在跑」「无背板时无色散」。
+int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak = false);
+
 // ---- B7a-2 复检：用真实抓帧服务 + 真实渲染器出一帧 PNG（不依赖屏幕 Z 序）----
 // --dump-widget=<目录>：输出 widget-backdrop.png / widget-nobackdrop.png
 int RunDumpWidget(const std::wstring& outDir);

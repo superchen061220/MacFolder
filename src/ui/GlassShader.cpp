@@ -248,12 +248,12 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       if (hasBg) {
         const float t = Clamp01((lum - 18.0f) / 200.0f);   // 0 = 极暗背景，1 = 很亮
         if (t < 0.45f) {
-          const float lift = ((0.45f - t) / 0.45f) * 0.22f;
+          const float lift = ((0.45f - t) / 0.45f) * look.frost.darkLiftGain;
           r = Lerp(r, 255.0f, lift);
           g = Lerp(g, 255.0f, lift);
           b = Lerp(b, 255.0f, lift);
         } else {
-          const float veil = ((t - 0.45f) / 0.55f) * 0.20f;
+          const float veil = ((t - 0.45f) / 0.55f) * look.frost.veilGain;
           const float keep = 1.0f - veil;
           r *= keep;
           g *= keep;
@@ -303,6 +303,22 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
         r = Lerp(r, 255.0f, rimA);
         g = Lerp(g, 255.0f, rimA);
         b = Lerp(b, 255.0f, rimA);
+      }
+
+      // ---- 6.5 菲涅尔（D77，2026-10-25）----
+      //   掠射角反射：贴边处趋 1，与光向无关 ⇒ 背光面也有一圈白边（"环"做不到这件事）。
+      //   **只推颜色、不推 alpha**：alpha 带宽契约由 --test-render 守着，这一项不参与。
+      {
+        const float wide = band * look.spec.fresnelWidthRatio;
+        if (wide > 0.0f) {
+          const float graze = Clamp01(1.0f - e.dist / wide);
+          const float fres = look.spec.fresnelStrength * graze * graze * graze;
+          if (fres > 0.0f) {
+            r = Lerp(r, 255.0f, fres);
+            g = Lerp(g, 255.0f, fres);
+            b = Lerp(b, 255.0f, fres);
+          }
+        }
       }
 
       // ---- 7. 底缘反射（玻璃下方的桌面把光打回来）----

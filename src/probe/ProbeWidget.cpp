@@ -1876,6 +1876,34 @@ int RunTestWidget(const std::wstring& outDir) {
               L") icon=" + RectStr(widget.layout().icon) + L" 期望左留白=" +
               std::to_wstring(expPadX) + L" 上留白=" + std::to_wstring(pxTopPad));
 
+    // ---- ①-b KI-229（2026-10-27，用户上报「拖动小窗时玻璃背景闪动」）----
+    //   判据：拖动**不得**让背板断流。
+    //   机理（修前）：`MaybePrewarmBackdrop()` 挂在每次重排末尾，拖动时面板几何每帧变
+    //     ⇒ `geomChanged` 恒真 ⇒ 每帧 `backdropCur_.reset()`；而补抓有 120ms 节流
+    //     ⇒ 一个窗口里 ~14 帧没有背板、1 帧有 ⇒ GlassShader 的 `hasBg` 在
+    //     `glassOpacity` / `tint.baseAlpha` 之间跳变 = 整块闪动。
+    //   为什么用**合成背板**而不是等真实快照：PrintWindow(Progman) 要 40–55ms 且依赖桌面状态，
+    //     门禁里既慢又不确定；而"作废/断流"是纯逻辑判据，塞一张假底图就能确定性复现。
+    {
+      widget.SeedBackdropForTest();
+      const int drops0 = widget.backdropDropsForTest();
+      const RECT rect0 = widget.backdropRectForTest();
+      // 10 步 × (6,3) = 累计 +60px：足以越过旧判据的"中心距 > 40px"，且远小于合成背板的 200 DIP 余量
+      for (int i = 0; i < 10; ++i) widget.DragBy(POINT{6, 3});
+      const int drops = widget.backdropDropsForTest() - drops0;
+      const bool still = widget.hasBackdropForTest();
+      const RECT rect1 = widget.backdropRectForTest();
+      // ⚠ 这里**刻意不判** `backdropMissFramesForTest()`：本探针不注入 CaptureService，
+      //   渲染器拿不到背板（`if (capture_)`），断流计数在这个夹具里恒 0 ⇒ 会变成假绿断言。
+      //   "作废次数"与"背板是否还在"都是**纯逻辑**判据，与渲染器读不读无关，这才有判别力。
+      Check(L"KI-229：拖动 60px 不丢弃背板（修前每帧 geomChanged ⇒ 清空）", drops == 0,
+            L"作废次数=" + std::to_wstring(drops) + L"（期望 0；非 0 即拖动路径里又有人清背板）");
+      Check(L"KI-229：拖动后背板仍在、覆盖矩形未被改写", still && EqualRect(&rect0, &rect1) != FALSE,
+            L"仍在=" + std::to_wstring(still ? 1 : 0) + L" rect0=" + RectStr(rect0) +
+                L" rect1=" + RectStr(rect1));
+      widget.DragBy(POINT{-60, -30});   // 拖回原处，保持后续断言的坐标基准
+    }
+
     // ② 展开态拖动：面板跟着一起走，且仍完整可见（避让仍生效）
     widget.SetExpanded(true);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
@@ -4716,6 +4744,93 @@ int RunTestWidget(const std::wstring& outDir) {
                   std::to_wstring(weW) + L"x" + std::to_wstring(weH) +
                   L"（旧实现在这里恒等 —— 过冲被 `p>=1 return to` 吃掉）");
       }
+    }
+  }
+
+  // ================= ⑧ KI-232/233/234 鼠标交互响应（2026-10-27 用户上报「鼠标交互不灵敏」） =================
+  //   三条都是**鼠标上根本没有这条路**的契约缺口（设计-v6 §3/§5 有明文，产品只实现了键盘那一半），
+  //   全部用**真实消息路径**验证（PostMessage 到本窗口 + 就地泵；不注入系统级输入，附录 C 第 1 条）。
+  //   ⚠ 不放在前面几段里，是因为它们要改"网格/条目数"，会影响后面定序截图的尺寸判据。
+  Row(L"\n## 鼠标交互响应（单击启动 / 滚轮翻页 / 标签命中）");
+  {
+    const HWND h = widget.hwnd();
+    auto pump = [&](int ms) {
+      const DWORD t0 = GetTickCount();
+      while (GetTickCount() - t0 < (DWORD)ms) {
+        MSG m{};
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+          TranslateMessage(&m);
+          DispatchMessageW(&m);
+        }
+        Sleep(4);
+      }
+    };
+    auto lParamFor = [](POINT sc, HWND hwnd) -> LPARAM {
+      POINT c = sc;
+      ScreenToClient(hwnd, &c);
+      return (LPARAM)(((unsigned short)(unsigned short)c.y << 16) | (unsigned short)c.x);
+    };
+
+    widget.SetGrid(mf::GridSpec{3, 3});
+    {
+      std::vector<mf::FolderWindow::Item> items;
+      for (int i = 0; i < 18; ++i) {
+        mf::FolderWindow::Item it;
+        it.name = L"条目 " + std::to_wstring(i);
+        it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+        items.push_back(it);
+      }
+      widget.SetItems(std::move(items));
+    }
+    widget.SetExpanded(true);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    widget.RelayoutAndRedraw();
+    pump(30);
+
+    // ① KI-232：单击条目 = 启动（设计-v6 §3「网格里单击任意项直接启动」/ §5「单击即启动」）
+    //   修前这一击落到 `CommitInternalDrag` 的「未移动（按点击处理）」分支 —— 该分支只写日志、
+    //   什么都不做 ⇒ 鼠标点条目 100% 无反应（启动只存在于键盘 Enter / 1-9）。
+    {
+      const int cell = 2;
+      const RECT cr = widget.layout().cells[cell];
+      const POINT c{cr.left + (cr.right - cr.left) / 2, cr.top + (cr.bottom - cr.top) / 2};
+      PostMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(c, h));
+      pump(30);
+      PostMessageW(h, WM_LBUTTONUP, 0, lParamFor(c, h));
+      pump(60);
+      Check(L"KI-232 单击条目 → 启动（落点就是被点的那一项）",
+            widget.lastLaunchedItemIndex() == cell,
+            L"lastLaunched=" + std::to_wstring(widget.lastLaunchedItemIndex()) + L" 期望=" +
+                std::to_wstring(cell) + L"（-1 = 没启动，即修前行为）");
+    }
+
+    // ② KI-233：纵向滚轮 = 翻页（设计-v6 §3「翻页交互①」）
+    //   修前 WndProc **没有 WM_MOUSEWHEEL 分支**，滚轮直接落到 DefWindowProc ⇒ 面板上滚轮无效。
+    {
+      const int before = widget.page();
+      const bool multi = widget.pageCount() > 1;
+      PostMessageW(h, WM_MOUSEWHEEL, MAKEWPARAM(0, (WORD)(-WHEEL_DELTA)), 0);
+      pump(330);   // 翻页动画 220ms（+ 余量）
+      Check(L"KI-233 滚轮向下 → 下一页（修前无 WM_MOUSEWHEEL 分支）",
+            multi && widget.page() == before + 1,
+            L"pageCount=" + std::to_wstring(widget.pageCount()) + L" page=" +
+                std::to_wstring(before) + L"→" + std::to_wstring(widget.page()) +
+                L"（pageCount=1 时本用例不成立）");
+    }
+
+    // ③ KI-234：收起态点**标签**（块下方的名字）也算点图标
+    //   窗口矩形 = 块 ∪ 标签，而命中区修前只认 `layout_.icon` ⇒ 名字带是纯死区（无展开/无拖动/无日志）。
+    {
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.RelayoutAndRedraw();
+      const RECT lab = widget.layout().labelRect;
+      const POINT p{lab.left + (lab.right - lab.left) / 2, lab.top + (lab.bottom - lab.top) / 2};
+      const mf::FolderWindow::HitPart hp = widget.HitTestPart(p);
+      Check(L"KI-234 收起态点标签（块下方）→ 命中图标块（修前是死区）",
+            hp == mf::FolderWindow::HitPart::IconTile,
+            L"点=(" + std::to_wstring(p.x) + L"," + std::to_wstring(p.y) + L") label=" + RectStr(lab) +
+                L" 命中=" + std::to_wstring((int)hp));
     }
   }
 

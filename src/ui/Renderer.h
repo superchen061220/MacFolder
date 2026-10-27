@@ -109,6 +109,14 @@ struct RenderInput {
   //   两者在 `theme::LookForStrengthAndBlur` 合成，渲染器只负责"按 (尺寸, 圆角, 观感) 缓存贴图"。
   float backdropBlur = 0.6f;
 
+  // ---- D77c（2026-10-25）：两个此前"写而不读"的滑块终于有消费方 ----
+  //   glassOpacity  = 玻璃体不透明度（有背板时 alpha 就是它；越低越透）
+  //   veilStrength  = 顶部白纱权重系数（1 = 令牌原值，0.5 = 减半）
+  //   ⚠ 默认值取"与既有上屏一致"：opacity 0.85 = 旧的 kGlassBodyOpacity，veil 1.0 = 不减。
+  //     产品侧由 FolderWindow 从 settings 传真实值（默认 0.68 / 0.5 ⇒ 比旧形态更透，是用户要的方向）。
+  float glassOpacity = 0.85f;
+  float veilStrength = 1.0f;
+
   // ---- G4（2026-10-23）：DComp 模式内容层**不画玻璃体** ----
   //   玻璃由 GPU 玻璃 visual（GpuGlass 直渲）在内容层之下提供；
   //   内容层只画条目/标签/形变内容，玻璃区保持透明 ⇒ 双层合成，不叠加。

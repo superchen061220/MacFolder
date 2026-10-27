@@ -2818,3 +2818,55 @@ UI-v8 §11.2：**展开时立刻枚举一次 + 每 2s 轮询；静止（收起�
 |---|---|---|---|---|
 | **KI-228** | P1（观感/架构） | `ui/AcrylicHost`（已回退） | 无边框 popup 的 WCA Acrylic 宿主被画成不透明灰，覆盖桌面；`DwmExtendFrameIntoClientArea` 也无效 | **已回退，产品恢复 D74**；不再用“宿主窗”方案。若要系统材质，需单独评估 framed DComp/DWM 窗，不得再直接改 ULW 产品 |
 
+
+---
+
+## 83. 2026-10-27 · 拖动小窗"玻璃背景闪动"（KI-229，**已修**）
+
+> **来源**：用户「拖动小窗时玻璃背景出现闪动」。
+> **状态**：根因定位 + 修复 + 断言全部完成；报告
+> [KI-229-drag-backdrop-flash-20261027](evidence/KI-229-drag-backdrop-flash-20261027.md)。
+
+**根因（一句话）**：`MaybePrewarmBackdrop()` 挂在每次重排末尾，拖动时面板几何每帧变 ⇒
+`geomChanged` 恒真 ⇒ 每帧 `backdropCur_.reset()`；而补抓有 **120ms 节流** ⇒ 一个窗口里
+「~14 帧没有背板 + 1 帧有」。`GlassShader.cpp:343` 又把"有没有背板"映射成两套材质端点
+（`glassOpacity` 0.68 + 壁纸像素 ↔ `tint.baseAlpha` 0.24 + 中性底）⇒ 整块 8Hz 跳变。
+**不是**渲染时序/重绘/布局抖动/合成层问题（bbox 恒 95×95、ULW 无局部失效、产品默认不开 DComp）。
+
+**修复**：① 拖动中 `MaybePrewarmBackdrop()` 直接 return（跟随交给 `FollowBackdrop`）；
+② 作废判据改为「旧背板与当前面板**完全不相交**」——背板是屏幕坐标对齐的，位置变只越界 clamp，
+不会错位；③ `FollowBackdrop` 覆盖判定改看**已到手**的 `backdropRect_` 而非"请求过"的
+`backdropWantRect_`；④ 新增 `backdropDrops_` / `backdropMissFrames_` 与拖动结束日志。
+
+**门禁**：widget **290(新 +2)** / render 152 / layout 68 / material 39 / settings 71 /
+drop 38 / undo 23 / config 68 / app 57 / crash 19 / capture 34 —— **全 fail=0**；
+破坏对照（旧判据放回）⇒ KI-229 两条断言双红（fail=2）。
+
+| 编号 | 级别 | 位置 | 问题 | 现状 / 下一步 |
+|---|---|---|---|---|
+| **KI-229** | P0（用户可见观感） | `ui/FolderWindow.cpp` `MaybePrewarmBackdrop` / `FollowBackdrop` | 拖动时每帧作废背板 + 120ms 节流补抓 ⇒ `hasBg` 8Hz 翻转 ⇒ 玻璃背景闪动 | **已修**；断言 `--test-widget` 两条（含破坏对照） |
+| **KI-230** | P2（探针/产品分叉） | `ui/FolderWindow.cpp` `UpdateLayeredContent` / `RenderToSurface` 的 `if (capture_)` | D77 之后背板生产者是 `desktopSvc_`，但渲染输入仍以 `capture_` 为闸；CaptureService 启动失败时快照背板静默进不了渲染器 | **未修**（本轮实测：改成 `capture_ \|\| desktopSvc_` 会让 `--test-widget` 吃到真实桌面快照、翻红 2 条像素断言）。下一步要同时给探针注入抓帧服务并重定基线 |
+
+---
+
+## 84. 2026-10-27 · 鼠标交互不灵敏（KI-231…235）
+
+> **来源**：用户「鼠标交互不灵敏」。
+> **结论**：**主因不是性能，而是鼠标这一侧没接线** —— 设计-v6 §3/§5 要求的三个鼠标交互
+> （单击条目启动 / 滚轮翻页 / 点名字）在产品里**没有对应消息分支**，启动只存在于键盘。
+> 报告：[KI-231-235-mouse-responsiveness-20261027](evidence/KI-231-235-mouse-responsiveness-20261027.md)。
+
+**实测（排除性能说）**：`RelayoutAndRedraw` 21/171 次 ≥3ms（最大 46ms，首次建纹理），其余 <3ms；
+`ProcessWatcher::Snapshot()` 2–5ms（UI 线程、展开时一次 + 每 2s 一次）。都不足以造成"点不动"。
+
+| 编号 | 级别 | 位置 | 问题 | 现状 / 下一步 |
+|---|---|---|---|---|
+| **KI-232** | **P0（契约缺口）** | `FolderWindow.cpp` `WM_LBUTTONUP` → `CommitInternalDrag` 的「未移动」分支 | 该分支**只写日志**、`return false` ⇒ **点条目 100% 无反应**；`LaunchCell` 只被键盘 `VK_RETURN` / `'1'-'9'` 调用。类样式无 `CS_DBLCLKS`、也无 `WM_LBUTTONDBLCLK` ⇒ 双击同样无效。设计-v6 §3「网格里单击任意项直接启动」/§5「单击即启动」 | **已修**：`idrag_` 未移动时清状态并 `LaunchCell(cell, Shift)`；按下/抬起必须同一项。断言 1 条（真实消息路径），破坏对照：`if(false && !wasDrag)` ⇒ `lastLaunched=8 期望=2` 红 |
+| **KI-233** | P1（契约缺口） | `FolderWindow.cpp` `WndProc` | **没有 `WM_MOUSEWHEEL` 分支**（落到 `DefWindowProc`）⇒ 面板上滚轮无效，翻页只剩键盘。设计-v6 §3「翻页交互① 滚轮」 | **已修**：新增分支；闸门与键盘同口径（生长/收缩期不翻页）；只按方向翻（高精度滚轮单次 delta 可能 <120）。断言 1 条，破坏（开头 `return 0`）⇒ `page=0→0` 红 |
+| **KI-234** | P2（死区） | `FolderWindow::HitTestPart` 收起态 | 窗口矩形 = 块 ∪ 标签，命中区只判 `layout_.icon` ⇒ **标签带（95×20）是死区**：点名字不展开、不拖动、无日志 | **已修**：改用 `layout_.widget`。断言 1 条，破坏（改回 icon）⇒ `命中=0` 红 |
+| **KI-235** | P3（笔误） | `RegisterClassOnce` | `wc.style = CS_HREDRAW \| CS_HREDRAW`（`CS_VREDRAW` 写成重复项） | **已修**：`CS_HREDRAW \| CS_VREDRAW`。当前 ULW 每帧整幅提交 ⇒ 不可见，属潜在坑 |
+| **KI-231** | P2（两处**需裁决**） | ① `HitTestPart` 动画期只认 Panel（KI-194）；② `PrepareForInteraction` 无条件 `SetCapture`（KI-106） | ① 展开/收起动画（500/360ms）期间**所有点击被吞**；② 面板开着时点其它窗口，**第一击被我们收下用于收起**（KI-119） ⇒ 用户感知都是"点了没反应/要点两次" | **未修（需产品裁决）**：① 可把点击排队到动画结束执行（代价：动作延后 0.3s）；② 可把窗外那一击 `WindowFromPoint` 后重放给落点窗口（代价：重放风险）。两者都要真机试用，不能只改代码 |
+| — | P3（性能尾项） | `ProcessWatcher::Snapshot` | 每 2s 在 **UI 线程**枚举全部进程（`OpenProcess`+`QueryFullProcessImageName`），实测 2–5ms | 建议后续挪到工作线程或改 `CreateToolhelp32Snapshot`（直接给 exe 名，无需逐 PID 开句柄） |
+
+**门禁**：widget **293 (新 +3)** / render 152 / layout 68 / material 39 / settings 71 / drop 38 /
+undo 23 / config 68 / app 57 / crash 19 / capture 34 —— 全 fail=0；三处破坏各自**单点报红**（见上表）。

@@ -111,7 +111,8 @@ struct SettingsWindow::Impl {
 };
 
 // ---------------------------------------------------------------------------
-// 结构：3 组 / 9 行（D71 起撤下"背景模糊"——读屏停用，模糊无输入；"导出/导入"仍按 F12 缓议不渲染）
+// 结构：3 组 / 9 行（D77c 起"背景模糊/不透明度/白纱"三行**都在默认路径生效**；
+//   "导出/导入"仍按 F12 缓议不渲染）
 // ---------------------------------------------------------------------------
 const std::vector<std::wstring>& SettingsWindow::GroupTitles() {
   static const std::vector<std::wstring> k = {L"外观", L"行为", L"数据"};
@@ -166,9 +167,11 @@ std::wstring SettingsWindow::RowHints(int row) {
   switch (row) {
     case kRowTheme: return L"浅色 / 深色 / 跟随系统";
     case kRowGlass: return L"边缘折射带强度";
-    case kRowBlur: return L"背景磨砂强度（仅 --dcomp 模式生效）";
-    case kRowOpacity: return L"玻璃体越透越低（--dcomp 模式）";
-    case kRowVeil: return L"顶部白纱强度，0 = 无白雾（--dcomp 模式）";
+    // D77c（2026-10-26）：三个滑块**都已在默认（ULW）路径生效**，原来的
+    //   「仅 --dcomp 模式生效」是 D74 时代的实情（无背板 ⇒ 只有一个旋钮），现在过期了。
+    case kRowBlur: return L"背景磨砂强度，展开时生效（0 = 清晰透过）";
+    case kRowOpacity: return L"玻璃体不透明度，越低越透";
+    case kRowVeil: return L"顶部白纱强度，0 = 无白雾";
     case kRowCoexist: return L"写而不读 · F20 缓议";
     case kRowPortable: return L"写而不读 · F13 缓议";
     case kRowGrid: return L"仅作新建文件夹的默认值";

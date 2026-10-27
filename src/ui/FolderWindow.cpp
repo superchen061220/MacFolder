@@ -8,6 +8,7 @@
 
 #include "capture/CaptureService.h"
 #include "ui/Material.h"
+#include "ui/DesktopBackdrop.h"   // D77：桌面宿主快照背板（不读屏、不设 WDA）
 #include "ui/Theme.h"   // iOS 26（2026-10-22）：玻璃令牌（模糊/饱和度的唯一真源）
 
 #include <dwmapi.h>
@@ -55,6 +56,12 @@ constexpr UINT_PTR kGlassTimerId = 0x4D48;   // 'MH'
 // B7b-3（F7）：运行中指示点的轮询定时器（只展开期间存在；收起即 KillTimer）。
 //   2s 是 UI-v8 §11.2 的定稿值：足够「点了启动马上看到点」，又不至于让 EnumProcesses 变成常态功耗。
 constexpr UINT_PTR kProcessPollTimerId = 0x4D49;   // 'MI'
+// D77e（2026-10-26）：预热**延后一拍**的一次性定时器。
+//   为什么：冷启动的第一次全屏 PrintWindow 要 46–84ms，而窗口刚建好就预热会与
+//   "用户立刻点开"（探针就是立刻展开）的动画并行 ⇒ 展开帧数 24 → 17~19（实测）。
+//   延后 350ms：真实用户点不了这么快，探针也不会再撞上。
+constexpr UINT_PTR kPrewarmTimerId = 0x4D4A;   // 'MJ'
+constexpr UINT kPrewarmDelayMs = 350;
 constexpr UINT kProcessPollMs = 2000;
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
 //   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
@@ -131,7 +138,10 @@ void RegisterClassOnce(HINSTANCE hInst) {
   if (g_classRegistered) return;
   WNDCLASSEXW wc{};
   wc.cbSize = sizeof(wc);
-  wc.style = CS_HREDRAW | CS_HREDRAW;
+  // ---- KI-235（2026-10-27）：`CS_HREDRAW | CS_HREDRAW` 是把 CS_VREDRAW 写成了重复项 ----
+  //   后果：纵向改变尺寸时不整窗重画。本窗口是 ULW 自绘（每帧整幅提交），所以当前没有
+  //   可见缺陷；但它是**潜在**的（一旦有人加 WM_PAINT 局部绘制就会露出来），且属于明显笔误。
+  wc.style = CS_HREDRAW | CS_VREDRAW;
   wc.lpfnWndProc = &FolderWindow::WndProc;
   wc.hInstance = hInst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -264,6 +274,18 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     return false;
   }
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+  createMs_ = anim_.Now();
+
+  // ---- D77b（2026-10-25）：宿主快照异步执行器 ----
+  //   起不来就退回 hasBg=false 的保底形态（记 Warn，不静默）——纯观感降级，不影响功能。
+  desktopSvc_ = std::make_unique<DesktopBackdropService>();
+  {
+    std::wstring serr;
+    if (!desktopSvc_->Start(hwnd_, kBackdropMsg, &serr)) {
+      Log::Warn(L"D77b: 快照线程启动失败（玻璃退回无背板形态）: " + serr);
+      desktopSvc_.reset();
+    }
+  }
 
   // ---- G2（2026-10-23）：DComp 呈现层，**仅 `--dcomp` 时启用**（默认 ULW，见头文件说明）----
   if (DCompPresentationEnabled()) {
@@ -327,6 +349,12 @@ void FolderWindow::SetLabel(const std::wstring& label) {
 FolderWindow::~FolderWindow() { Destroy(); }
 
 void FolderWindow::Destroy() {
+  // D77b：先停快照线程（join），再走后面的拆解 —— 它只投消息，不持有 this，
+  //   但消息目标窗口即将销毁，必须先断掉。
+  if (desktopSvc_) {
+    desktopSvc_->Stop();
+    desktopSvc_.reset();
+  }
   // 2026-10-25（P1）：先停掉后台复制并 join。worker 只持有 copySink_（不持有 this），
   //   置 alive=false 后它不会再往队列里投结果；join 保证退出时没有线程还在碰静态对象。
   if (copySink_) {
@@ -477,7 +505,7 @@ void FolderWindow::SetGlassStrength(double s) {
   glassStrength_ = nv;
   // 面板正展开：去抖后按新参数重建位移场（见 kGlassTimerId 注释）。
   //   收起态只改缓存值，下次展开生效（不要为一次滑动去抓整段桌面）。
-  if (!expanded_ || !capture_ || !hwnd_) return;
+  if (!expanded_ || !hwnd_) return;
   SetTimer(hwnd_, kGlassTimerId, 250, nullptr);   // 同 id 再次调用会重置，天然去抖
 }
 
@@ -487,7 +515,7 @@ void FolderWindow::SetBackdropBlur(double b) {
   backdropBlur_ = nv;
   // 与 SetGlassStrength 同构：σ 是在**抓帧线程的回调里捕获**的（lambda 按值捕获 gp），
   //   不重订阅就永远是旧半径 —— 所以这里必须重订阅，不能只改成员。
-  if (!expanded_ || !capture_ || !hwnd_) return;
+  if (!expanded_ || !hwnd_) return;
   SetTimer(hwnd_, kGlassTimerId, 250, nullptr);
 }
 
@@ -497,7 +525,36 @@ void FolderWindow::SetBackdropBlur(double b) {
 //   提前量让连续拖动时不必每条鼠标消息都重请求（覆盖判定按已请求区域 ⇒ 天然节流）；
 //   泵出的帧走抓帧线程模糊 → 回 UI 线程重画，玻璃内容随位置连续更新，不再 clamp 出拉丝。
 void FolderWindow::FollowBackdrop() {
-  if (!capture_ || !backdropToken_ || !hwnd_) return;
+  // ---- D77b（2026-10-25）：快照路径也有"拖动跟随" ----
+  //   没有 token（不走 DDA）时要单独处理：按 DDA 同一口径"按已请求区覆盖判定"来节流，
+  //   否则每一条 WM_MOUSEMOVE 都会重抓一次 40ms 的全屏快照。
+  //   请求是异步的（不卡 UI），但**内容会晚 ~40ms 到位**，所以给 56 DIP 的提前量。
+  if (!backdropToken_) {
+    if (!desktopSvc_ || !hwnd_) return;
+    RECT panel = layout_.panel;
+    if (panel.right <= panel.left || panel.bottom <= panel.top) return;
+    InflateRect(&panel, DipToPx(24, dpi_), DipToPx(24, dpi_));
+    // ---- KI-229（2026-10-27）：覆盖判定看**已到手**的背板，不看"请求过"的区域 ----
+    //   `backdropWantRect_` 只表示"请求发出去了"，它可能还在飞、也可能被 gen 丢弃；
+    //   按它判定会把面板误判成"已覆盖"而不再补抓。而且它与预热用的 margin（18 DIP）
+    //   不是同一口径 ⇒ 旧写法在拖动时几乎**永远判为不覆盖**，每条 mousemove 都去申请一次
+    //   （被 120ms 节流吸收，实际退化成一个心跳）。改看真实覆盖后由"面板走出已覆盖区"
+    //   触发补抓，节奏自然（约每 80 DIP 一次），也不会与预热抢节奏。
+    bool covered = false;
+    {
+      std::lock_guard<std::mutex> lk(backdropMu_);
+      if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
+        covered = backdropRect_.left <= panel.left && backdropRect_.top <= panel.top &&
+                  backdropRect_.right >= panel.right && backdropRect_.bottom >= panel.bottom;
+      }
+    }
+    if (covered) return;   // 手里的背板仍覆盖面板（含余量）⇒ 不动
+    RECT want = panel;
+    InflateRect(&want, DipToPx(56, dpi_), DipToPx(56, dpi_));
+    StartBackdropCapture(want, false, true);
+    return;
+  }
+  if (!capture_ || !hwnd_) return;
   RECT panel = layout_.panel;     // 屏幕坐标（layout 全是屏幕坐标）
   if (panel.right <= panel.left || panel.bottom <= panel.top) return;
   const int margin = DipToPx(24, dpi_);
@@ -639,14 +696,17 @@ void FolderWindow::SetThemeMode(const std::wstring& mode) {
 }
 
 void FolderWindow::RestartBackdropForGlass() {
-  if (!expanded_ || !capture_ || !hwnd_) return;
+  // ⚠ 不再要求 `capture_`（DDA）：D77 之后背板来自宿主快照，DDA 服务只是个空壳。
+  //   原来这里因 `!capture_` 直接 return ⇒ 无 DDA 时**模糊/强度滑块整体失效**。
+  if (!expanded_ || !hwnd_) return;
   RECT travel = rect();
   travel.left = std::min({travel.left, layout_.widget.left, layout_.panel.left});
   travel.top = std::min({travel.top, layout_.widget.top, layout_.panel.top});
   travel.right = std::max({travel.right, layout_.widget.right, layout_.panel.right});
   travel.bottom = std::max({travel.bottom, layout_.widget.bottom, layout_.panel.bottom});
   StopBackdropCapture();
-  StartBackdropCapture(travel);
+  // force=true：σ 变了，旧背板是按旧半径烘焙的，必须重裁（走全屏原图缓存，约 2ms）
+  StartBackdropCapture(travel, false, true);
   Log::Info(L"B7a-2: 折射强度 → " + std::to_wstring(glassStrength_) + L" / 背景模糊 → " +
             std::to_wstring(backdropBlur_) + L"（已重订阅背板）");
 }
@@ -654,10 +714,28 @@ void FolderWindow::RestartBackdropForGlass() {
 void FolderWindow::MaybePrewarmBackdrop() {
   // 首次展开"先灰后跳"的根因：抓帧首帧要等帧泵 + 材质（实测 ~120ms），而展开动画立刻开始。
   //   收起态先预热一次（订阅 → 首帧 → 立即退订），展开时直接复用；不常驻抓帧。
-  if (!capture_ || !hwnd_ || expanded_ || anim_.running()) return;
+  // ⚠ 不要求 `capture_`：D77 之后背板来自宿主快照，没有 DDA 服务也要能预热。
+  if (!hwnd_ || expanded_ || anim_.running()) return;
+  // ---- KI-229（2026-10-27，用户上报「拖动小窗时玻璃背景闪动」）：拖动中**不碰背板** ----
+  //   本函数只该回答一件事：「收起态静止时，要不要提前备一张 321×321 的底图」。
+  //   但它挂在 `RelayoutAndRedraw()` 末尾（每次重排都调），而拖动时面板几何**每帧都在变**
+  //   ⇒ 下面的 `geomChanged` 恒真 ⇒ 旧版每帧 `backdropCur_.reset()`；
+  //   而 `StartBackdropCapture` 有 120ms 节流（见该函数 `lastShotRequestMs_` 注释），
+  //   绝大多数帧的补抓请求被吞掉 ⇒ 一个 120ms 窗口里「~14 帧没有背板 + 1 帧有」。
+  //   `GlassShader` 的 alpha 又按 `hasBg` 二选一（glassOpacity ↔ tint.baseAlpha），
+  //   于是上屏变成 ~8Hz 的整块明暗/内容跳变 —— 这就是用户看到的"闪动"。
+  //   ⇒ 拖动期间的背板跟随**只由 FollowBackdrop() 负责**（它有 56 DIP 提前量 + 覆盖判定，
+  //     且"到达即替换"、从不把手里那张清空）。这里直接退出，一不做作废、二不发请求。
+  if (drag_.active) return;
+  // D77e：窗口刚建好就预热 ⇒ 冷抓帧会与"立刻点开"的动画撞车（实测掉 5–7 帧）。
+  //   延后一拍再预热；真实用户的点击不会这么快。
+  if (createMs_ > 0.0 && anim_.Now() - createMs_ < (double)kPrewarmDelayMs) {
+    SetTimer(hwnd_, kPrewarmTimerId, kPrewarmDelayMs, nullptr);
+    return;
+  }
   const RECT& pn = layout_.panel;
   if (pn.right <= pn.left || pn.bottom <= pn.top) return;
-  // 面板几何变了（尺寸/位置/DPI）⇒ 旧预热作废（否则收起块会画到旧位置的背板）
+  // 面板几何变了（尺寸/位置/DPI）⇒ 允许再预热一次
   bool geomChanged = false;
   if (prewarmPanelRect_.right > prewarmPanelRect_.left &&
       (prewarmPanelRect_.left != pn.left || prewarmPanelRect_.top != pn.top ||
@@ -667,11 +745,22 @@ void FolderWindow::MaybePrewarmBackdrop() {
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
     if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
-      const int dx = (backdropRect_.left + backdropRect_.right) / 2 -
-                     (pn.left + pn.right) / 2;
-      const int dy = (backdropRect_.top + backdropRect_.bottom) / 2 -
-                     (pn.top + pn.bottom) / 2;
-      if (geomChanged || dx * dx + dy * dy > 40 * 40) backdropCur_.reset();
+      // ---- KI-229（2026-10-27）：作废判据从「几何变了/中心距 > 40px」改成「完全画不到」----
+      //   ⚠ 旧写法：
+      //       if (geomChanged || dx*dx + dy*dy > 40*40) backdropCur_.reset();
+      //     它的收益只有一个：面板挪远了以后不再拿旧图采样（避免边缘越界 clamp 拉丝）。
+      //     代价却是**接下来若干帧一张背板都没有**（补抓还有 120ms 节流），
+      //     而玻璃的 alpha/色源完全由「有没有背板」决定 ⇒ 整块跳变 = 闪动。
+      //   ⇒ 正确的取舍是「宁可边缘拉丝一帧，也不要整块消失」：
+      //     · 背板是**屏幕坐标对齐**的（GlassShader 用 `panelScreen − bd.screenRect` 采样），
+      //       位置变了**不会错位**，只会越界 clamp；
+      //     · 新图由 FollowBackdrop 以"到达即替换"的方式换上，中间不需要空窗。
+      //     只有旧图与当前面板**完全不相交**（换屏 / 被拖到另一块屏）时才真的留不住。
+      RECT overlap{};
+      if (!IntersectRect(&overlap, &backdropRect_, &pn)) {
+        backdropCur_.reset();
+        ++backdropDrops_;      // KI-229：观测（探针断言用；正常拖动应当恒为 0）
+      }
     }
   }
   if (geomChanged) prewarmTried_ = false;
@@ -687,7 +776,7 @@ void FolderWindow::MaybePrewarmBackdrop() {
   StartBackdropCapture(travel, true);
 }
 
-void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) {
+void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot, bool force) {
   // ============================================================================
   // D67（2026-10-23，用户裁定「恢复读屏，要可调背景模糊」）——**推翻 D63 的 early-return**。
   //
@@ -721,6 +810,56 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot) 
   //   ⚠ 恢复读屏 = 先解决"窗口不依赖 WDA 也能拿到背后背景"（本机没有可行 API），
   //     否则就是拿可见性换模糊，不能只删这个 return。
   // ============================================================================
+  // ---- D77 / D77b（2026-10-25）：桌面宿主快照背板（**异步**）----
+  //   抓 `Progman`（或壁纸 WorkerW）的快照 —— 它只画「壁纸 + 图标」，**不含本窗口**，
+  //   因此不需要 WDA_EXCLUDEFROMCAPTURE，D74 的"截图必须可见"依然成立。
+  //   ⚠ 抓一次 = PrintWindow(全屏) + 9MB 拷贝 + 裁剪模糊 = **40–55ms**。
+  //     同步放在展开路径里会把「展开时长 ≈500ms」打成 **358ms**（下界 375 ⇒ 红）、
+  //     帧数 24→20（实测 A/B）。所以这里**只投请求**，抓帧在工作线程里做，
+  //     完成后投 kBackdropMsg，UI 线程 Take() 再重画。
+  {
+    RECT want = travelScreen;
+    const int margin = DipToPx(18, dpi_);   // 与 DDA 路径同一口径：位移一律向内采样
+    want.left -= margin;
+    want.top -= margin;
+    want.right += margin;
+    want.bottom += margin;
+
+    // 已有背板**完全覆盖**请求区 ⇒ 复用（覆盖判定，不是中心距：
+    //   中心距判据会让"预热的小图"被展开态复用 ⇒ 面板右下角越界 clamp 拉丝）。
+    if (!force) {
+      std::lock_guard<std::mutex> lk(backdropMu_);
+      if (backdropCur_ && backdropRect_.right > backdropRect_.left &&
+          backdropRect_.left <= want.left && backdropRect_.top <= want.top &&
+          backdropRect_.right >= want.right && backdropRect_.bottom >= want.bottom) {
+        return;
+      }
+    }
+    if (!desktopSvc_) return;                       // 线程起不来 ⇒ 保底形态
+    if (desktopSvc_->pending()) return;             // 上一张还没回来，不排队
+    // ---- 节流（**force 也不绕**）----
+    //   拖动时 WM_MOUSEMOVE 很密；缓存命中的裁剪虽然只有 2ms，但每条消息都请求会
+    //   把日志写穿（实测一次拖动刷几百行）。120ms ≈ 8 次/秒，肉眼足够连续。
+    const double nowMs = anim_.Now();
+    if (nowMs - lastShotRequestMs_ < 120.0) return;
+    lastShotRequestMs_ = nowMs;
+    // ---- 动画期间**不请求**（2026-10-26 复测后定稿）----
+    //   即使命中缓存（裁剪 2–3ms）也不划算：结果会投一条 kBackdropMsg，让 UI 线程在
+    //   动画中多出一次整幅重绘 + 玻璃贴图失效重算 ⇒ 实测帧数 24 → 17~19。
+    //   展开用的是预热那张（覆盖整个行程），位置变了由**落定后**的 RefreshBackdropWhenIdle 补。
+    if (anim_.running()) return;
+
+    // σ / 饱和度都来自**唯一换算点**（与 DDA 路径同一个函数，改滑块两边一起动）
+    const theme::Frost frost = theme::FrostForBlur((float)backdropBlur_);
+    desktopSvc_->Request(want, frost.blurSigmaDip, frost.saturate, dpi_);
+    // 请求区记账（拖动跟随的"已请求区"覆盖判定用）
+    backdropWantRect_ = want;
+    hasBackdropWant_ = true;
+    Log::Info(L"D77b: 请求宿主快照 " + std::to_wstring(want.right - want.left) + L"x" +
+              std::to_wstring(want.bottom - want.top) + L" σ=" +
+              std::to_wstring(frost.blurSigmaDip) + L"DIP" + (oneShot ? L"（预热）" : L""));
+  }
+
   (void)travelScreen;
   (void)oneShot;
   return;
@@ -812,6 +951,41 @@ void FolderWindow::StopBackdropCapture() {
   //   位置变化时由 StartBackdropCapture 的中心距判据作废旧背板。
 }
 
+bool FolderWindow::TakeBackdropIfReady() {
+  if (!desktopSvc_) return false;
+  DesktopBackdropResult r;
+  if (!desktopSvc_->Take(&r)) return false;
+  auto buf = std::make_shared<std::vector<uint8_t>>(std::move(r.bgra));
+  {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    backdropCur_ = std::move(buf);
+    backdropRect_ = r.screenRect;
+    ++backdropSeq_;
+  }
+  Log::Info(L"D77b: 背板就绪 " + std::to_wstring(r.w) + L"x" + std::to_wstring(r.h) +
+            L" host=" + r.hostKind + L" 耗时=" + std::to_wstring((int)desktopSvc_->lastMs()) +
+            L"ms 全屏抓=" + std::to_wstring((int)desktopSvc_->fullCaptures()) + L" 命中缓存=" +
+            std::to_wstring((int)desktopSvc_->fullHits()) + L" 丢弃=" +
+            std::to_wstring((int)desktopSvc_->dropped()));
+  return true;
+}
+
+// ---- D77（2026-10-25）：**静止时**补抓背板 ----
+//   为什么要有这一步：抓一次宿主快照 40–55ms，绝不能落在动画里（见 StartBackdropCapture 的
+//   硬规矩）。而"第一次展开"可能还没预热过（程序刚起、用户立刻点开）⇒ 动画结束后补抓一张，
+//   下一帧（kBackdropMsg 触发重绘）玻璃就有背景了。
+//   只有一个"覆盖面板就没必要重抓"的判据，避免每次展开都花 40ms。
+void FolderWindow::RefreshBackdropWhenIdle() {
+  if (anim_.running() || !expanded_) return;
+  if (layout_.panel.right <= layout_.panel.left) return;
+  // 4s 节流：陈旧刷新的目的是"壁纸/图标变了能自愈"，不需要更密（每次仍是一次全屏 PrintWindow）。
+  const double nowMs = anim_.Now();
+  if (nowMs - lastRefreshMs_ < 4000.0) return;
+  lastRefreshMs_ = nowMs;
+  // force=true：不看"已覆盖"，因为这一类就是为了内容变了才重抓
+  StartBackdropCapture(layout_.panel, true, true);
+}
+
 bool FolderWindow::SetExpanded(bool on) {
   if (expanded_ == on) return false;
   // B7b-2：状态切换先清悬停/按压（收起后条目不存在；展开后鼠标位置也已换坐标系）
@@ -828,6 +1002,10 @@ bool FolderWindow::SetExpanded(bool on) {
   //   Start 必须在前 —— 否则 RelayoutAndRedraw 会按 p=1 画终态、用户看到"先跳一下"）。
   //   ⇒ Start 用标称时长起步，重排完立刻补设行程（首次 Advance 之前，判停还没用过它）。
   anim_.Start(on ? AnimKind::Expand : AnimKind::Collapse);
+  if (desktopSvc_) {
+    desktopSvc_->SetAnimating(true);                  // D77b：动画期间禁止真抓
+    desktopSvc_->SetExpanded(on);                     // D77d：展开态不刷新全屏原图
+  }
   // 窗口尺寸先落到目标包围盒（否则没有地方画中间态）
   RelayoutAndRedraw();
   if (on) {
@@ -1370,6 +1548,9 @@ bool FolderWindow::TickAnimation() {
                overBudgetFrames_, timerWakeDrives_, frameSampleCount_,
                sumRenderMs_ / n, sumSubmitMs_ / n, sumPumpMs_ / n, sumIterMs_ / n);
     Log::Info(buf);
+    // ---- D77：落定后补抓背板（在统计行之后调 ⇒ 不污染本段的时长/帧数实测）----
+    if (desktopSvc_) desktopSvc_->SetAnimating(false);
+    if (expanded_) RefreshBackdropWhenIdle();
     // ---- D53：删掉这里的第二次 `UpdateLayeredContent(1.0)` ----
     //   ⚠ 旧代码在本段末尾又画了一帧"终态"，但**上面第 552 行画的已经是同一帧**：
     //     `AdvanceTo()` 判停时已经调过 `Finish()`（progress_ 精确置 1），且此刻
@@ -1627,7 +1808,13 @@ FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) 
   //   ⇒ 展开态**不认 icon**（锚点已被面板覆盖），判定顺序 = 条目格 → 面板 → 外部；
   //     收起态才是 icon 优先（那时面板不存在，点块就是要展开/拖动）。
   if (!expanded_) {
-    if (PtInRect(&layout_.icon, ptScreen)) return HitPart::IconTile;
+    // ---- KI-234（2026-10-27，用户上报「鼠标交互不灵敏」）：命中区 = **块 ∪ 标签** ----
+    //   修前只认 `layout_.icon`（图形块）—— 但收起态窗口矩形是 LayoutEngine 算出的
+    //   "块 ∪ 标签"包围盒，标签带（块下方约 30px）**在窗口里却不在命中区** ⇒
+    //   点文件夹名字既不展开、也不拖动、也没有任何日志，纯死区。
+    //   用户手最自然的落点恰恰是"名字"，所以这条比它的面积更显眼。
+    //   改成 `layout_.widget`（= 收起态窗口矩形）后：点名字 = 点图标（同一语义，含右键菜单）。
+    if (PtInRect(&layout_.widget, ptScreen)) return HitPart::IconTile;
   }
   for (size_t i = 2; i < hitTable_.size(); ++i) {
     if (PtInRect(&hitTable_[i], ptScreen)) {
@@ -1700,6 +1887,7 @@ void FolderWindow::DragBy(POINT screenDelta) {
 
 bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface) {
   if (!surface) return false;
+  TakeBackdropIfReady();   // D77b：探针/夹具不发消息，出图前主动取一次结果
   RenderInput in;
   in.layout = layout_;
   in.collapsed = !expanded_;
@@ -1717,6 +1905,8 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
   in.glassStrength = (float)glassStrength_;
   in.backdropBlur = (float)backdropBlur_;   // D67
+  in.glassOpacity = (float)glassOpacity_;   // D77c：终于有消费方（CPU 玻璃路径）
+  in.veilStrength = (float)veilStrength_;
   in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
@@ -1729,6 +1919,12 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
   uint64_t backdropSeq = 0;
+  // ⚠ KI-229（2026-10-27）：本行**刻意保持** `capture_`（不是 `capture_ || desktopSvc_`）。
+  //   实测（本轮）：改判据会让 `--test-widget` 的玻璃突然吃到真实桌面快照（该探针不注入
+  //   CaptureService，桌面快照却是常驻的），直接翻红两条像素级断言（D48 文字偏移、
+  //   "长名称不越出格底"）—— 探针与产品的渲染输入因此分叉。
+  //   已知遗留（不在本 bug 范围）：产品里 CaptureService 启动失败会顺带让 D77 快照背板
+  //   进不了渲染器；要修得同时给探针注入抓帧服务并重定基线，不能只改这一行。
   if (capture_) {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
@@ -1876,6 +2072,7 @@ DWORD RenderGpuGlassFrameGuard(FolderWindow* self, void** faultAddr) {
 
 void FolderWindow::UpdateLayeredContent(double progress) {
   if (!hwnd_) return;
+  TakeBackdropIfReady();   // D77b：结果由工作线程放好，这里搬进背板缓存
   // ---- 渲染（B4 切片 2 的 Renderer：D2D → 预乘 BGRA 缓冲）----
   RenderInput in;
   in.layout = layout_;
@@ -1896,6 +2093,8 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   //   是唯一能按 (尺寸, 圆角, 强度) 缓存透镜贴图的地方。换算点仍是 theme::LookForStrength。
   in.glassStrength = (float)glassStrength_;
   in.backdropBlur = (float)backdropBlur_;   // D67
+  in.glassOpacity = (float)glassOpacity_;   // D77c：终于有消费方（CPU 玻璃路径）
+  in.veilStrength = (float)veilStrength_;
   in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
@@ -1908,6 +2107,12 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
   uint64_t backdropSeq = 0;
+  // ⚠ KI-229（2026-10-27）：本行**刻意保持** `capture_`（不是 `capture_ || desktopSvc_`）。
+  //   实测（本轮）：改判据会让 `--test-widget` 的玻璃突然吃到真实桌面快照（该探针不注入
+  //   CaptureService，桌面快照却是常驻的），直接翻红两条像素级断言（D48 文字偏移、
+  //   "长名称不越出格底"）—— 探针与产品的渲染输入因此分叉。
+  //   已知遗留（不在本 bug 范围）：产品里 CaptureService 启动失败会顺带让 D77 快照背板
+  //   进不了渲染器；要修得同时给探针注入抓帧服务并重定基线，不能只改这一行。
   if (capture_) {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
@@ -1923,6 +2128,13 @@ void FolderWindow::UpdateLayeredContent(double progress) {
     in.backdrop.h = backdropRect.bottom - backdropRect.top;
     in.backdrop.stride = in.backdrop.w * 4;
     in.backdrop.screenRect = backdropRect;
+  }
+  // ---- KI-229：背板"断流"计数（防回归判据，见头文件 backdropMissFrames_）----
+  //   "上一帧有背板、这一帧没有" = 用户看到的一次闪动；冷启动一直没有不算。
+  {
+    const bool has = in.backdrop.valid();
+    if (!has && hadBackdropLastFrame_) ++backdropMissFrames_;
+    hadBackdropLastFrame_ = has;
   }
 
   // ---- 2026-10-15：窗口生长 —— 渲染原点 = **当前窗口矩形**，并告知形变起点 ----
@@ -2050,7 +2262,21 @@ void FolderWindow::ReleaseSubmitResources() {
 
 void FolderWindow::ApplyDpiForWindow() {
   if (!hwnd_) return;
+  const UINT dpiBefore = dpi_;
   dpi_ = mf::DpiForWindow(hwnd_);
+  // ---- D77g（2026-10-27）：DPI 变了 ⇒ 背板必须作废 ----
+  //   σ 是 "DIP × dpi/96" 的**像素半径**，烘焙进像素后就固定了；换屏（125%→150%）
+  //   只重排布局不会重裁背板 ⇒ 模糊量还是旧屏的。这里清掉并补抓一次。
+  if (dpiBefore != 0 && dpi_ != dpiBefore) {
+    {
+      std::lock_guard<std::mutex> lk(backdropMu_);
+      backdropCur_.reset();
+      backdropRect_ = RECT{};
+      ++backdropSeq_;
+    }
+    lastRefreshMs_ = -1.0e9;
+    lastShotRequestMs_ = -1.0e9;
+  }
   // ---- B4j：DPI 变了 ⇒ 吸附格口必须**重查**（格口物理尺寸随 DPI/屏而变）----
   //   顺序刻意在 InvalidateDesktopGridCache 之后：先失效步长缓存，再查询才会真的打到 Shell。
   //   ⚠ 返回值是 fromShell，尺寸从 outPx 参数拿（与 Create 处同一教训）。
@@ -2111,6 +2337,43 @@ void FolderWindow::GridStepForTest(int* cx, int* cy, bool* fromShell) const {
 // ---- D32：面板格边长（px，方形）—— 与产品**同一条**取值路径（TileStepPx），见头文件 KI-102 注释 ----
 void FolderWindow::TileStepForTest(int* px) const {
   if (px) *px = TileStepPx();   // 0 = 未采用（引擎走回退），不是"格边长为 0"
+}
+
+// ---- KI-229（2026-10-27）：装一张合成背板（探针用，见头文件说明）----
+void FolderWindow::SeedBackdropForTest() {
+  RECT r = layout_.panel;
+  if (!hwnd_ || r.right <= r.left || r.bottom <= r.top) return;
+  InflateRect(&r, DipToPx(200, dpi_), DipToPx(200, dpi_));
+  const int w = r.right - r.left;
+  const int h = r.bottom - r.top;
+  if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return;
+  auto buf = std::make_shared<std::vector<uint8_t>>((size_t)w * (size_t)h * 4, (uint8_t)0);
+  // 中灰不透明：既要让 `hasBg` 成立（GlassShader 读到像素才会走"有背板"分支），
+  //   又要让明度自适应（暗抬亮/亮压暗）落在中间档，避免顺带改变观感判据。
+  for (size_t i = 0; i + 3 < buf->size(); i += 4) {
+    (*buf)[i + 0] = 0x80;
+    (*buf)[i + 1] = 0x80;
+    (*buf)[i + 2] = 0x80;
+    (*buf)[i + 3] = 0xFF;
+  }
+  {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    backdropCur_ = std::move(buf);
+    backdropRect_ = r;
+    ++backdropSeq_;
+  }
+  // ⚠ 这两行是夹具的**必要条件**，别删：
+  //   `MaybePrewarmBackdrop()` 的 `geomChanged` 只有在 `prewarmPanelRect_` 有效时才可能为真，
+  //   而它只在"真的发过一次预热请求"后才被赋值。产品里拖动前必然预热过（日志有 321×321 请求），
+  //   探针里没有（不注入抓帧服务 / 桌面快照线程也不发）。
+  //   ⇒ 不补这两行，`geomChanged` 在探针里恒为 0，本用例会变成"永远绿"的假断言
+  //     （实测：不加时把旧判据放回去也照样绿）。
+  prewarmPanelRect_ = layout_.panel;   // 假装"刚预热完，面板就在此处"
+  prewarmTried_ = true;
+  backdropDrops_ = 0;
+  backdropMissFrames_ = 0;
+  hadBackdropLastFrame_ = false;
+  Log::Info(L"KI-229 探针：装入合成背板 " + std::to_wstring(w) + L"x" + std::to_wstring(h));
 }
 
 void FolderWindow::SavePosition(FolderConfig* folder) const {
@@ -2197,7 +2460,10 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       RelayoutAndRedraw();
       return 0;
 
-    case kBackdropMsg:
+    case kBackdropMsg: {
+      // D77b：工作线程只置了"有结果"，这里在 UI 线程取走并落进背板缓存，
+      //   再重画（跨线程不碰 D2D/窗口，与 B7a-2 同一口径）。
+      TakeBackdropIfReady();
       // B7a-2：抓帧线程只放了缓冲，这里在 UI 线程重画（不跨线程碰 D2D/窗口）
       UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
       if (prewarmOnly_) {
@@ -2207,6 +2473,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (!expanded_ && !anim_.running()) StopBackdropCapture();
       }
       return 0;
+    }
 
     // ---- B5：条目右键菜单（F2 / D16 冻结清单）----
     //   收起态图标右键 = 同款菜单（FD-17）：此时 cell<0，菜单里只有对"整个文件夹"有意义的项
@@ -2299,8 +2566,14 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
       // 动画帧驱动（设计 §7.8：SetTimer 只在动画期间存在 —— 结束时就 KillTimer）
       // B7b-3（F7）：2s 轮询运行中状态（只展开时挂；收起时已在 StopProcessPolling 里摘掉）
+      if (wp == kPrewarmTimerId) {
+        KillTimer(hwnd_, kPrewarmTimerId);
+        MaybePrewarmBackdrop();     // D77e：延后到此刻再预热
+        return 0;
+      }
       if (wp == kProcessPollTimerId) {
         RefreshRunningNow();
+        RefreshBackdropWhenIdle();   // D77b：顺带做陈旧背板刷新（内部自带 4s 节流）
         return 0;
       }
       if (wp == kAnimTimerId) {
@@ -2414,6 +2687,28 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_NCHITTEST:
       return HTCLIENT;
 
+    case WM_MOUSEWHEEL: {
+      // ---- KI-233（2026-10-27，用户上报「鼠标交互不灵敏」）：纵向滚轮 = 翻页 ----
+      //   设计-v6 §3「满员」行把翻页交互定为「① 滚轮（纵向滚轮 = 翻页）② 单击底部圆点
+      //   ③ PageUp/PageDown 或 ←/→」。修前 WndProc **根本没有 WM_MOUSEWHEEL 分支**
+      //   （直接落到 DefWindowProc）⇒ 在面板上滚轮毫无反应，翻页只剩键盘。
+      //   闸门与键盘 OnKeyDown 同口径：生长/收缩期间不翻页（SetPage 会把生长**直接落定**，
+      //   用户看到的是"抽一下"）。只按**方向**翻，不看幅度 —— 高精度/电容滚轮的单次 delta
+      //   可能远小于 WHEEL_DELTA，按幅度判会"滚了没反应"。
+      if (!expanded_) return 0;
+      if (anim_.running() &&
+          (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+        return 0;
+      }
+      const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+      if (delta > 0) {
+        if (SetPage(currentPage_ - 1)) Log::Info(L"FolderWindow: 滚轮 → 上一页");
+      } else if (delta < 0) {
+        if (SetPage(currentPage_ + 1)) Log::Info(L"FolderWindow: 滚轮 → 下一页");
+      }
+      return 0;
+    }
+
     case WM_LBUTTONDOWN: {
       // B4 停等点补充：**挂件本体可拖动**（此前恒 HTCLIENT + 无鼠标移动处理 = 完全动不了，
       //   实测用户试用时当场发现）。设计 §7.6 允许"SetCapture 或 WM_ACTIVATE 两条路之一"，
@@ -2430,6 +2725,9 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         RECT w = rect();
         drag_.startWin = POINT{w.left, w.top};
         drag_.threshold = (std::max)((int)GetSystemMetrics(SM_CXDRAG), (int)GetSystemMetrics(SM_CYDRAG));
+        // KI-229：记下拖动起点的背板计数 —— 松手时打印增量，用来人工复核"拖动有没有让玻璃闪"
+        dragStatDrops0_ = backdropDrops_;
+        dragStatMiss0_ = backdropMissFrames_;
         SyncCapture();
         Log::Info(L"FolderWindow: 按下图标块 → 进入拖动候选（阈值 " +
                   std::to_wstring(drag_.threshold) + L"px）");
@@ -2534,6 +2832,29 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       if (idrag_.active) {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ClientToScreen(hwnd_, &pt);
+        const bool wasDrag = idrag_.moved;
+        const int pressedIdx = idrag_.from;
+        if (!wasDrag) {
+          // ---- KI-232（2026-10-27，用户上报「鼠标交互不灵敏」）：**单击条目 = 启动** ----
+          //   修前：这一击落到 `CommitInternalDrag` 的「未移动（按点击处理）」分支，而那个分支
+          //   只写一行日志、**什么都不做** ⇒ 鼠标点条目 100% 无反应。启动只存在于键盘
+          //   （Enter / 1-9），那条日志的原文就是"（启动归 B5 键盘路径）"。
+          //   而设计-v6 §3/§5 的契约是「网格里**单击任意项直接启动**」「Shift+单击 = 以管理员运行」
+          //   ⇒ 这是**契约缺口**，不是交互取舍。用户感知就是"点了没反应"。
+          //   清理拖动状态（不走 CancelInternalDrag：那是"取消"语义，会给单击刷一条误导日志）
+          idrag_.active = false;
+          idrag_.moved = false;
+          idrag_.from = -1;
+          SetDropHighlight(-1);
+          // 按下与抬起必须落在**同一项**（用户拖到别处再松手不算点击）
+          int cell = -1;
+          const HitPart part = HitTestPart(pt, &cell);
+          const int idx = (part == HitPart::Cell) ? CellToItemIndex(cell) : -1;
+          if (idx >= 0 && idx == pressedIdx) {
+            LaunchCell(cell, GetKeyState(VK_SHIFT) < 0);   // Shift+单击 = 管理员（同一条契约）
+          }
+          return 0;
+        }
         CommitInternalDrag(pt);
         return 0;
       }
@@ -2565,6 +2886,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             Log::Info(L"FolderWindow: 拖动结束（已在格点上）→ (" + std::to_wstring(lastPos_.x) +
                       L"," + std::to_wstring(lastPos_.y) + L")");
           }
+          // ---- KI-229：拖动全程的背板健康度（用户"玻璃背景闪动"上报的人工复核入口）----
+          //   期望恒为「作废 0 次 / 断流 0 帧」。若再出现非 0，说明又有谁在拖动路径里清背板。
+          Log::Info(L"KI-229: 拖动结束 → 背板作废 " +
+                    std::to_wstring(backdropDrops_ - dragStatDrops0_) + L" 次 / 断流 " +
+                    std::to_wstring(backdropMissFrames_ - dragStatMiss0_) + L" 帧");
         } else {
           // 没过阈值 = 点击 → 才触发展开/收起（否则"想点一下"会把挂件搬走）
           Log::Info(L"FolderWindow: 单击图标块 → 切换展开态");
