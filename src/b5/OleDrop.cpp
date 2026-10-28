@@ -11,7 +11,9 @@ namespace {
 // CF_HDROP 的 FORMATETC（tymed = HGLOBAL）
 FORMATETC FmtHDrop() {
   FORMATETC f{};
-  f.cfFormat = (CLIPFORMAT)RegisterClipboardFormatW(CFSTR_SHELLIDLIST);   // 占位，真正用的是 CF_HDROP
+  // 2026-10-28：原先这里先 `RegisterClipboardFormatW(CFSTR_SHELLIDLIST)` 再被下一行覆盖
+  //   —— 纯死调用，而它出现在 GetData/QueryGetData/ExtractDropPaths 的每次格式比对里
+  //   （拖入时 OLE 会反复问）。删掉，只留真正用的 CF_HDROP。
   f.cfFormat = CF_HDROP;
   f.ptd = nullptr;
   f.dwAspect = DVASPECT_CONTENT;
@@ -331,6 +333,11 @@ class FormatEnum final : public IEnumFORMATETC {
     return n;
   }
   STDMETHODIMP Next(ULONG celt, FORMATETC* out, ULONG* fetched) override {
+    // 2026-10-28：celt>0 而 out 为空时**不能**往下写（原实现直接 out[n++]，空指针即 AV）。
+    if (celt > 0 && !out) {
+      if (fetched) *fetched = 0;
+      return E_POINTER;
+    }
     ULONG n = 0;
     while (n < celt && pos_ < fmts_.size()) {
       out[n++] = fmts_[pos_++];
@@ -339,8 +346,15 @@ class FormatEnum final : public IEnumFORMATETC {
     return n == celt ? S_OK : S_FALSE;
   }
   STDMETHODIMP Skip(ULONG celt) override {
+    // 2026-10-28：`pos_ += celt` 不夹取 ⇒ 失败后 pos_ 越界（Next 有 pos_<size 保护不会越读，
+    //   但状态不是良定义的；连续的 Skip/Next 组合会放大误差）。先判剩余量再推进。
+    const size_t remain = fmts_.size() - pos_;
+    if ((size_t)celt > remain) {
+      pos_ = fmts_.size();
+      return S_FALSE;
+    }
     pos_ += celt;
-    return pos_ <= fmts_.size() ? S_OK : S_FALSE;
+    return S_OK;
   }
   STDMETHODIMP Reset() override { pos_ = 0; return S_OK; }
   STDMETHODIMP Clone(IEnumFORMATETC** out) override {

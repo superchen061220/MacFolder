@@ -116,6 +116,37 @@ inline void SampleBackdrop(const BackdropView& bd, float bx, float by, float out
 
 }  // namespace
 
+// ---- 2026-10-28（P1-1）：把"整帧常量"从逐像素路径里提出来 ----
+//   光向的 cos/sin、镜面环带宽 rimW 都只依赖 `look`/`scale`，却被 `RimAlphaAt` 和
+//   "内侧柔光"两处**每像素各算一遍**。275² 的面上一段动画就是 ~15 万次三角运算
+//   （+ 一个除法和两次 smoothstep 的域计算）。这是纯粹的重复计算，提出来逐值不变。
+namespace {
+inline float LightCos(float angleDeg) { return std::cos(angleDeg * 3.14159265358979f / 180.0f); }
+inline float LightSin(float angleDeg) { return std::sin(angleDeg * 3.14159265358979f / 180.0f); }
+inline float RimWidthFor(const PlateSpec& spec) {
+  return std::max(1.6f, spec.look.spec.rimDip * spec.scale * 0.95f);
+}
+// 与 `RimAlphaAt` **同一份**实现（单一实现，避免两处口径分叉）：lx/ly/rimW 由调用方给。
+float RimAlphaAtDir(const PlateSpec& spec, float nx, float ny, float distanceToEdge, float rimW,
+                    float lx, float ly) {
+  const theme::Specular& sp = spec.look.spec;
+  // 法线朝光 ⇒ 亮；背光 ⇒ 只留环境量（玻璃的背光面不是黑的，是"更薄"）
+  const float ndl = Clamp01(nx * lx + ny * ly);
+  const float dir = sp.ambient + (1.0f - sp.ambient) * std::pow(ndl, 1.6f);
+  auto smooth = [](float a, float b, float x) {
+    const float t = Clamp01((x - a) / (b - a));
+    return t * t * (3.0f - 2.0f * t);
+  };
+  const float inner = smooth(0.0f, rimW * 0.45f, distanceToEdge);
+  const float outer = 1.0f - smooth(rimW * 0.45f, rimW * 1.70f, distanceToEdge);
+  const float band = inner * outer;
+  // 轮廓最外一丝"接光"：保留，但压低成柔光，不再是 1px 白线
+  const float catchEdge = 1.0f - smooth(0.0f, rimW * 0.90f, std::fabs(distanceToEdge));
+  const float amp = sp.rimFloor + (sp.rimStrength - sp.rimFloor) * dir;
+  return Clamp01(amp * band + 0.08f * catchEdge);
+}
+}  // namespace
+
 LensSample SampleLensAt(const PlateSpec& spec, float x, float y) {
   LensSample s;
   if (!spec.valid()) return s;
@@ -133,29 +164,11 @@ LensSample SampleLensAt(const PlateSpec& spec, float x, float y) {
 }
 
 float RimAlphaAt(const PlateSpec& spec, float nx, float ny, float distanceToEdge) {
-  const theme::Specular& sp = spec.look.spec;
-  const float rad = sp.lightAngleDeg * 3.14159265358979f / 180.0f;
-  const float lx = std::cos(rad);
-  const float ly = std::sin(rad);
-  // 法线朝光 ⇒ 亮；背光 ⇒ 只留环境量（玻璃的背光面不是黑的，是"更薄"）
-  const float ndl = Clamp01(nx * lx + ny * ly);
-  const float dir = sp.ambient + (1.0f - sp.ambient) * std::pow(ndl, 1.6f);
-
-  // 环带：v5 软边（2026-10-25）——
-  //   先放宽到 2.6×rimW 后用户反馈「更奇怪、范围再小一点」⇒ 收窄到 ~1.7×rimW，
-  //   仍用 smoothstep（不是硬三角），接光再压低。
-  const float rimW = std::max(1.6f, sp.rimDip * spec.scale * 0.95f);
-  auto smooth = [](float a, float b, float x) {
-    const float t = Clamp01((x - a) / (b - a));
-    return t * t * (3.0f - 2.0f * t);
-  };
-  const float inner = smooth(0.0f, rimW * 0.45f, distanceToEdge);
-  const float outer = 1.0f - smooth(rimW * 0.45f, rimW * 1.70f, distanceToEdge);
-  const float band = inner * outer;
-  // 轮廓最外一丝"接光"：保留，但压低成柔光，不再是 1px 白线
-  const float catchEdge = 1.0f - smooth(0.0f, rimW * 0.90f, std::fabs(distanceToEdge));
-  const float amp = sp.rimFloor + (sp.rimStrength - sp.rimFloor) * dir;
-  return Clamp01(amp * band + 0.08f * catchEdge);
+  // 2026-10-28（P1-1）：这里保留"算一次 cos/sin"的独立入口（探针/其它调用方用），
+  //   但真正的公式只有 `RimAlphaAtDir` 一份；ComposeGlass 走的是**已预计算**的版本。
+  return RimAlphaAtDir(spec, nx, ny, distanceToEdge, RimWidthFor(spec),
+                       LightCos(spec.look.spec.lightAngleDeg),
+                       LightSin(spec.look.spec.lightAngleDeg));
 }
 
 bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uint8_t>* out) {
@@ -182,6 +195,14 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
   const float innerH = std::max(1.0f, look.shadow.innerShadowHeightDip * spec.scale);
   const float glowW = std::max(1.0f, look.spec.innerGlowWidthDip * spec.scale);
   const float bounceH = std::max(1.0f, look.spec.bounceHeightDip * spec.scale);
+  // ---- 2026-10-28（P1-1）：整帧常量提到逐像素循环之外 ----
+  //   光向 cos/sin 与镜面环带宽 rimW 只依赖 look/scale；原来这两项在每像素上各算一遍
+  //   （镜面环一次、内侧柔光又一次）。提出去后逐像素成本只剩乘加。
+  const float lightX = LightCos(look.spec.lightAngleDeg);
+  const float lightY = LightSin(look.spec.lightAngleDeg);
+  const float rimW = RimWidthFor(spec);
+  // 内部快路径的判据：这几条"到此为止恒为 0"的边界与下方公式**逐值等价**（见各使用点）
+  const float rimCut = rimW * 1.70f;
 
   for (int yy = 0; yy < h; ++yy) {
     uint8_t* row = out->data() + (size_t)yy * (size_t)w * 4;
@@ -196,8 +217,13 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       if (cov <= 0.0f) continue;   // 轮廓外：保持全透明
 
       // ---- 1. 采样（透镜位移 + 色散）----
-      const float edgeT = Clamp01(1.0f - e.dist / band);
-      const float disp = peak * std::pow(edgeT, falloff);
+      // 2026-10-28（P1-1）：`e.dist >= band` 时原式 `Clamp01(1-d/band)` 恒 0 ⇒ `pow(0,f)==0`
+      //   ⇒ disp 恒 0。内部像素（squircle 里占绝大多数）整段跳过 div + pow。
+      float disp = 0.0f;
+      if (e.dist < band) {
+        const float edgeT = Clamp01(1.0f - e.dist / band);
+        disp = peak * std::pow(edgeT, falloff);
+      }
       float r = 0.0f, g = 0.0f, b = 0.0f;
       if (hasBg) {
         const float sx0 = spec.panelScreen.left + (float)xx / kx + e.nx * disp;
@@ -282,9 +308,10 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       }
 
       // ---- 5. 内侧柔光（宽、极淡、同向）----
-      {
-        const float rad = look.spec.lightAngleDeg * 3.14159265358979f / 180.0f;
-        const float ndl = Clamp01(e.nx * std::cos(rad) + e.ny * std::sin(rad));
+      // 2026-10-28（P1-1）：`e.dist >= glowW` 时 gl 恒 0 ⇒ a 恒 0 ⇒ 三个 Lerp 是空操作。
+      //   同时改用循环外算好的 lightX/lightY（原来这里每像素一次 cos/sin）。
+      if (e.dist < glowW) {
+        const float ndl = Clamp01(e.nx * lightX + e.ny * lightY);
         float gl = Clamp01(1.0f - e.dist / glowW);
         gl *= gl;
         const float a = look.spec.innerGlowStrength * gl * ndl;
@@ -299,10 +326,15 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       //     物理上也对：玻璃边缘的光学路径更长 ⇒ 更亮也更不透明。
       float rimA = 0.0f;
       {
-        rimA = RimAlphaAt(spec, e.nx, e.ny, e.dist);
-        r = Lerp(r, 255.0f, rimA);
-        g = Lerp(g, 255.0f, rimA);
-        b = Lerp(b, 255.0f, rimA);
+        // 2026-10-28（P1-1）：`e.dist >= 1.70×rimW` 时 outer 与 catchEdge 都恒为 0
+        //   ⇒ 原式结果精确为 0（smooth 在 x>=b 时返回 1）。跳过两次 smoothstep。
+        rimA = (e.dist >= rimCut) ? 0.0f
+                                  : RimAlphaAtDir(spec, e.nx, e.ny, e.dist, rimW, lightX, lightY);
+        if (rimA > 0.0f) {
+          r = Lerp(r, 255.0f, rimA);
+          g = Lerp(g, 255.0f, rimA);
+          b = Lerp(b, 255.0f, rimA);
+        }
       }
 
       // ---- 6.5 菲涅尔（D77，2026-10-25）----

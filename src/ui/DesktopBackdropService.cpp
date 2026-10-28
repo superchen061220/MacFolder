@@ -105,11 +105,15 @@ void DesktopBackdropService::Loop() {
     std::wstring err;
 
     // ---- 缓存判定：只有"首次 / 4s 过期 / 覆盖不到请求区"才真抓全屏 ----
+    //   2026-10-28（P0-3）：锁内**只做判定**，并拷一份原图指针（O(1)）。
+    //   裁剪+模糊（3–8ms）必须放到锁外 —— 之前两者都在 `mu_` 里，
+    //   UI 线程的 `Request()`（拖动时每次 WM_MOUSEMOVE）与 `Take()`（每帧）被整段阻塞。
     bool needCapture = false;
+    std::shared_ptr<const DesktopBackdropResult> src;
     {
       std::lock_guard<std::mutex> lk(mu_);
       const double now = NowMs();
-      const bool haveFull = !full_.bgra.empty();
+      const bool haveFull = full_ && !full_->bgra.empty();
       if (!haveFull) {
         needCapture = true;                 // 首次：无论如何都得抓一次
       } else if (expanded_.load(std::memory_order_acquire)) {
@@ -122,17 +126,18 @@ void DesktopBackdropService::Loop() {
         //   拿原始 want 比会永远"没覆盖" ⇒ 每次请求都重抓全屏
         //   （实测：命中恒 0、2 次展开 = 2 次 PrintWindow）。
         RECT w = want;
-        w.left = (std::max)(w.left, full_.screenRect.left);
-        w.top = (std::max)(w.top, full_.screenRect.top);
-        w.right = (std::min)(w.right, full_.screenRect.right);
-        w.bottom = (std::min)(w.bottom, full_.screenRect.bottom);
+        w.left = (std::max)(w.left, full_->screenRect.left);
+        w.top = (std::max)(w.top, full_->screenRect.top);
+        w.right = (std::min)(w.right, full_->screenRect.right);
+        w.bottom = (std::min)(w.bottom, full_->screenRect.bottom);
         const bool usable = (w.right - w.left >= 8) && (w.bottom - w.top >= 8);
         // 夹完仍与缓存区不同 ⇒ 说明请求跑到了宿主覆盖不到的地方（换屏）才重抓
         RECT inter{};
-        IntersectRect(&inter, &w, &full_.screenRect);
+        IntersectRect(&inter, &w, &full_->screenRect);
         needCapture = !usable || !EqualRect(&inter, &w);
       }
-      if (!needCapture) ++fullHits_;
+      if (!needCapture) fullHits_.fetch_add(1, std::memory_order_relaxed);
+      src = full_;                          // 锁内拷贝指针（不是拷贝 9MB 像素）
     }
 
     // 交互闸：动画期间不许真抓（见 SetAnimating 的说明）
@@ -140,7 +145,7 @@ void DesktopBackdropService::Loop() {
       bool haveCache = false;
       {
         std::lock_guard<std::mutex> lk(mu_);
-        haveCache = !full_.bgra.empty();
+        haveCache = full_ && !full_->bgra.empty();
       }
       if (!haveCache) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -168,19 +173,24 @@ void DesktopBackdropService::Loop() {
       }
     }
 
+    // ---- 缩放/模糊一律在锁外 ----
     bool ok = false;
     if (needCapture) {
       DesktopBackdropResult fullNew;
       if (CaptureDesktopHost(&fullNew, &err)) {
-        std::lock_guard<std::mutex> lk(mu_);
-        full_ = std::move(fullNew);
-        fullMs_ = NowMs();
-        ++fullCaptures_;
-        ok = CropBlurBackdrop(full_, want, sigma, sat, dpi, &r, &err);
+        // 先发布（锁内只做指针交换），再在锁外用这份**不可变**快照裁剪
+        auto published = std::make_shared<const DesktopBackdropResult>(std::move(fullNew));
+        {
+          std::lock_guard<std::mutex> lk(mu_);
+          full_ = published;
+          fullMs_ = NowMs();
+          fullCaptures_.fetch_add(1, std::memory_order_relaxed);
+        }
+        src = published;
+        ok = CropBlurBackdrop(*src, want, sigma, sat, dpi, &r, &err);
       }
-    } else {
-      std::lock_guard<std::mutex> lk(mu_);
-      ok = CropBlurBackdrop(full_, want, sigma, sat, dpi, &r, &err);
+    } else if (src) {
+      ok = CropBlurBackdrop(*src, want, sigma, sat, dpi, &r, &err);
     }
     const auto t1 = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -189,7 +199,7 @@ void DesktopBackdropService::Loop() {
     {
       std::lock_guard<std::mutex> lk(mu_);
       if (quit_) return;
-      lastMs_ = ms;
+      lastMs_.store(ms, std::memory_order_relaxed);
       if (myGen != gen_) {
         dropped_.fetch_add(1, std::memory_order_relaxed);   // 期间又来了新请求
       } else {

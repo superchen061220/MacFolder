@@ -166,6 +166,10 @@ void FolderWindow::SetDropHighlight(int index) {
   if (index == dropIndex_) return;
   dropIndex_ = index;
   Log::Info(L"B5 拖入插入位: " + (index < 0 ? std::wstring(L"无") : std::to_wstring(index)));
+  // 2026-10-28（P1-3）：插入位现在是**可见**的（Renderer 会画一根指示条），
+  //   而分层窗没有局部失效机制 —— 不重画就永远送不上屏（与 `hoverIndex_` 同一条纪律）。
+  //   动画期不动：那一帧的 `layout` 是终态几何，画出来会与当前容器错位。
+  if (hwnd_ && expanded_ && !anim_.running()) RelayoutAndRedraw();
 }
 
 bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int insertionIndex) {
@@ -526,7 +530,13 @@ bool FolderWindow::Undo() {
       break;
     }
     default:
-      break;
+      // 2026-10-28（P1-4）：未知 kind（枚举扩展/内存被踩）**绝不能**落到下面的
+      //   `model_ = std::move(plan.itemsAfter)` —— 那会把 itemsAfter 换成一个默认构造的
+      //   空表 ⇒ 一次 Ctrl+Z 清空用户整个文件夹并**落盘**。这里跳过该条记录。
+      Log::Error(L"B5 撤销：未知的撤销记录类型 " +
+                 std::to_wstring((int)rec.kind) + L"，已丢弃该记录（面板未改动）");
+      undo_.CommitPop();
+      return false;
   }
 
   // 先做文件动作（失败就不弹栈，用户还能再试 —— 见 UndoStack::Peek 的注释）
@@ -553,6 +563,12 @@ bool FolderWindow::Undo() {
 
   // 再应用条目表
   model_ = std::move(plan.itemsAfter);
+  // 2026-10-28（P0-1）：撤销把条目**加回来**之后必须重新探一次"文件还在不在"。
+  //   为什么：撤销「拖出（移动）」时 `DoDragDrop` 不回报落点 ⇒ `destPath` 恒空
+  //   ⇒ 走 `DestGone` 分支只还原引用，而文件其实已被用户搬走。不复探的话条目以
+  //   `missing=false` 的"健康"外观回来，点它启动失败、且只在日志里留一行。
+  //   `RefreshMissing` 内部对网络路径不做同步探测，代价可控（≤9×GetFileAttributes）。
+  b5::RefreshMissing(&model_);
   undo_.CommitPop();
   ApplyModelAndPersist(std::wstring(L"撤销") + b5::UndoKindName(rec.kind));
   Log::Info(L"B5 撤销完成: " + plan.message);

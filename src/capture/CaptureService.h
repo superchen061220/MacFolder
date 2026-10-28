@@ -109,6 +109,11 @@ class CaptureService {
   // regionPx = 屏幕物理像素（调用方已含 bezel 余量）。
   // ⚠ 按"整个动画行程"订阅（见文件头）；返回 0 表示失败。
   uint64_t Subscribe(const RECT& regionPx, FrameCallback cb, std::wstring* err);
+  // 2026-10-28（P1-5）：退订**保证在途回调已返回**才退出。
+  //   原先只是从 subs_ 里摘掉就返回，而 `EmitFrame` 是在锁外调那批**已拷贝**的回调
+  //   —— 于是"退订后销毁宿主"仍可能被正在跑的 `cb` 摸到，是典型的 UAF 窗口
+  //   （宿主是 FolderWindow，回调里会写它的背板字段并 PostMessage）。
+  //   ⚠ 因此**不得**在某个回调内部调用本函数（会自等待）。
   void Unsubscribe(uint64_t token);
   void UpdateRegion(uint64_t token, const RECT& regionPx);
 
@@ -180,6 +185,12 @@ class CaptureService {
   mutable std::mutex mu_;                      // 保护 subs_ / 统计
   std::vector<Subscription> subs_;
   uint64_t nextToken_ = 1;
+  // 2026-10-28（P1-5）：在途回调计数（P1-5 的"退订等待"用它）。
+  //   `EmitFrame` 在**同一个 mu_ 临界区**里既拷贝回调表又把计数 +1 ⇒ 退订方要么在
+  //   拷贝之前把它摘掉（不会被调），要么看到计数非 0 而等待 —— 两条路不会漏。
+  //   ⚠ 回调执行期间**不持 mu_**（否则回调里再调服务就自锁）。
+  int cbInFlight_ = 0;
+  std::condition_variable cbCv_;
 
   std::thread worker_;
   std::condition_variable wake_;

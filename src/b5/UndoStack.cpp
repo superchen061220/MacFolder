@@ -36,7 +36,9 @@ UndoPlan PlanDragOutUndo(const DragOutRecord& rec, bool destExists,
   if (!destExists) {
     // ---- "不存在（用户已删）⇒ 只还原面板引用" ----
     p.outcome = UndoOutcome::DestGone;
-    p.message = L"原目标已不在，已恢复面板引用";
+    // 2026-10-28（P0-1）：文案要明说"文件没回来"。原先只说"已恢复面板引用"，
+    //   在 move 语义下条目会以健康外观回归，用户点它才失败（且只留一行日志）。
+    p.message = L"原目标已不在，只恢复了面板引用（文件需重新拖入）";
     if (rec.itemRemoved) InsertAt(&p.itemsAfter, rec.removed);
     // 副本要不要恢复：move 语义下副本被搬走了，而落点也没了 ⇒ **无法**从落点找回。
     //   此时不谎称"已还原"，只还原引用并明说（与上面的 message 一致）。
@@ -62,9 +64,12 @@ UndoPlan PlanDragOutUndo(const DragOutRecord& rec, bool destExists,
       if (rec.itemRemoved) {
         p.outcome = UndoOutcome::Ok;
         p.moveDestBack = true;
-        p.restoreOwnedCopy = true;
-        p.restoreCopyFrom = rec.destPath;
-        p.restoreCopyTo = rec.ownedCopyPath;
+        // 2026-10-28（P0-1）：这里**不能**再置 restoreOwnedCopy。
+        //   调用方对 moveDestBack 做的就是 `MoveFileEx(destPath → ownedCopyPath)`，
+        //   已经把副本搬回原位了；再让 restoreOwnedCopy 把 **同一个 destPath**
+        //   当作"备份"去恢复一次，必然因源已不存在而失败 ⇒ 整次撤销被判失败
+        //   （文件已经搬回、条目却没还原，且不弹栈，第二次撤销才自愈）。
+        p.restoreOwnedCopy = false;
         InsertAt(&p.itemsAfter, rec.removed);
         p.message = L"已撤销：把 " + FileNameOf(rec.destPath) + L" 移回并恢复条目";
       } else {

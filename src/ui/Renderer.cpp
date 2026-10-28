@@ -210,6 +210,13 @@ struct Renderer::Impl {
   ComPtr<IDWriteTextFormat> badgeFormat;
   ComPtr<IDWriteTextFormat> labelFormat;   // B4k：收起态标签（块下自定义名）
   std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> iconCache;
+  // 2026-10-28（P0-2）：图标解码**失败**的负缓存。
+  //   为什么必须有：`getIcon` 在条目绘制路径上每帧被调（形变期 + 收起态微预览 + 面板条目），
+  //   失败时原先什么也不记 —— 于是一个坏/被占用的 PNG 会变成"每帧重新 WIC 解码 + 每帧一条
+  //   Warn 日志"，而 `Log::Write` 每条都 fflush ⇒ 一段动画 300~400 次解码 + 同量级磁盘刷写
+  //   （实测单帧 2.0ms → 5ms+，日志几十 MB）。
+  //   retryAt：失败后 3s 才允许重试（图标可能正被杀软短暂锁住/刚重新生成）。
+  std::unordered_map<std::wstring, uint64_t> iconFailRetryAt;
   int cachedFormatScale = -1;   // 字号随 DPI 变 → 缩放档变化时重建 TextFormat
 
   // ---- B7c 热点①（2026-10-20）：WIC 目标位图 + D2D render target 按**尺寸**复用 ----
@@ -576,6 +583,7 @@ IDWriteTextLayout* Renderer::CachedNameLayout(const std::wstring& text, int kind
 void Renderer::Shutdown() {
   if (impl_) {
     impl_->iconCache.clear();
+    impl_->iconFailRetryAt.clear();
     impl_->textLayoutCache.clear();
     impl_->rt.Reset();
     impl_->target.Reset();
@@ -906,12 +914,22 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     if (path.empty()) return nullptr;
     auto found = impl_->iconCache.find(path);
     if (found != impl_->iconCache.end()) return found->second;
+    // 2026-10-28（P0-2）：失败过的图标在冷却期内**直接返回**（不重解码、不重复打日志）。
+    //   冷却 3s：图标文件可能被临时锁住，或刚被重新生成 —— 永久拉黑会让它一直不显示。
+    const uint64_t nowTick = GetTickCount64();
+    {
+      auto bad = impl_->iconFailRetryAt.find(path);
+      if (bad != impl_->iconFailRetryAt.end() && nowTick < bad->second) return nullptr;
+    }
     ComPtr<IWICBitmapDecoder> dec;
     const HRESULT h1 = impl_->wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
                                                              WICDecodeMetadataCacheOnDemand,
                                                              dec.GetAddressOf());
     if (FAILED(h1)) {
-      Log::Warn(L"Renderer: 图标解码失败(decoder) " + HrText(h1) + L" — " + path);
+      // 只在**首次失败**时打一条（冷却到期后的重试失败再打一条，用于"图标一直不出现"的排障）
+      Log::Warn(L"Renderer: 图标解码失败(decoder) " + HrText(h1) + L" — " + path +
+                L"（3s 内不再重试）");
+      impl_->iconFailRetryAt[path] = nowTick + 3000;
       return nullptr;
     }
     ComPtr<IWICBitmapFrameDecode> frame;
@@ -930,10 +948,13 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     if (FAILED(h5) || !b) {
       Log::Warn(L"Renderer: 图标解码失败(frame/convert/d2dbmp) GetFrame=" + HrText(h2) +
                 L" conv=" + HrText(h3) + L" init=" + HrText(h4) + L" d2dbmp=" + HrText(h5) +
-                L" — " + path);
+                L" — " + path + L"（3s 内不再重试）");
+      impl_->iconFailRetryAt[path] = nowTick + 3000;
       return nullptr;
     }
     impl_->iconCache.emplace(path, b);
+    // 成功 ⇒ 清掉冷却记录（图标被重新生成的情况）
+    impl_->iconFailRetryAt.erase(path);
     return b;
   };
 
@@ -2076,6 +2097,30 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
 
         }
       }
+    }
+
+    // ---- 2026-10-28（P1-3）：拖入**插入位**指示条 ----
+    //   产品一直在算插入位（`FolderWindow::dropIndex_`），但此前**没有任何渲染消费方**
+    //   ⇒ 拖文件到面板上看不出"会插到哪"。这里按缝隙编号画一根胶囊：
+    //     · index <  count ⇒ 画在第 index 格的**左缘**；
+    //     · index == count ⇒ 画在最后一格的**右缘**（"放到最后"）。
+    //   只在展开静止态画（形变期 `layout` 是终态、跟当前容器不同步，画了会飘）。
+    //   ⚠ 默认 `dropIndex = -1` ⇒ 既有夹具与探针的像素**逐字节不变**。
+    if (!in.collapsed && !morphHere && in.dropIndex >= 0 && in.layout.itemsOnPage > 0 &&
+        in.dropIndex <= in.layout.itemsOnPage) {
+      const int anchor =
+          (in.dropIndex < in.layout.itemsOnPage) ? in.dropIndex : (in.layout.itemsOnPage - 1);
+      const RECT& c = in.layout.cells[anchor];
+      const float gapX = (in.dropIndex < in.layout.itemsOnPage) ? (float)c.left : (float)c.right;
+      const float w0 = (std::max)(2.0f, 2.0f * scale);
+      const float x = gapX - origin.left + vl;
+      const float top = (float)c.top - origin.top + vt;
+      const float bottom = (float)c.bottom - origin.top + vt;
+      const float inset = (bottom - top) * 0.06f;   // 两端各收 6%：不贴死格边
+      const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
+          RectF(x - w0 * 0.5f, top + inset, x + w0 * 0.5f, bottom - inset), w0 * 0.5f, w0 * 0.5f);
+      brush->SetColor(Rgba(76, 160, 255, 0.95f));
+      rt->FillRoundedRectangle(rr, brush.Get());
     }
 
     // ================= B7b-2：分页圆点 =================

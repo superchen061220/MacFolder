@@ -478,13 +478,17 @@ void FolderWindow::SetItems(std::vector<Item> items) {
   //   IShellItemImageFactory 首次调用几十 ms，放帧里就是掉帧；且失败要有日志。
   renderItems_.clear();
   renderItems_.reserve(items_.size());
-  for (const auto& it : items_) {
+  for (auto& it : items_) {
     RenderItem r;
     r.name = it.name;
     r.missing = it.missing;
     // B7b-3（F7）：跟踪目标 exe 名（显式给的就用显式的；否则按口径自动判定）
-    const std::wstring track =
-        it.trackExe.empty() ? ProcessWatcher::TrackableExeName(it.entryPath) : it.trackExe;
+    // 2026-10-28（P1-2）：解析结果**写回 `it.trackExe`**。原先只算一次就丢掉，
+    //   于是 `SetRunningSet`（2s 轮询，且每当局域网/进程集合变化就会走一遍）对每个
+    //   `.lnk` 条目重新做一次 IShellLink 解析（COM + 文件 IO），全在 UI 线程上。
+    //   字段本来就是为"解析一次、复用"准备的（`FolderWindow.h:85`），此前**无人写入**。
+    if (it.trackExe.empty()) it.trackExe = ProcessWatcher::TrackableExeName(it.entryPath);
+    const std::wstring& track = it.trackExe;
     r.running = ProcessWatcher::IsRunning(track, runningExe_);
     if (iconResolver_) r.iconPng = iconResolver_(it.entryPath);
     if (r.iconPng.empty() && !it.missing) {
@@ -1911,6 +1915,8 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
   in.pressIndex = expanded_ ? pressIndex_ : -1;
+  // 2026-10-28（P1-3）：拖入插入位（唯一消费方在 Renderer 的条目循环之后）
+  in.dropIndex = expanded_ ? dropIndex_ : -1;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
@@ -2099,6 +2105,8 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
   in.pressIndex = expanded_ ? pressIndex_ : -1;
+  // 2026-10-28（P1-3）：拖入插入位（唯一消费方在 Renderer 的条目循环之后）
+  in.dropIndex = expanded_ ? dropIndex_ : -1;
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。

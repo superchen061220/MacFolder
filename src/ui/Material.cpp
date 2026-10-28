@@ -135,12 +135,20 @@ void BlurBox3(const uint8_t* src, int w, int h, int stride, int radius,
     return;
   }
   const int r = std::min({radius, std::max(1, w / 2), std::max(1, h / 2)});
-  std::vector<uint8_t> a(bytes), b(bytes);
+  // 2026-10-28（P1-6）：中间缓冲改成**线程内复用**，并删掉一个从未被使用的整幅缓冲。
+  //   原实现每次 `a(bytes), b(bytes)` 两份全尺寸分配，而 `b` 从头到尾没被写过/读过
+  //   —— 1600×1000 的请求区就是白白 malloc/free 6.4MB（30fps ⇒ ~300MB/s 的分配抖动）。
+  //   复用后稳态零分配（尺寸不变时 `resize` 不做事）。
+  //   ⚠ 只在**同一线程内**复用：本函数会被抓帧线程与 UI 线程分别调用，thread_local 天然隔离；
+  //     函数内无递归/嵌套调用。
+  thread_local std::vector<uint8_t> scratch;
+  if (scratch.size() != bytes) scratch.resize(bytes);
+  uint8_t* a = scratch.data();
   const uint8_t* in = src;
   uint8_t* out = dst->data();
   for (int pass = 0; pass < 3; ++pass) {
-    BoxPassH(in, a.data(), w, h, stride, r);
-    BoxPassV(a.data(), out, w, h, stride, r);
+    BoxPassH(in, a, w, h, stride, r);
+    BoxPassV(a, out, w, h, stride, r);
     in = out;
   }
   // 三趟之后 out 已是结果；上面的 in/out 交替保证最后一趟写进 dst。

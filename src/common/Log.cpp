@@ -65,10 +65,14 @@ void Log::Shutdown() {
 }
 
 void Log::Write(LogLevel lvl, std::wstring_view msg) {
+  // 2026-10-28：`inited_` / `cfg_.minLevel` 原先在**锁外**读，而 `Init`/`Shutdown` 在锁内写
+  //   ⇒ 数据竞争（正是"某天日志突然整段消失/串档"这类难复现问题的来源）。
+  //   两个判断搬进锁内：代价是一次未争用 mutex（纳秒级），换来良定义的行为。
+  //   ⚠ 不要在锁内调用任何会再打日志的函数（g_mu 不是递归锁）。
+  std::lock_guard lk(g_mu);
   if (!inited_) return;
   if (static_cast<int>(lvl) < static_cast<int>(cfg_.minLevel)) return;
 
-  std::lock_guard lk(g_mu);
   std::wstring line = NowStamp() + L" [" + LevelTag(lvl) + L"] " + std::wstring(msg) + L"\n";
 
   if (cfg_.alsoStdout) {

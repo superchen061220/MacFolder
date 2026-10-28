@@ -184,10 +184,18 @@ uint64_t CaptureService::Subscribe(const RECT& regionPx, FrameCallback cb, std::
 }
 
 void CaptureService::Unsubscribe(uint64_t token) {
-  std::lock_guard<std::mutex> lk(mu_);
-  subs_.erase(std::remove_if(subs_.begin(), subs_.end(),
-                             [token](const Subscription& s) { return s.id == token; }),
-              subs_.end());
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    subs_.erase(std::remove_if(subs_.begin(), subs_.end(),
+                               [token](const Subscription& s) { return s.id == token; }),
+                subs_.end());
+  }
+  // 2026-10-28（P1-5）：等**在途**的回调返回。只在"此刻已经有一批回调被拷贝出去"时才等，
+  //   正常路径（没有帧在交付）计数为 0，直接返回，不引入额外延迟。
+  {
+    std::unique_lock<std::mutex> lk(mu_);
+    cbCv_.wait(lk, [this] { return cbInFlight_ == 0; });
+  }
   { std::lock_guard<std::mutex> wl(wakeMu_); wake_.notify_all(); }
 }
 
@@ -798,8 +806,19 @@ void CaptureService::EmitFrame(const CaptureFrame& f) {
     for (const auto& s : subs_) {
       if (RectIntersects(s.regionPx, f.regionPx) && s.cb) cbs.push_back(s.cb);
     }
+    // 2026-10-28（P1-5）：计数必须在**同一个临界区**里 +1（与拷贝回调表原子地一起做）。
+    //   否则存在这个窗口：回调已拷进 cbs、计数还没 +1 ⇒ 此时 Unsubscribe 看到 0 就返回，
+    //   宿主随即析构，而抓帧线程马上开始调那个已经悬空的 cb。
+    if (!cbs.empty()) ++cbInFlight_;
   }
   for (auto& cb : cbs) cb(f);   // ⚠ 在抓帧线程上调；UI 侧请自行 PostMessage
+  if (!cbs.empty()) {
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      --cbInFlight_;
+    }
+    cbCv_.notify_all();
+  }
 }
 
 bool CaptureService::BenchRegion(const RECT& regionPx, int iterations,

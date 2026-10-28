@@ -21,6 +21,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -60,7 +61,9 @@ class DesktopBackdropService {
   void SetExpanded(bool on) { expanded_.store(on, std::memory_order_release); }
   uint64_t completed() const { return completed_.load(std::memory_order_relaxed); }
   uint64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
-  double lastMs() const { return lastMs_; }
+  // 2026-10-28（P0-3）：`lastMs_` 原先是被 mu_ 保护、却**无锁读**的 double ⇒ 数据竞争。
+  //   统一成 atomic（与 completed_/dropped_ 同一口径）。
+  double lastMs() const { return lastMs_.load(std::memory_order_relaxed); }
 
  private:
   void Loop();
@@ -88,20 +91,24 @@ class DesktopBackdropService {
   std::atomic<bool> expanded_{false};
   std::atomic<uint64_t> completed_{0};
   std::atomic<uint64_t> dropped_{0};
-  double lastMs_ = 0.0;
+  std::atomic<double> lastMs_{0.0};
 
   // ---- 全屏原图缓存（D77b）----
   //   `PrintWindow(Progman)` 会逼 DWM 重画整个桌面（实测能把展开动画打到 803ms），
   //   所以只在"缓存过期(4s) / 覆盖不到请求区 / 首次"时才真正抓全屏；
   //   其余请求只做裁剪+模糊（1–3ms，纯 CPU，不碰 DWM）。
-  DesktopBackdropResult full_;
+  // 2026-10-28（P0-3）：改成 **shared_ptr<const>** —— 工作线程在锁内只拷一份指针，
+  //   裁剪+模糊**在锁外**做（`CropBlurBackdrop` 要 3–8ms，持锁期间 UI 线程的
+  //   `Request()`/`Take()` 会被整段阻塞：拖动时表现为"玻璃偶发一顿"）。
+  //   发布后对象不再修改 ⇒ 锁外读天然安全。
+  std::shared_ptr<const DesktopBackdropResult> full_;
   double fullMs_ = -1.0e9;
-  uint64_t fullHits_ = 0;
-  uint64_t fullCaptures_ = 0;
+  std::atomic<uint64_t> fullCaptures_{0};
+  std::atomic<uint64_t> fullHits_{0};
  public:
   // 诊断：全屏抓了几次 / 命中缓存几次（门禁与日志用）
-  uint64_t fullCaptures() const { return fullCaptures_; }
-  uint64_t fullHits() const { return fullHits_; }
+  uint64_t fullCaptures() const { return fullCaptures_.load(std::memory_order_relaxed); }
+  uint64_t fullHits() const { return fullHits_.load(std::memory_order_relaxed); }
 };
 
 }  // namespace mf
