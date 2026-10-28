@@ -27,6 +27,7 @@
 #include "b5/UndoStack.h"
 #include "config/ConfigStore.h"
 #include "ui/Animator.h"
+#include "ui/BubbleWindow.h"       // B7b-3b/3c：自绘气泡（tooltip / 操作反馈）
 #include "ui/CompositionHost.h"   // D64：DComp 呈现层
 #include "ui/DesktopBackdropService.h"   // D77b：宿主快照（异步）
 #include "ui/GpuGlass.h"           // G4：GPU 玻璃（直渲 DComp surface）
@@ -577,6 +578,22 @@ class FolderWindow {
   bool trackingLeave_ = false;   // 已投递 TrackMouseEvent(TME_LEAVE)
   void UpdateHover(POINT clientPt);   // 由 WM_MOUSEMOVE / 探针调用（客户区坐标）
   void ClearHoverAndPress();          // 收起、开始拖动、失焦时清
+  // ---- B7b-3b/3c（2026-10-28）：气泡的三个动作 ----
+  //   `ArmNameTip(cell)`：悬停落在被截断的格子上 ⇒ 起一个 600ms 的一次性定时器
+  //     （测量放在这里而不是定时器里：用户可能飞快扫过 9 个格子，量测会在每条上跑一次，
+  //      而未截断的格子根本不该起定时器 —— "先判再等"比"先等再判"少一堆无用唤醒）。
+  //   `FireNameTip()`：定时器到点 ⇒ 再确认"还是同一格、还展开、没在动"才弹。
+  //   `CancelNameTip()`：清待弹状态并摘定时器（**不**隐藏已经弹出的气泡 —— 那由 HideBubbles 做）。
+  void ArmNameTip(int cell);
+  void FireNameTip();
+  void CancelNameTip();
+  void HideBubbles();
+  // 操作反馈（3c）：显示一条短提示并自动隐藏。holdMs 决定停留时长。
+  void ShowFeedback(const std::wstring& text, const RECT& anchorScreen, UINT holdMs);
+  // 条目的显示名（与面板上画的那个字符串**同源**：model_ 优先，其次 B4 的 items_）
+  std::wstring DisplayNameForIndex(int idx) const;
+  // 格子矩形（屏幕坐标）；越界/未展开返回 false
+  bool CellRectScreen(int cell, RECT* out) const;
   // B7b-3（F7）：2s 轮询生命周期
   std::set<std::wstring> runningExe_;   // 最近一次快照（小写 basename）
   bool processPolling_ = false;
@@ -877,6 +894,32 @@ class FolderWindow {
   // 观测：排队点击**真正兑现**了几次（人工试用 / 门禁明细用；不作为硬判据 —— 它是时机的函数）
   int growClickFlushes() const { return growClickFlushCount_; }
 
+  // ---- B7b-3b / 3c（2026-10-28）：气泡（名称 tooltip + 操作反馈）----
+  //   同一个 `ui/BubbleWindow` 窗口承担两件事：悬停 600ms 显示**被截断的完整名称**（3b），
+  //   以及启动失败/成功的即时反馈（3c）。分开建两个窗口没有好处（都要 topmost + 点击穿透）。
+  //   ⚠ 探针里的窗口从不 `ShowWindow` ⇒ 气泡**不会真的弹**（`IsWindowVisible` 为假时只记决策）。
+  //     可判定的部分是"该不该弹、弹什么"（下面三个访问器）；上屏观感属人工验收项。
+  static bool ShouldShowNameTip(bool expanded, bool animating, bool truncated);
+  // 悬停后多久才弹（ms）。600 与系统 tooltip 的默认初值同量级：
+  //   太短会在"鼠标扫过格子"时频繁闪，太长会让用户以为没做这个功能。
+  static constexpr UINT kNameTipDelayMs = 600;
+  // 反馈停留时长（ms）：失败/缺失要读得完（2.4s），成功只要"看见过"（1.2s）。
+  //   为什么成功也给一条：用户反馈过"点了没反应"，而"启动成功"与"点了没生效"在
+  //   **启动慢的程序**上肉眼几乎分辨不出（双击后 1~3s 才有窗口出现）。
+  static constexpr UINT kFeedbackHoldOkMs = 1200;
+  static constexpr UINT kFeedbackHoldFailMs = 2400;
+  // 气泡的两个**一次性**定时器 id（`SetTimer` 一次、到点自己 KillTimer；不进自走循环）。
+  //   为什么放在头文件：`--test-widget` 需要向窗口投递**同一条** WM_TIMER 走真实分支 ——
+  //   探针里的"悬停"是合成的（真实光标不在窗口上），等 600ms 真定时器会先被
+  //   WM_MOUSELEAVE 把 hover 清掉（实测踩到），那样测到的是"离开后不该弹"。
+  static constexpr UINT_PTR kNameTipTimerId = 0x4D4B;    // 'MK'
+  static constexpr UINT_PTR kBubbleHideTimerId = 0x4D4C; // 'ML'
+  const std::wstring& tooltipTextForTest() const { return tooltipText_; }
+  const std::wstring& feedbackTextForTest() const { return feedbackText_; }
+  int tooltipCellForTest() const { return tipCell_; }   // -1 = 无待弹提示
+  int tooltipFireCountForTest() const { return tipFireCount_; }   // 真的弹了几次（观测）
+  BubbleWindow* bubbleForTest() { return bubble_.get(); }
+
   // 撤销（F6 / D17）：Ctrl+Z 或菜单。返回被撤销的那条记录的种类（用于日志/断言）
   bool Undo();
   size_t undoDepth() const { return undo_.depth(); }
@@ -927,6 +970,15 @@ class FolderWindow {
   uint64_t nextPlaceholderId_ = 1;
   int injectedMenuChoice_ = -2;   // -2 = 未注入（走真实菜单）
   int dropIndex_ = -1;            // 当前插入位（供日志与断言）
+  // ---- B7b-3b/3c（2026-10-28）：气泡状态 ----
+  //   `tipCell_`：**待弹**的名称提示对应哪个格子（-1 = 无）。写入后由 `kTipTimerId` 兑现；
+  //   任何"换格 / 离开 / 收起 / 翻页 / 开始拖动"都必须清掉它（否则会在别的地方弹出来）。
+  std::unique_ptr<BubbleWindow> bubble_;
+  int tipCell_ = -1;
+  int tipFireCount_ = 0;
+  bool toastActive_ = false;
+  std::wstring tooltipText_;    // 最近一次"决定要弹"的名称（探针读；不代表窗口真的可见）
+  std::wstring feedbackText_;   // 最近一次反馈文案（探针读；覆盖式）
   // ---- 2026-10-28（KI-231①）：生长动画期排队的点击（-1 = 无）----
   //   只在 `ShouldQueueClickDuringGrow()` 为真时写入；由 `TickAnimation` 的 justFinished
   //   分支兑现一次。任何"收起 / 新的一次按下"都会清掉它（避免隔一次动画偷偷启动）。

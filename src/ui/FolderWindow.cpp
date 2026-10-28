@@ -7,6 +7,7 @@
 #include "ui/GlassShader.h"   // PlateSpec / ParamsFromLook
 
 #include "capture/CaptureService.h"
+#include "ui/BubbleWindow.h"   // B7b-3b/3c：自绘气泡（tooltip / 操作反馈）
 #include "ui/Material.h"
 #include "ui/DesktopBackdrop.h"   // D77：桌面宿主快照背板（不读屏、不设 WDA）
 #include "ui/Theme.h"   // iOS 26（2026-10-22）：玻璃令牌（模糊/饱和度的唯一真源）
@@ -63,6 +64,9 @@ constexpr UINT_PTR kProcessPollTimerId = 0x4D49;   // 'MI'
 constexpr UINT_PTR kPrewarmTimerId = 0x4D4A;   // 'MJ'
 constexpr UINT kPrewarmDelayMs = 350;
 constexpr UINT kProcessPollMs = 2000;
+// ---- B7b-3b/3c（2026-10-28）：气泡的两个一次性定时器 ----
+//   id 定义在头文件（与 kNameTipDelayMs 一起）：`--test-widget` 要**投递同一条 WM_TIMER**
+//   走真实分支（探针里的悬停是合成的，等真定时器的 600ms 会先被 WM_MOUSELEAVE 清掉 hover）。
 // 动画帧定时器的**请求**间隔（ms）。见 SetExpanded 处的长注释：请求 1ms 是为了绕开
 //   "16ms 被量化成两个 15.6ms 粒度周期 ⇒ 实际 ~31ms"这个坑；真正的节拍由粒度给出。
 constexpr UINT kAnimTimerMs = 1;
@@ -378,6 +382,14 @@ void FolderWindow::Destroy() {
   StopProcessPolling();    // B7b-3：先摘轮询定时器（窗口销毁后 KillTimer 仍可用，但没必要留）
   StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
   capture_ = nullptr;      // 2026-10-25：析构期不再持有可能先被销毁的 CaptureService
+  // B7b-3b/3c：气泡窗口必须在**本窗口**之前销毁？—— 不必须（它不持有 this），
+  //   但它引用了 renderer_ 的工厂 ⇒ 必须在 renderer_.Shutdown() 之前彻底 Destroy。
+  //   BubbleWindow 的析构会 DestroyWindow + ReleaseUlw，顺序在这里显式写清。
+  CancelNameTip();
+  if (bubble_) {
+    bubble_->Destroy();
+    bubble_.reset();
+  }
 
   if (hwnd_) {
     // ---- B7c 热点③：GDI 资源必须在窗口**销毁之前**释放 ----
@@ -617,7 +629,11 @@ bool SystemPrefersDarkApps() {
 //   而 `HitTestPart` 已经承担了「动画期只认当前玻璃」「圆角/面板口径」这些既有语义。
 //   自己再算一遍 = 两处必然分叉（KI-102 同族）。
 void FolderWindow::UpdateHover(POINT clientPt) {
-  if (!hwnd_ || !expanded_ || drag_.active || idrag_.active) return;
+  if (!hwnd_ || !expanded_ || drag_.active || idrag_.active) {
+    // B7b-3b：收起 / 拖动中不该留一个"待弹"的名称提示（否则它会在别的时候弹出来）
+    if (tipCell_ >= 0) CancelNameTip();
+    return;
+  }
   POINT p = clientPt;
   ClientToScreen(hwnd_, &p);
   int idx = -1;
@@ -630,6 +646,15 @@ void FolderWindow::UpdateHover(POINT clientPt) {
     TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
     if (TrackMouseEvent(&tme)) trackingLeave_ = true;
   }
+  // ---- B7b-3b（2026-10-28）：名称提示随悬停走 ----
+  //   已经弹出来的那一张先撤掉（换格了，位置/内容都变了）；反馈 toast 不归这里管。
+  if (!toastActive_ && bubble_ && bubble_->visible()) bubble_->Hide();
+  // 再判"新格子的名字是否需要提示"（未截断的格子根本不起定时器）
+  if (want >= 0) {
+    ArmNameTip(want);
+  } else {
+    CancelNameTip();
+  }
   RelayoutAndRedraw();   // ULW 只有"重画"才会把高光送上去（没有局部失效机制）
 }
 
@@ -637,7 +662,122 @@ void FolderWindow::ClearHoverAndPress() {
   if (hoverIndex_ < 0 && pressIndex_ < 0) return;
   hoverIndex_ = -1;
   pressIndex_ = -1;
+  // B7b-3b：鼠标离开面板 ⇒ 撤掉名称提示（已弹出的那张也一起收）
+  CancelNameTip();
+  if (!toastActive_ && bubble_ && bubble_->visible()) bubble_->Hide();
   RelayoutAndRedraw();
+}
+
+// ===========================================================================
+// B7b-3b（2026-10-28）：名称 tooltip 的**策略**（纯函数，供门禁断言）
+// ===========================================================================
+// 为什么这也要抽纯函数：产品的判定分散在"悬停 / 定时器 / 动画状态"三处，
+//   而探针没法可靠地在真实 600ms 悬停上断言（要么引入不确定等待，要么注入光标 ——
+//   后者违反"不注入真实输入"的既有纪律）。把**判定**抽出来，探针就能确定性覆盖四种组合。
+bool FolderWindow::ShouldShowNameTip(bool expanded, bool animating, bool truncated) {
+  // 三条同时成立才弹：
+  //   ① 展开态（收起态没有"条目名"这个概念，只有块下标签 —— 那个标签本来就完整）；
+  //   ② 没在动画（形变期几何每帧在变，气泡会追着格子跑；而且此时用户根本没停下来看）；
+  //   ③ 名字真的被截断（不截断还弹一条一模一样的提示 = 噪声）。
+  return expanded && !animating && truncated;
+}
+
+std::wstring FolderWindow::DisplayNameForIndex(int idx) const {
+  if (idx < 0) return std::wstring();
+  if ((size_t)idx < model_.size()) {
+    const b5::Item& it = model_[(size_t)idx];
+    return it.display.empty() ? b5::DisplayNameFor(it) : it.display;
+  }
+  // B4 的 SetItems 路径（探针与"没有 B5 模型"的窗口）
+  if ((size_t)idx < items_.size()) return items_[(size_t)idx].name;
+  return std::wstring();
+}
+
+bool FolderWindow::CellRectScreen(int cell, RECT* out) const {
+  if (!out || !expanded_ || cell < 0 || cell >= layout_.itemsOnPage || cell >= layout_.cellCount) {
+    return false;
+  }
+  *out = layout_.cells[cell];
+  return (out->right > out->left && out->bottom > out->top);
+}
+
+void FolderWindow::ArmNameTip(int cell) {
+  CancelNameTip();
+  if (!hwnd_ || cell < 0) return;
+  const int idx = CellToItemIndex(cell);
+  if (idx < 0) return;
+  RECT cellRect{};
+  if (!CellRectScreen(cell, &cellRect)) return;
+  const std::wstring name = DisplayNameForIndex(idx);
+  if (name.empty()) return;
+  const bool truncated = renderer_.NameTruncatedInCell(
+      name, (int)(cellRect.right - cellRect.left), (int)(cellRect.bottom - cellRect.top), dpi_);
+  if (!ShouldShowNameTip(expanded_, anim_.running(), truncated)) return;
+  tipCell_ = cell;
+  SetTimer(hwnd_, kNameTipTimerId, kNameTipDelayMs, nullptr);
+}
+
+void FolderWindow::FireNameTip() {
+  if (hwnd_) KillTimer(hwnd_, kNameTipTimerId);
+  const int cell = tipCell_;
+  if (cell < 0) return;
+  // 到点后再确认一次"世界没变"：用户可能在这 600ms 里移开/收起/开始拖/翻页。
+  if (!expanded_ || anim_.running() || hoverIndex_ != cell || drag_.active || idrag_.active) {
+    CancelNameTip();
+    return;
+  }
+  const int idx = CellToItemIndex(cell);
+  const std::wstring name = DisplayNameForIndex(idx);
+  RECT cellRect{};
+  if (name.empty() || !CellRectScreen(cell, &cellRect)) {
+    CancelNameTip();
+    return;
+  }
+  const POINT mid{(cellRect.left + cellRect.right) / 2, (cellRect.top + cellRect.bottom) / 2};
+  const RECT work = mf::WorkAreaForPoint(mid);
+  // 文本上限 = 工作区宽的 55%：再长就截断（气泡里带省略号，但比面板里能多看到 1~2 个字），
+  //   超过这个宽度的名字基本都是完整路径被当成名字了。
+  const int maxTextW = (int)((double)(work.right - work.left) * 0.55);
+  tipCell_ = -1;
+  // 决策层证据（探针读；窗口不可见时**只**记这个，不真的弹 —— 否则测试期间会满屏弹窗）
+  tooltipText_ = name;
+  ++tipFireCount_;
+  Log::Info(L"B7b-3b: 名称提示 → " + name);
+  if (!IsWindowVisible(hwnd_)) return;
+  if (!bubble_) bubble_ = std::make_unique<BubbleWindow>();
+  // 悬停提示**不抢反馈的位**：若刚刚弹过一条 toast（1.2~2.4s），这段时间里不弹 tooltip。
+  if (toastActive_) return;
+  bubble_->Show(renderer_, name, cellRect, work, dpi_, maxTextW, contentDark_);
+}
+
+void FolderWindow::CancelNameTip() {
+  if (hwnd_) KillTimer(hwnd_, kNameTipTimerId);
+  tipCell_ = -1;
+}
+
+void FolderWindow::HideBubbles() {
+  CancelNameTip();
+  if (hwnd_) KillTimer(hwnd_, kBubbleHideTimerId);
+  toastActive_ = false;
+  if (bubble_) bubble_->Hide();
+}
+
+void FolderWindow::ShowFeedback(const std::wstring& text, const RECT& anchorScreen, UINT holdMs) {
+  if (text.empty() || !hwnd_) return;
+  // 反馈**抢占**气泡：名称提示在这段时间里没有意义（用户刚点了某个格子，注意力在那里）
+  CancelNameTip();
+  feedbackText_ = text;   // 决策层证据（覆盖式：只有最后一条有意义）
+  toastActive_ = true;
+  KillTimer(hwnd_, kBubbleHideTimerId);
+  SetTimer(hwnd_, kBubbleHideTimerId, holdMs, nullptr);
+  Log::Info(L"B7b-3c: 反馈 → " + text);
+  if (!IsWindowVisible(hwnd_)) return;   // 无头路径（探针）：只记决策
+  if (!bubble_) bubble_ = std::make_unique<BubbleWindow>();
+  const POINT mid{(anchorScreen.left + anchorScreen.right) / 2,
+                  (anchorScreen.top + anchorScreen.bottom) / 2};
+  const RECT work = mf::WorkAreaForPoint(mid);
+  const int maxTextW = (int)((double)(work.right - work.left) * 0.55);
+  bubble_->Show(renderer_, text, anchorScreen, work, dpi_, maxTextW, contentDark_);
 }
 
 // ---- B7b-3（F7 / D19）：运行中指示点 ----
@@ -1003,6 +1143,9 @@ bool FolderWindow::SetExpanded(bool on) {
   // B7b-2：状态切换先清悬停/按压（收起后条目不存在；展开后鼠标位置也已换坐标系）
   hoverIndex_ = -1;
   pressIndex_ = -1;
+  // B7b-3b/3c：状态切换把气泡全收掉 —— 名称提示的锚点是"旧状态的格子"，
+  //   反馈 toast 留在收起态也没有可读的上下文（用户已经在看别的了）。
+  HideBubbles();
   // 2026-10-28（KI-231①）：收起 ⇒ 丢弃"排队待启动"的点击（否则它会在下一次动画结束时偷偷生效）
   pendingLaunchCell_ = -1;
   pendingLaunchAdmin_ = false;
@@ -1089,6 +1232,9 @@ bool FolderWindow::SetPage(int page) {
   // B7b-2：翻页后格子已经换了一批 ⇒ 悬停/按压索引失效（不清会高亮到同名格号的另一条）
   hoverIndex_ = -1;
   pressIndex_ = -1;
+  // B7b-3b：翻页同理 —— 待弹的提示属于"上一页的那一格"，必须撤掉（已弹出的那张也收）
+  CancelNameTip();
+  if (!toastActive_ && bubble_) bubble_->Hide();
   // ---- 2026-10-21：生长/收缩中翻页，先把生长**落定** ----
   //   否则 `Start(Page)` 改掉 kind 之后，`RelayoutAndRedraw` 不再走 AnimatedWidgetRect，
   //   窗口会被直接设成"当前状态的终态包围盒"（展开→275×275、收起→95×95）——
@@ -2646,6 +2792,17 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         // 折射强度滑块的去抖定时器：只负责重订阅，不参与动画节拍。
         KillTimer(hwnd_, kGlassTimerId);
         RestartBackdropForGlass();
+        return 0;
+      }
+      // ---- B7b-3b/3c（2026-10-28）：气泡的两个一次性定时器 ----
+      if (wp == kNameTipTimerId) {
+        FireNameTip();                 // 内部会先 KillTimer（一次性）
+        return 0;
+      }
+      if (wp == kBubbleHideTimerId) {
+        KillTimer(hwnd_, kBubbleHideTimerId);
+        toastActive_ = false;
+        if (bubble_) bubble_->Hide();
         return 0;
       }
       break;

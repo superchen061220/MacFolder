@@ -213,6 +213,28 @@ struct RenderSurface {
   bool InBounds(int x, int y) const { return x >= 0 && y >= 0 && x < w && y < h; }
 };
 
+// ---- B7b-3b/3c（2026-10-28）：**自绘气泡**的输入与量测 ----
+//   一次实现、两处消费：3c 的启动反馈（toast）与 3b 的名称 tooltip 共用同一个窗口类
+//   （`ui/BubbleWindow`）与同一个渲染入口。为什么不让气泡自己再建一套 D2D/DWrite/WIC：
+//   ① 工厂与字体缓存都要再来一份（A4 的工作集预算只有 40MB）；
+//   ② "圆角/描边/省略号截断"的口径必须与面板共用同一份 —— 否则同一句名字在面板里
+//      截在第 2 个字、在气泡里截在第 1 个字，用户看到的是"两个不同的名字"。
+struct BubbleInput {
+  std::wstring text{};
+  // 文本最大宽（物理像素）。0 = 不限制（量到自然宽）。
+  //   产品侧给"工作区宽 × 0.55"：超长路径（含盘符/多级目录）不许把气泡拉出屏幕。
+  int maxTextWidthPx = 0;
+  UINT dpi = 96;
+  bool dark = true;
+};
+struct BubbleMetrics {
+  int w = 0;              // 位图宽 = 文本宽 + 左右内边距（物理像素）
+  int h = 0;              // 位图高 = 行高 + 上下内边距
+  int textW = 0;          // 实际分配给文本的宽 = min(自然宽, maxTextWidthPx)
+  bool truncated = false; // 自然宽 > maxTextWidthPx ⇒ 画出来带省略号
+  bool ok = false;        // 量测成功；false 时 w/h 为 0，调用方**不要**拿它去建窗口
+};
+
 class Renderer {
  public:
   Renderer() = default;
@@ -286,6 +308,24 @@ class Renderer {
 
   // 把预乘 BGRA 编码为 PNG（WIC）。用于探针自证与人工查看。
   static bool SavePng(const std::wstring& path, const RenderSurface& s);
+
+  // ---- B7b-3b/3c（2026-10-28）：气泡 ----
+  //   只量不画。**与 RenderBubble 共用同一份常量**（字号/内边距/行高），不会两处漂移。
+  //   之所以单独暴露：产品要先知道"这句话会不会被截断/多宽"再决定窗口放哪（见 BubbleWindow::PlaceFor）。
+  BubbleMetrics MeasureBubble(const BubbleInput& in);
+  // 画到 CPU 缓冲（预乘 BGRA，尺寸 = MeasureBubble 的 w/h）。**不建窗口、不碰 ULW** ⇒
+  //   `--test-render` 可以在没有任何窗口的情况下逐像素断言它。
+  //   metrics 非空时同时回填量测结果（省一次重复排版）。
+  bool RenderBubble(const BubbleInput& in, RenderSurface* out, BubbleMetrics* metrics = nullptr);
+
+  // ---- B7b-3b（2026-10-28）：这个名字在格子（cellWpx × cellHpx）里**会不会被截断** ----
+  //   判据与绘制**同源**：同一字体档（kNameFontDip × dpi）、同一 nameW = 格宽 − 8·scale、
+  //   同一"行数/可用高/字号收缩"（NameLineCapacity / NameAvailHeightPx）。
+  //   实现方式：临时建一个 nameFormat 的 layout，宽 = nameW、高给足，量**需要多高**；
+  //   超过可用高 ⇒ 面板里必然出现省略号 ⇒ 值得显示气泡。
+  //   ⚠ 临时建（不复用 nameFormat）：本函数在**悬停变化时**调一次，不在每帧路径上；
+  //     而复用 nameFormat 会与 Render() 的"格式档失效"耦合（DPI 变化时量到旧字号）。
+  bool NameTruncatedInCell(const std::wstring& name, int cellWpx, int cellHpx, UINT dpi);
 
   // ---- D59（2026-10-21）：**接线层**证据 ----
   //   为什么需要（KI-092 同族）：几何层断言只能证明 `GrowRectF` 算出了小数，

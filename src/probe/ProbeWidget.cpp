@@ -4900,6 +4900,114 @@ int RunTestWidget(const std::wstring& outDir) {
               std::to_wstring(beforeIdx));
   }
 
+  // ================= B7b-3b/3c（2026-10-28）：气泡（tooltip / 反馈）=================
+  //   覆盖什么：① 策略纯函数（四条组合）② 落位纯函数（下方/翻上/夹回）③ **接线**：
+  //   悬停 → 600ms → 兑现；启动成功/失败/失效三种反馈文案。
+  //   不覆盖什么：气泡**上屏观感**（ULW 窗口在探针里从不 ShowWindow）—— 逐像素正确性由
+  //   `--test-render` 的 12 条断言守，观感属人工验收项。
+  Row(L"\n## B7b-3b/3c 气泡接线");
+  {
+    // ① 策略：三条同时成立才弹
+    Check(L"气泡策略：展开+静止+已截断 ⇒ 弹",
+          mf::FolderWindow::ShouldShowNameTip(true, false, true), L"");
+    Check(L"气泡策略：名字没被截断 ⇒ 不弹",
+          !mf::FolderWindow::ShouldShowNameTip(true, false, false), L"");
+    Check(L"气泡策略：动画中 ⇒ 不弹",
+          !mf::FolderWindow::ShouldShowNameTip(true, true, true), L"");
+    Check(L"气泡策略：收起态 ⇒ 不弹",
+          !mf::FolderWindow::ShouldShowNameTip(false, false, true), L"");
+
+    // ② 落位（纯函数：不建窗口）
+    const RECT wa{0, 0, 1920, 1040};
+    const RECT anchor{100, 100, 195, 195};   // 95×95 的格子
+    const RECT below = mf::BubbleWindow::PlaceFor(anchor, 200, 29, wa, 6);
+    const int expLeft = anchor.left + (95 - 200) / 2;
+    Check(L"气泡落位：锚点下方居中（与格子留 6px 缝）",
+          below.top == anchor.bottom + 6 && std::abs(below.left - expLeft) <= 1 &&
+              below.bottom - below.top == 29,
+          L"l=" + std::to_wstring(below.left) + L" t=" + std::to_wstring(below.top) + L" 期望l=" +
+              std::to_wstring(expLeft) + L" t=" + std::to_wstring(anchor.bottom + 6));
+    const RECT anchorLow{800, 1000, 895, 1035};   // 贴工作区底：下方放不下
+    const RECT above = mf::BubbleWindow::PlaceFor(anchorLow, 200, 29, wa, 6);
+    Check(L"气泡落位：下方放不下 ⇒ 翻到上方",
+          above.bottom == anchorLow.top - 6 && above.top >= wa.top,
+          L"t=" + std::to_wstring(above.top) + L" b=" + std::to_wstring(above.bottom));
+    const RECT anchorRight{1880, 100, 1915, 195};   // 贴右边界
+    const RECT clamped = mf::BubbleWindow::PlaceFor(anchorRight, 300, 29, wa, 6);
+    Check(L"气泡落位：贴右边界 ⇒ 夹回工作区", clamped.right == wa.right,
+          L"r=" + std::to_wstring(clamped.right) + L" 工作区右=" + std::to_wstring(wa.right));
+
+    // ③ 接线：换一批可控条目（第 0 格长名必然截断、第 1 格短名不截断、第 2 格失效）
+    {
+      std::vector<mf::FolderWindow::Item> its;
+      mf::FolderWindow::Item a;
+      a.name = L"这是一个非常非常长的程序名字用来判定截断";
+      a.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+      its.push_back(a);
+      mf::FolderWindow::Item b;
+      b.name = L"记事本";
+      b.entryPath = L"C:\\Windows\\System32\\cmd.exe";
+      its.push_back(b);
+      mf::FolderWindow::Item c;
+      c.name = L"坏条目（不存在）";
+      c.entryPath = L"C:\\no\\such\\target.exe";
+      c.missing = true;
+      its.push_back(c);
+      widget.SetItems(std::move(its));
+      widget.SetPage(0);
+      if (!widget.expanded()) {
+        widget.SetExpanded(true);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      }
+      widget.RelayoutAndRedraw();
+    }
+    const RECT wrect = widget.rect();
+    const RECT c0 = widget.layout().cells[0];
+    const RECT c1 = widget.layout().cells[1];
+    const POINT pt0{(c0.left + c0.right) / 2 - wrect.left, (c0.top + c0.bottom) / 2 - wrect.top};
+    const POINT pt1{(c1.left + c1.right) / 2 - wrect.left, (c1.top + c1.bottom) / 2 - wrect.top};
+
+    widget.HoverAtForTest(pt0);
+    const int tipLong = widget.tooltipCellForTest();
+    widget.HoverAtForTest(pt1);
+    const int tipShort = widget.tooltipCellForTest();
+    Check(L"气泡接线：悬停在被截断的条目上 ⇒ 起待弹提示", tipLong == 0,
+          L"tipCell=" + std::to_wstring(tipLong));
+    Check(L"气泡接线：悬停在完整名字上 ⇒ 不起提示（且上一格的已撤）", tipShort == -1,
+          L"tipCell=" + std::to_wstring(tipShort));
+
+    // ④ 到点兑现：投递**真实的那条** WM_TIMER（走 WndProc 的 kNameTipTimerId 分支）
+    //   ⚠ 为什么不等真定时器：探针的"悬停"是合成的（真实光标不在窗口上），
+    //     `TrackMouseEvent(TME_LEAVE)` 会在泵消息时送来 WM_MOUSELEAVE ⇒ hoverIndex_ 被清
+    //     ⇒ FireNameTip 走"世界变了、撤掉"分支（实测踩到：fire 时 hover=-1、fires=0）。
+    //     定时器"会不会真的到点"由 OS 保证、且与既有 5 个定时器共用同一分支，不在这里重复验。
+    const int firesBefore = widget.tooltipFireCountForTest();
+    widget.HoverAtForTest(pt0);
+    const int armedAgain = widget.tooltipCellForTest();
+    SendMessageW(widget.hwnd(), WM_TIMER, (WPARAM)mf::FolderWindow::kNameTipTimerId, 0);
+    Check(L"气泡接线：定时器到点 ⇒ 兑现一次（文案 = 完整名字）且状态被消费",
+          armedAgain == 0 && widget.tooltipFireCountForTest() == firesBefore + 1 &&
+              widget.tooltipTextForTest().find(L"非常非常长") != std::wstring::npos &&
+              widget.tooltipCellForTest() == -1,
+          L"armed=" + std::to_wstring(armedAgain) + L" fires=" +
+              std::to_wstring(widget.tooltipFireCountForTest() - firesBefore) + L" 文案=" +
+              widget.tooltipTextForTest());
+
+    // ⑤ 反馈（3c）：失效 / 启动失败 / 启动成功 三种文案
+    widget.LaunchCell(2, false);   // 失效条目
+    const std::wstring fbMissing = widget.feedbackTextForTest();
+    widget.SetLaunchHook([](const mf::b5::Item&, bool) { return false; });
+    widget.LaunchCell(1, false);
+    const std::wstring fbFail = widget.feedbackTextForTest();
+    widget.SetLaunchHook([](const mf::b5::Item&, bool) { return true; });
+    widget.LaunchCell(1, false);
+    const std::wstring fbOk = widget.feedbackTextForTest();
+    Check(L"反馈接线：失效条目 ⇒「目标已不在」", fbMissing.find(L"目标已不在") != std::wstring::npos,
+          fbMissing);
+    Check(L"反馈接线：启动失败 ⇒「启动失败」", fbFail.find(L"启动失败") != std::wstring::npos, fbFail);
+    Check(L"反馈接线：启动成功 ⇒「已启动」", fbOk.find(L"已启动") != std::wstring::npos, fbOk);
+  }
+
   // ================= 负向自证 =================
   Row(L"\n## 负向自证");
   {

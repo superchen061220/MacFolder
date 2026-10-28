@@ -199,6 +199,17 @@ inline bool IsCollapseOvershoot(const RenderInput& in) {
   return in.morphReversed && in.morphT < 0.0;
 }
 
+// ---- B7b-3b/3c（2026-10-28）：气泡的**唯一几何口径**（DIP）----
+//   量测（MeasureBubble）、出图（RenderBubble）、以及产品侧的落位（BubbleWindow::PlaceFor）
+//   都从这里取，别在调用点写死数字 —— 否则"量出来 40px 高、画出来 44px 高"会裁掉描边。
+constexpr float kBubbleFontDip = 12.0f;    // 字号（与条目名的 11 DIP 刻意不同：气泡要更"短促"）
+constexpr float kBubbleLineDip = 17.0f;    // 单行行高（1.42×字号，比名称行略松：气泡只有一行）
+constexpr float kBubblePadXDip = 10.0f;    // 文本左/右内边距
+constexpr float kBubblePadYDip = 6.0f;     // 文本上/下内边距
+constexpr float kBubbleRadiusDip = 10.0f;  // 圆角
+//   ⚠ 气泡**不是玻璃**（D74 无背板口径不变）：不采样背板、不做透镜/色散。
+//     一层高不透明度底 + 1px 描边 —— 它要在**任何**壁纸/窗口上都可读，而玻璃做不到这一点。
+
 }  // namespace
 
 struct Renderer::Impl {
@@ -228,6 +239,17 @@ struct Renderer::Impl {
   ComPtr<ID2D1RenderTarget> rt;
   int cachedW = 0;
   int cachedH = 0;
+
+  // ---- B7b-3b/3c（2026-10-28）：气泡专用槽位（**不复用上面那对**）----
+  //   为什么必须分开：上面那对按"面板尺寸"复用，气泡尺寸完全不同 ⇒ 共用一个槽位会让
+  //   面板的 rt 在"气泡弹出/消失"时各重建一次（一次 ~0.3ms + 位图重分配）。
+  //   所以这里独立一对，气泡自身的尺寸也按"尺寸不变即复用"。
+  ComPtr<IDWriteTextFormat> bubbleFormat;
+  int bubbleFormatScale = -1;
+  ComPtr<IWICBitmap> bubbleTarget;
+  ComPtr<ID2D1RenderTarget> bubbleRt;
+  int bubbleW = 0;
+  int bubbleH = 0;
 
   // ---- B7c 热点②（2026-10-20）：条目名 `IDWriteTextLayout` 复用 ----
   // 为什么可以缓存（实测前提，勿凭猜改）：形变期名称框的**宽高与行距在整段动画里是常量** ——
@@ -349,6 +371,30 @@ struct Renderer::Impl {
     f->SetParagraphAlignment(parAlign);
     f->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
     *slot = f;
+    return true;
+  }
+
+  // ---- B7b-3b/3c：气泡文本格式（单行 + 不换行 + 靠左 + 纵向居中）----
+  //   为什么不走 EnsureFormat：那个函数固定 WRAP（面板用得多行），而气泡**必须**单行 ——
+  //   多行气泡会把名字折成两行、宽度算不准，PlaceFor 的居中也会歪。
+  //   为什么按 scale 记 key 而不是复用 `cachedFormatScale`：气泡可能在 Render() 之前就被用到
+  //   （启动失败提示），那时 cachedFormatScale 还是 -1，跟着它走会永远重建。
+  bool EnsureBubbleFormat(float scale) {
+    const int key = (int)std::lround(scale * 100.0f);
+    if (bubbleFormat.Get() && bubbleFormatScale == key) return true;
+    bubbleFormat.Reset();
+    ComPtr<IDWriteTextFormat> f;
+    const HRESULT hr = dwrite->CreateTextFormat(
+        L"Segoe UI Variable Text", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, kBubbleFontDip * scale, L"zh-CN", f.GetAddressOf());
+    if (FAILED(hr)) return false;
+    f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    bubbleFormat = f;
+    bubbleFormatScale = key;
+    // 气泡 layout 也进 textLayoutCache（kind=2）⇒ 格式换了必须同批清掉（同 nameFormat 的理由）。
+    textLayoutCache.clear();
     return true;
   }
 };
@@ -538,6 +584,7 @@ Renderer::MorphContainerAudit Renderer::morphContainerAuditForTest() const {
 //   那正是四个 IDWriteTextFormat 被 Reset 的地方；layout 持有它们，漏清就会停在旧字号。
 //
 // kind：0 = 条目名（nameFormat，带行距覆盖）· 1 = 块下标签（labelFormat，无行距覆盖）
+//       2 = 气泡（bubbleFormat，单行 NO_WRAP；见 B7b-3b/3c）
 // spacingPx：行距（≤0 表示不覆盖）；w/h：布局可用宽高（像素）
 IDWriteTextLayout* Renderer::CachedNameLayout(const std::wstring& text, int kind,
                                              float w, float h, float spacingPx) {
@@ -554,7 +601,9 @@ IDWriteTextLayout* Renderer::CachedNameLayout(const std::wstring& text, int kind
   auto found = impl_->textLayoutCache.find(key);
   if (found != impl_->textLayoutCache.end()) return found->second.Get();
 
-  IDWriteTextFormat* fmt = (kind == 1) ? impl_->labelFormat.Get() : impl_->nameFormat.Get();
+  IDWriteTextFormat* fmt = (kind == 1) ? impl_->labelFormat.Get()
+                                        : (kind == 2 ? impl_->bubbleFormat.Get()
+                                                     : impl_->nameFormat.Get());
   if (!fmt) return nullptr;
   ComPtr<IDWriteTextLayout> lay;
   if (FAILED(impl_->dwrite->CreateTextLayout(text.c_str(), (UINT32)text.size(), fmt, w, h,
@@ -591,6 +640,13 @@ void Renderer::Shutdown() {
     impl_->nameFormat.Reset();
     impl_->emptyFormat.Reset();
     impl_->badgeFormat.Reset();
+    // B7b-3b/3c：气泡槽位（格式 + 位图 + 目标）一并释放 —— 漏掉它们会在
+    //   "设置里切 DPI/重置渲染器"的路径上留下一个指向已销毁工厂的格式对象。
+    impl_->bubbleRt.Reset();
+    impl_->bubbleTarget.Reset();
+    impl_->bubbleFormat.Reset();
+    impl_->bubbleW = impl_->bubbleH = 0;
+    impl_->bubbleFormatScale = -1;
     impl_->wic.Reset();
     impl_->dwrite.Reset();
     impl_->d2d.Reset();
@@ -599,6 +655,186 @@ void Renderer::Shutdown() {
   }
   d2d_ = nullptr;
   dwrite_ = nullptr;
+}
+
+// ============================================================================
+// B7b-3b/3c（2026-10-28）：自绘气泡 —— 量测 / 出图 / 截断判定
+// ============================================================================
+// 为什么这三件事放在渲染器里（而不是气泡窗口类里）：
+//   · "名字会不会被截断"必须用**面板同一个字体档与同一套几何**（nameW/行数/字号收缩）来判，
+//     而那套常量（kNameFontDip、NameLineCapacity、NameAvailHeightPx）都在渲染器里；
+//   · 气泡出图要复用 D2D/DWrite/WIC 工厂与 `textLayoutCache` —— 独立再建一套等于把
+//     工作集预算（A4：40MB）再切一刀。
+//   ⚠ 三者都**不碰窗口**：`--test-render` 可以在没有 HWND 的情况下逐像素断言气泡。
+BubbleMetrics Renderer::MeasureBubble(const BubbleInput& in) {
+  BubbleMetrics out;
+  if (!impl_ || !impl_->dwrite || in.text.empty()) return out;
+  const float scale = (float)(in.dpi ? in.dpi : 96) / 96.0f;
+  if (!impl_->EnsureBubbleFormat(scale)) return out;
+
+  // 自然宽 = "完全不截断时需要多宽"：给一个足够大的布局宽（8192）且**不设 trimming**
+  //   ⇒ 量到的是文本自身宽度。（若这里就设 maxWidth，量出来永远 == maxWidth，
+  //     truncated 判据会恒为假 —— 那是"夹具自己证明自己"的典型错法。）
+  ComPtr<IDWriteTextLayout> lay;
+  const HRESULT hr = impl_->dwrite->CreateTextLayout(in.text.c_str(), (UINT32)in.text.size(),
+                                                     impl_->bubbleFormat.Get(), 8192.0f, 4096.0f,
+                                                     lay.GetAddressOf());
+  if (FAILED(hr)) return out;
+  DWRITE_TEXT_METRICS m{};
+  if (FAILED(lay->GetMetrics(&m))) return out;
+  const float naturalW =
+      (m.widthIncludingTrailingWhitespace > 0.0f) ? m.widthIncludingTrailingWhitespace : m.width;
+  const float maxW = (in.maxTextWidthPx > 0) ? (float)in.maxTextWidthPx : naturalW;
+  // 0.5px 容差：DirectWrite 的宽度是浮点，等于 maxW 时不该判成"截断"（否则每个名字都弹气泡）
+  out.truncated = naturalW > maxW + 0.5f;
+  const float textW = out.truncated ? maxW : naturalW;
+
+  const float padX = kBubblePadXDip * scale;
+  const float padY = kBubblePadYDip * scale;
+  out.textW = (int)std::ceil(textW);
+  out.w = (int)std::ceil(textW + padX * 2.0f);
+  // 高按**常量行高**算，不取 `m.height`：气泡是单行 NO_WRAP，行高由令牌定死；
+  //   取 m.height 会让不同字符（有无降部/中文）给出不同气泡高度 ⇒ 连续的几条提示会"跳高矮"。
+  out.h = (int)std::ceil(kBubbleLineDip * scale + padY * 2.0f);
+  out.ok = (out.w > 0 && out.h > 0 && out.textW > 0);
+  if (!out.ok) Log::Warn(L"Renderer: 气泡量测得到空尺寸 text=" + in.text);
+  return out;
+}
+
+bool Renderer::RenderBubble(const BubbleInput& in, RenderSurface* out, BubbleMetrics* metrics) {
+  if (!out || !impl_ || !impl_->d2d || !impl_->dwrite) return false;
+  const BubbleMetrics me = MeasureBubble(in);
+  if (metrics) *metrics = me;
+  if (!me.ok) return false;
+  const int w = me.w;
+  const int h = me.h;
+  const float scale = (float)(in.dpi ? in.dpi : 96) / 96.0f;
+
+  // 目标按尺寸复用（气泡尺寸只在文本/DPI 变化时变）
+  if (!impl_->bubbleTarget || !impl_->bubbleRt || impl_->bubbleW != w || impl_->bubbleH != h) {
+    impl_->bubbleRt.Reset();
+    impl_->bubbleTarget.Reset();
+    impl_->bubbleW = impl_->bubbleH = 0;
+    HRESULT hr = impl_->wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppPBGRA,
+                                          WICBitmapCacheOnLoad, impl_->bubbleTarget.GetAddressOf());
+    if (FAILED(hr)) {
+      Log::Error(L"Renderer: 气泡 WIC CreateBitmap 失败 " + HrText(hr));
+      return false;
+    }
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+        96.0f, 96.0f, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    hr = impl_->d2d->CreateWicBitmapRenderTarget(impl_->bubbleTarget.Get(), props,
+                                                impl_->bubbleRt.GetAddressOf());
+    if (FAILED(hr)) {
+      Log::Error(L"Renderer: 气泡 CreateWicBitmapRenderTarget 失败 " + HrText(hr));
+      impl_->bubbleTarget.Reset();
+      return false;
+    }
+    impl_->bubbleW = w;
+    impl_->bubbleH = h;
+  }
+  ID2D1RenderTarget* rt = impl_->bubbleRt.Get();
+  ComPtr<ID2D1SolidColorBrush> brush;
+  if (FAILED(rt->CreateSolidColorBrush(Rgba(255, 255, 255, 1.0f), brush.GetAddressOf()))) {
+    Log::Error(L"Renderer: 气泡 CreateSolidColorBrush 失败");
+    return false;
+  }
+  rt->BeginDraw();
+  rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+  rt->Clear(RgbaF(0.0f, 0.0f, 0.0f, 0.0f));
+
+  const float r = kBubbleRadiusDip * scale;
+  // 0.5px 内缩：描边**压在像素上**而不是压在边界上，否则圆角外的抗锯齿会被 ULW 的
+  //   预乘 alpha 放大成"一圈灰边"（和面板 1px 玻璃线同一个坑）。
+  const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(RectF(0.5f, 0.5f, (float)w - 0.5f, (float)h - 0.5f),
+                                                 r, r);
+  // 底：深色档近黑（.92）/ 浅色档近白（.95）。不透明度取高值不是"偷懒"：
+  //   气泡上永远压着**任意**壁纸/窗口，可读性优先于"透"（玻璃那套是容器，气泡是注释）。
+  brush->SetColor(in.dark ? Rgba(28, 29, 34, 0.92f) : Rgba(250, 250, 252, 0.95f));
+  rt->FillRoundedRectangle(rr, brush.Get());
+  brush->SetColor(in.dark ? Rgba(255, 255, 255, 0.14f) : Rgba(0, 0, 0, 0.10f));
+  rt->DrawRoundedRectangle(rr, brush.Get(), 1.0f);
+
+  // 文本：走 CachedNameLayout（kind=2）⇒ 与面板共用 trimming（省略号）实现
+  const float padX = kBubblePadXDip * scale;
+  const float padY = kBubblePadYDip * scale;
+  IDWriteTextLayout* lay =
+      CachedNameLayout(in.text, 2, (float)me.textW, kBubbleLineDip * scale, 0.0f);
+  if (!lay) {
+    Log::Warn(L"Renderer: 气泡文本布局失败 text=" + in.text);
+  } else {
+    brush->SetColor(in.dark ? RgbaF(1.0f, 1.0f, 1.0f, 0.96f) : RgbaF(0.06f, 0.07f, 0.09f, 0.92f));
+    rt->DrawTextLayout(D2D1::Point2F(padX, padY), lay, brush.Get());
+  }
+  const HRESULT hrEnd = rt->EndDraw();
+  if (FAILED(hrEnd)) {
+    Log::Error(L"Renderer: 气泡 EndDraw 失败 " + HrText(hrEnd));
+    return false;
+  }
+
+  // 回读成 CPU 缓冲（与面板同一条 ULW 路线：预乘 BGRA、top-down、stride = w*4）
+  out->w = w;
+  out->h = h;
+  out->bgra.assign((size_t)w * (size_t)h * 4, 0);
+  WICRect lockRect{0, 0, w, h};
+  ComPtr<IWICBitmapLock> lock;
+  if (FAILED(impl_->bubbleTarget->Lock(&lockRect, WICBitmapLockRead, lock.GetAddressOf()))) {
+    Log::Error(L"Renderer: 气泡 IWICBitmap::Lock 失败");
+    return false;
+  }
+  UINT cb = 0;
+  BYTE* src = nullptr;
+  UINT stride = 0;
+  lock->GetStride(&stride);
+  if (FAILED(lock->GetDataPointer(&cb, &src)) || !src) {
+    Log::Error(L"Renderer: 气泡 GetDataPointer 失败");
+    return false;
+  }
+  for (int y = 0; y < h; ++y) {
+    memcpy(out->bgra.data() + (size_t)y * (size_t)w * 4, src + (size_t)y * stride, (size_t)w * 4);
+  }
+  return true;
+}
+
+bool Renderer::NameTruncatedInCell(const std::wstring& name, int cellWpx, int cellHpx, UINT dpi) {
+  if (!impl_ || !impl_->dwrite || name.empty() || cellWpx <= 0 || cellHpx <= 0) return false;
+  const float scale = (float)(dpi ? dpi : 96) / 96.0f;
+  // 临时格式（不复用 nameFormat）：本函数只在"悬停变化"时调一次，不在每帧路径上；
+  //   复用会与 Render() 的格式档失效耦合（DPI 变了却量到旧字号 ⇒ 判据悄悄失效）。
+  ComPtr<IDWriteTextFormat> fmt;
+  const HRESULT hrF = impl_->dwrite->CreateTextFormat(
+      L"Segoe UI Variable Text", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+      DWRITE_FONT_STRETCH_NORMAL, kNameFontDip * scale, L"zh-CN", fmt.GetAddressOf());
+  if (FAILED(hrF)) return false;
+  fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+  fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+  fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
+  // 以下四行与条目绘制**逐值同源**（cells 是正方形 ⇒ 行高参数用格宽，与 1757/2072 行一致）
+  const float iconPx = (float)kIconDip * scale;
+  const int nameLines = NameLineCapacity(cellWpx, (int)iconPx, scale);
+  const float avail = NameAvailHeightPx(cellWpx, (int)iconPx, scale);
+  const float need = kNameLineDip * (float)nameLines * scale;
+  float shrink = (avail > 0.0f && need > 0.0f) ? (avail / need) : 1.0f;
+  if (shrink > 1.0f) shrink = 1.0f;
+  if (shrink < 0.55f) shrink = 0.55f;
+  const float nameW = (float)cellWpx - 8.0f * scale;
+  const float nameH = kNameLineDip * (float)nameLines * scale * shrink;
+  const float spacing = kNameLineDip * scale * shrink;
+
+  ComPtr<IDWriteTextLayout> lay;
+  // 高给足（4096）：量"要多少高才画得完"，不设 trimming —— 与 MeasureBubble 同一套判据口径。
+  const HRESULT hr = impl_->dwrite->CreateTextLayout(name.c_str(), (UINT32)name.size(), fmt.Get(),
+                                                     nameW, 4096.0f, lay.GetAddressOf());
+  if (FAILED(hr)) return false;
+  lay->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, spacing, spacing * 0.8f);
+  DWRITE_TEXT_METRICS m{};
+  if (FAILED(lay->GetMetrics(&m))) return false;
+  // 需要的高度 > 可用高 ⇒ 面板里必然出现省略号（或压到格底）
+  return m.height > nameH + 0.5f;
 }
 
 // ============================================================================

@@ -378,6 +378,12 @@ bool FolderWindow::LaunchCell(int cell, bool admin) {
   if (missing) {
     // A7：失效条目点/按了不该静默 —— 明确说"目标已丢失"，并把清理入口指出来
     Log::Warn(L"B5 启动：条目目标已丢失，未启动: " + path);
+    // ---- B7b-3c（2026-10-28）：从"只写日志"升级为**可见反馈** ----
+    //   用户 2026-10-27 的原话是"点了没反应"：失效条目此前只落一行日志，
+    //   而面板上它只是一块淡一点的图标（`.42` 透明度 + 小徽标），很容易被当成正常条目。
+    RECT anchor{};
+    if (!CellRectScreen(cell, &anchor)) anchor = rect();
+    ShowFeedback(L"目标已不在：" + DisplayNameForIndex(idx), anchor, kFeedbackHoldFailMs);
     return false;
   }
   if (!launch_) {
@@ -388,6 +394,17 @@ bool FolderWindow::LaunchCell(int cell, bool admin) {
   fallback.path = path;
   const bool ok = launch_(it ? *it : fallback, admin);
   Log::Info(std::wstring(ok ? L"B5 启动成功: " : L"B5 启动失败: ") + path);
+  // ---- B7b-3c：成功/失败都给一条短提示 ----
+  //   失败 2.4s（要读得完"启动失败"这四个字 + 为什么），成功 1.2s（只要"看见过"）。
+  //   为什么成功也要给：慢启动的程序（Electron/UWP 转制）双击后 1~3s 才出窗口，
+  //   这段时间里"启动成功"与"点了没生效"在用户眼里是一样的。
+  {
+    RECT anchor{};
+    if (!CellRectScreen(cell, &anchor)) anchor = rect();
+    const std::wstring name = DisplayNameForIndex(idx);
+    ShowFeedback(ok ? (L"已启动：" + name) : (L"启动失败：" + name), anchor,
+                 ok ? kFeedbackHoldOkMs : kFeedbackHoldFailMs);
+  }
   return ok;
 }
 
