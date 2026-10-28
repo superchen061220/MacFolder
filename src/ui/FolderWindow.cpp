@@ -1070,6 +1070,8 @@ void FolderWindow::StartBackdropCaptureLegacy(const RECT& travelScreen, bool one
           std::lock_guard<std::mutex> lk(backdropMu_);
           backdropCur_ = std::move(buf);
           backdropRect_ = f.regionPx;
+          backdropW_ = f.w;
+          backdropH_ = f.h;
           seq = ++backdropSeq_;
         }
         if (seq == 1) {
@@ -1112,6 +1114,8 @@ bool FolderWindow::TakeBackdropIfReady() {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropCur_ = std::move(buf);
     backdropRect_ = r.screenRect;
+    backdropW_ = r.w;
+    backdropH_ = r.h;
     ++backdropSeq_;
   }
   Log::Info(L"D77b: 背板就绪 " + std::to_wstring(r.w) + L"x" + std::to_wstring(r.h) +
@@ -2140,8 +2144,10 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.backdropSeq = backdropSeq;
   if (backdropKeep && !backdropKeep->empty() && backdropRect.right > backdropRect.left) {
     in.backdrop.bgra = backdropKeep->data();
-    in.backdrop.w = backdropRect.right - backdropRect.left;
-    in.backdrop.h = backdropRect.bottom - backdropRect.top;
+    // ⚠ 用**缓冲区**尺寸（不是 screenRect 的宽高）：宿主快照降过半分辨率
+    //   （A4），两者不再相等；用错会让 stride 偏大一倍 ⇒ 越界读。
+    in.backdrop.w = (backdropW_ > 0) ? backdropW_ : (backdropRect.right - backdropRect.left);
+    in.backdrop.h = (backdropH_ > 0) ? backdropH_ : (backdropRect.bottom - backdropRect.top);
     in.backdrop.stride = in.backdrop.w * 4;
     in.backdrop.screenRect = backdropRect;
   }
@@ -2337,8 +2343,10 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.backdropSeq = backdropSeq;
   if (backdropKeep && !backdropKeep->empty() && backdropRect.right > backdropRect.left) {
     in.backdrop.bgra = backdropKeep->data();
-    in.backdrop.w = backdropRect.right - backdropRect.left;
-    in.backdrop.h = backdropRect.bottom - backdropRect.top;
+    // ⚠ 用**缓冲区**尺寸（不是 screenRect 的宽高）：宿主快照降过半分辨率
+    //   （A4），两者不再相等；用错会让 stride 偏大一倍 ⇒ 越界读。
+    in.backdrop.w = (backdropW_ > 0) ? backdropW_ : (backdropRect.right - backdropRect.left);
+    in.backdrop.h = (backdropH_ > 0) ? backdropH_ : (backdropRect.bottom - backdropRect.top);
     in.backdrop.stride = in.backdrop.w * 4;
     in.backdrop.screenRect = backdropRect;
   }

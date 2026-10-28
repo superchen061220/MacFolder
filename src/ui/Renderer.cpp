@@ -1098,6 +1098,11 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   格式被 Reset 后旧 layout 仍指向旧字号对象 ⇒ 必须同批清掉，否则 DPI 切换后字号停在旧档。
     //   把它们绑在同一处失效，是"单一失效点"原则：只允许这里 clear。
     impl_->textLayoutCache.clear();
+    // A4（KI-198）：图标位图**按绘制尺寸（48 DIP × scale）解码** ⇒ DPI 换档后旧位图会被
+    //   放大（糊）。只在**字号档变化**时清（DPI 变才发生），不要改到"尺寸变化"处 ——
+    //   那会每帧重解码 9 张 PNG（2026-10-20 实测：单帧 1.9ms→3.5ms、抖动门禁当场报红）。
+    impl_->iconCache.clear();
+    impl_->iconFailRetryAt.clear();
   }
   if (!impl_->EnsureFormat(&impl_->nameFormat, L"Segoe UI Variable Text", kNameFontDip * scale,
                            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR) ||
@@ -1203,9 +1208,32 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                                               WICBitmapDitherTypeNone, nullptr, 0.0,
                                               WICBitmapPaletteTypeCustom)
                            : h3;
+    // ---- A4 / KI-198（2026-10-28）：**按绘制尺寸解码**，别把整张 256² 搬进内存 ----
+    //   实测背景：3 文件夹 × 30 项、图标位图约 **10.9MB**（≈124KB/项）⇒ 工作集 43.4MB 超 40MB 预算。
+    //   根因：源 PNG 常是 256×256（`IconService` 请求 2× 尺寸 + 外壳 jumbo 图标），
+    //   而**画面上永远是 `iconPx`（48 DIP × dpi/96，120dpi 下 = 60px）** ——
+    //   256²×4 = 262KB 与 60²×4 = 14KB 相差 18 倍。
+    //   为什么这样缩不改变观感：`DrawBitmap` 本来就是 1:1 贴（静止面板），形变期的映射
+    //   只会把图标画得**更小**（MB.s < 1 / 微预览 = iconPx/4）⇒ 解码期缩放没有可见损失。
+    //   Fant 插值比 Linear 略慢但只在解码时跑一次（每图标一次，冷启动 +几十微秒）。
+    //   ⚠ 上限取 **2× 绘制尺寸**（不是 1×）：1× 时图标边缘的抗锯齿像素会明显变少，
+    //     `--test-widget` 的 D48（"形变末帧文字相对图标的位置"用**饱和像素质心**量）
+    //     实测从 0.5px 漂到 **1.61px** 而报红 —— 几何没变，是**测量**对被采样分辨率敏感。
+    //     2× 与 `IconService` 请求的尺寸（`DipToPx(48)*2`）同一口径，也保住视网膜级的边。
+    const int iconPxTarget = 2 * (int)std::lround((float)kIconDip * scale);
+    ComPtr<IWICBitmapScaler> scaler;
+    ComPtr<IWICBitmapSource> src;
+    if (SUCCEEDED(h4) && iconPxTarget > 0 &&
+        SUCCEEDED(impl_->wic->CreateBitmapScaler(scaler.GetAddressOf())) &&
+        SUCCEEDED(scaler->Initialize(conv.Get(), (UINT)iconPxTarget, (UINT)iconPxTarget,
+                                     WICBitmapInterpolationModeFant))) {
+      src = scaler;
+    } else if (SUCCEEDED(h4)) {
+      src = conv;   // 缩放器不可用 ⇒ 退化为原尺寸（宁可用内存换"图标能显示"）
+    }
     ComPtr<ID2D1Bitmap> b;
-    const HRESULT h5 = SUCCEEDED(h4)
-                           ? rt->CreateBitmapFromWicBitmap(conv.Get(), nullptr, b.GetAddressOf())
+    const HRESULT h5 = (SUCCEEDED(h4) && src)
+                           ? rt->CreateBitmapFromWicBitmap(src.Get(), nullptr, b.GetAddressOf())
                            : h4;
     if (FAILED(h5) || !b) {
       Log::Warn(L"Renderer: 图标解码失败(frame/convert/d2dbmp) GetFrame=" + HrText(h2) +

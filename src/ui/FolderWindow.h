@@ -565,6 +565,12 @@ class FolderWindow {
   // 2026-10-22：`desktopMounted_` 已随桌面层挂载一起移除（产品改为 owner(Progman) 落在图标之上）。
   std::shared_ptr<std::vector<uint8_t>> backdropCur_;
   RECT backdropRect_{};
+  // ---- A4 / KI-198（2026-10-28）：**缓冲区像素尺寸**，与 `backdropRect_`（屏幕矩形）解耦 ----
+  //   为什么必须分开存：宿主快照已降到一半分辨率 ⇒ `w/h` 不再等于 `screenRect` 的宽高。
+  //   实测教训：装配 `BackdropInput` 时用 `screenRect` 算 `w` 与 `stride`（原代码就是如此，
+  //   因为以前两者恒等）⇒ stride 比真实缓冲大一倍 ⇒ 着色器越界读 ⇒ **启动即 SEGV**。
+  int backdropW_ = 0;
+  int backdropH_ = 0;
   uint64_t backdropSeq_ = 0;
   GlassParams backdropParams_{};
   double glassStrength_ = 0.5;   // settings.glassStrength（0–1）

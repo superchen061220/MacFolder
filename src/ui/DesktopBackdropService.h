@@ -97,12 +97,10 @@ class DesktopBackdropService {
   //   `PrintWindow(Progman)` 会逼 DWM 重画整个桌面（实测能把展开动画打到 803ms），
   //   所以只在"缓存过期(4s) / 覆盖不到请求区 / 首次"时才真正抓全屏；
   //   其余请求只做裁剪+模糊（1–3ms，纯 CPU，不碰 DWM）。
-  // 2026-10-28（P0-3）：改成 **shared_ptr<const>** —— 工作线程在锁内只拷一份指针，
-  //   裁剪+模糊**在锁外**做（`CropBlurBackdrop` 要 3–8ms，持锁期间 UI 线程的
-  //   `Request()`/`Take()` 会被整段阻塞：拖动时表现为"玻璃偶发一顿"）。
-  //   发布后对象不再修改 ⇒ 锁外读天然安全。
-  std::shared_ptr<const DesktopBackdropResult> full_;
-  double fullMs_ = -1.0e9;
+  // 2026-10-28（P0-3）：工作线程在锁内只拷一份**指针**，裁剪+模糊在锁外做
+  //   （`CropBlurBackdrop` 要 3–8ms，持锁期间 UI 线程的 `Request()`/`Take()` 会被整段阻塞）。
+  // ⚠ A4 / KI-198（2026-10-28）：原图**已搬出本对象** —— 改成**进程级共享缓存**
+  //   （见 .cpp 的 `g_sharedFull`）。每窗口一份 = 3 文件夹时多出 2 份全屏 BGRA（实测展开态 +9MB）。
   std::atomic<uint64_t> fullCaptures_{0};
   std::atomic<uint64_t> fullHits_{0};
  public:

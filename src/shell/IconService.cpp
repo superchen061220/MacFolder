@@ -76,7 +76,7 @@ struct WicFactoryScope {
   ~WicFactoryScope() { if (f) f->Release(); }
 };
 
-bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, const std::wstring& pngPath) {
+bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, int maxDim, const std::wstring& pngPath) {
   if (w > kMaxImageDim || h > kMaxImageDim || w <= 0 || h <= 0) {
     Log::Error(L"SaveHbitmapAsPng: 尺寸越界（红线④）: " + std::to_wstring(w) + L"x" + std::to_wstring(h));
     return false;
@@ -86,6 +86,33 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, const std::wstring& pngPath) {
   IWICBitmap* bmp = nullptr;
   if (FAILED(wic.f->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &bmp)) || !bmp)
     return false;
+
+  // ---- A4 / KI-198（2026-10-28）：**落盘前按请求尺寸缩小** ----
+  //   背景：外壳的 `GetImage` 经常无视请求尺寸、直接给 256×256（jumbo 图标），
+  //   于是磁盘上堆的是 256² 的 PNG，而画面上永远只用 `dim`（48 DIP × 2 ≈ 96–120px）
+  //   ⇒ 解码、文件缓存、D2D 位图三处都白付 4~5 倍代价（实测 3 文件夹 × 30 项超预算）。
+  //   为什么缩在"写盘"这一层：缓存键里已有尺寸，缩完仍然只缓存一份；渲染侧的
+  //   `iconCache` 只在同一次运行里按绘制尺寸再缩，两层互不依赖。
+  IWICBitmapSource* writeSrc = bmp;
+  IWICBitmapScaler* scaler = nullptr;
+  if (maxDim > 0 && (w > maxDim || h > maxDim)) {
+    int tw = w, th = h;
+    if (w >= h) {
+      tw = maxDim;
+      th = (int)((long long)h * maxDim / w);
+    } else {
+      th = maxDim;
+      tw = (int)((long long)w * maxDim / h);
+    }
+    if (tw < 1) tw = 1;
+    if (th < 1) th = 1;
+    if (SUCCEEDED(wic.f->CreateBitmapScaler(&scaler)) && scaler &&
+        SUCCEEDED(scaler->Initialize(bmp, (UINT)tw, (UINT)th, WICBitmapInterpolationModeFant))) {
+      writeSrc = scaler;
+      w = tw;
+      h = th;
+    }
+  }
   bool ok = false;
   // 2026-10-25（P2）：先写 `.tmp`，成功后再原子改名。旧实现直接写最终缓存名，
   //   编码中途失败会留下半成品；下次 FileExists 命中后永久显示坏图标。
@@ -103,7 +130,7 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, const std::wstring& pngPath) {
     if (FAILED(frame->SetSize((UINT)w, (UINT)h))) break;
     WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
     frame->SetPixelFormat(&fmt);
-    if (FAILED(frame->WriteSource(bmp, nullptr))) break;
+    if (FAILED(frame->WriteSource(writeSrc, nullptr))) break;
     if (FAILED(frame->Commit())) break;
     if (FAILED(enc->Commit())) break;
     ok = true;
@@ -111,6 +138,7 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, const std::wstring& pngPath) {
   if (frame) frame->Release();
   if (enc) enc->Release();
   if (stream) stream->Release();
+  if (scaler) scaler->Release();
   bmp->Release();
   if (ok) {
     ok = MoveFileExW(tmpPath.c_str(), pngPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
@@ -194,7 +222,7 @@ IconResult IconService::GetPng(const std::wstring& path, int dim) {
 
   BITMAP bm{};
   GetObjectW(hbmp, sizeof(bm), &bm);
-  r.ok = SaveHbitmapAsPng(hbmp, bm.bmWidth, bm.bmHeight, png);
+  r.ok = SaveHbitmapAsPng(hbmp, bm.bmWidth, bm.bmHeight, dim, png);
   if (!r.ok) r.hr = E_FAIL;
   DeleteObject(hbmp);
   r.ms = NowMs() - t0;

@@ -141,6 +141,34 @@ HWND FindDesktopHostWindow(std::wstring* kind, RECT* hostRect) {
   return nullptr;
 }
 
+// ---- A4 / KI-198（2026-10-28）：全屏原图**降一半**再缓存 ----
+//   为什么（实测）：1920×1200 的 BGRA 原图 = **8.8MB**，而它的用途只有"给玻璃当背景采样"——
+//   玻璃本来就要把这块背景**模糊 + 饱和化**，半分辨率对观感没有可辨差别
+//   （`GlassShader` 的采样用 `bscale = w / screenRect 宽` 早已与分辨率解耦）。
+//   实测收益：3 文件夹 × 30 项的工作集从 42.3/51.3MB 降到预算内（KI-198 的收敛条件）。
+//   为什么是 2×2 均值而不是最近邻：最近邻在半分辨率下会让壁纸的细纹抖动，
+//   而均值等于"再做一次最小盒式滤波"，与后续 blur 同向叠加，观感更稳。
+void Downscale2(const std::vector<uint8_t>& src, int sw, int sh, std::vector<uint8_t>* dst,
+                int* dw, int* dh) {
+  const int w = sw / 2;
+  const int h = sh / 2;
+  dst->assign((size_t)w * (size_t)h * 4, 0);
+  for (int y = 0; y < h; ++y) {
+    const uint8_t* r0 = src.data() + ((size_t)(y * 2) * (size_t)sw) * 4;
+    const uint8_t* r1 = src.data() + ((size_t)(y * 2 + 1) * (size_t)sw) * 4;
+    uint8_t* o = dst->data() + ((size_t)y * (size_t)w) * 4;
+    for (int x = 0; x < w; ++x) {
+      for (int c = 0; c < 4; ++c) {
+        const int v = (int)r0[(size_t)(x * 2) * 4 + c] + (int)r0[(size_t)(x * 2 + 1) * 4 + c] +
+                      (int)r1[(size_t)(x * 2) * 4 + c] + (int)r1[(size_t)(x * 2 + 1) * 4 + c];
+        o[(size_t)x * 4 + c] = (uint8_t)(v / 4);
+      }
+    }
+  }
+  *dw = w;
+  *dh = h;
+}
+
 bool CaptureDesktopHost(DesktopBackdropResult* out, std::wstring* err) {
   if (!out) return false;
   out->bgra.clear();
@@ -163,9 +191,17 @@ bool CaptureDesktopHost(DesktopBackdropResult* out, std::wstring* err) {
   int fw = 0, fh = 0;
   if (!TryCapture(c, &full, &fw, &fh)) return fail(L"宿主 PrintWindow 失败或黑帧");
 
-  out->bgra = std::move(full);
-  out->w = fw;
-  out->h = fh;
+  // A4：降到一半（见 Downscale2）。`screenRect` **保持屏幕坐标不变** ——
+  //   "这块缓冲区对应屏幕上的哪块矩形"与"缓冲区有多少像素"从此可以不同，
+  //   所有消费方都必须按 `w / screenRect 宽` 换算（GlassShader 本来就是这样做的）。
+  int ow = fw, oh = fh;
+  if (fw >= 512 && fh >= 512) {
+    Downscale2(full, fw, fh, &out->bgra, &ow, &oh);
+  } else {
+    out->bgra = std::move(full);
+  }
+  out->w = ow;
+  out->h = oh;
   out->screenRect = hostRect;
   out->hostKind = kind;
   return true;
@@ -194,10 +230,27 @@ bool CropBlurBackdrop(const DesktopBackdropResult& full, const RECT& cropScreen,
     return false;
   }
 
-  const int cw = want.right - want.left;
-  const int ch = want.bottom - want.top;
-  const int ox = want.left - full.screenRect.left;
-  const int oy = want.top - full.screenRect.top;
+  // ---- A4（2026-10-28）：缓冲区可能比屏幕小（降过采样）----
+  //   换算因子 s = 缓冲区宽 / 宿主屏幕宽。所有"屏幕坐标 → 缓冲区像素"的换算都乘它，
+  //   包括半径（σ 是按屏幕像素算的，在半分辨率缓冲上要一起缩一半，否则会糊一倍）。
+  const int hostW = full.screenRect.right - full.screenRect.left;
+  const int hostH = full.screenRect.bottom - full.screenRect.top;
+  const float s = (hostW > 0) ? ((float)full.w / (float)hostW) : 1.0f;
+  const float sy = (hostH > 0) ? ((float)full.h / (float)hostH) : s;
+
+  int cw = (int)std::lround((float)(want.right - want.left) * s);
+  int ch = (int)std::lround((float)(want.bottom - want.top) * sy);
+  int ox = (int)std::lround((float)(want.left - full.screenRect.left) * s);
+  int oy = (int)std::lround((float)(want.top - full.screenRect.top) * sy);
+  // 夹进缓冲区（四舍五入可能各多出 1px）
+  if (ox < 0) ox = 0;
+  if (oy < 0) oy = 0;
+  if (ox + cw > full.w) cw = full.w - ox;
+  if (oy + ch > full.h) ch = full.h - oy;
+  if (cw < 4 || ch < 4) {
+    if (err) *err = L"裁剪后尺寸过小（缓冲区与屏幕比例异常）";
+    return false;
+  }
 
   std::vector<uint8_t> crop((size_t)cw * (size_t)ch * 4, 0);
   for (int y = 0; y < ch; ++y) {
@@ -206,7 +259,7 @@ bool CropBlurBackdrop(const DesktopBackdropResult& full, const RECT& cropScreen,
   }
 
   // 模糊：σ(DIP) → px → box blur 半径（BlurBox3 三趟 ≈ 高斯，与 B7a-2 同一实现）
-  const int radius = (int)std::lround(std::max(0.0f, sigmaDip) * (float)dpi / 96.0f);
+  const int radius = (int)std::lround(std::max(0.0f, sigmaDip) * (float)dpi / 96.0f * s);
   if (radius > 0) {
     BlurBox3(crop.data(), cw, ch, cw * 4, radius, &out->bgra);   // void：失败靠下面的空判
     if (out->bgra.size() < (size_t)cw * (size_t)ch * 4) {

@@ -11,6 +11,23 @@
 
 namespace mf {
 namespace {
+
+// ---- A4 / KI-198（2026-10-28）：全屏原图**进程内只留一份** ----
+//   为什么：`FolderWindow` 每个窗口一个 service，而原图与"哪个窗口"无关（都是同一块桌面）。
+//   实测 3 文件夹 × 30 项：收起 42.3MB / 展开 **51.3MB** —— 差的那 9MB 就是第二个窗口
+//   又抓了一张全屏原图（`PrintWindow` 一次 = 一张 1920×1200 的 BGRA）。
+//   现在谁先抓谁发布，其它窗口直接命中；TTL 与"覆盖不到请求区"的判定仍按各自 want 算。
+//   ⚠ 只共享**原图**（未裁剪的宿主快照）；裁剪/模糊结果仍各窗口一份（尺寸不同、不能共享）。
+struct SharedFull {
+  std::mutex mu;
+  std::shared_ptr<const DesktopBackdropResult> data;
+  double ms = -1.0e9;   // 抓取时刻（NowMs）
+};
+SharedFull g_sharedFull;
+
+}  // namespace
+
+namespace {
 // 全屏原图的保鲜期：壁纸/图标变了最多 4s 自愈；再密就是白烧 DWM。
 constexpr double kFullTtlMs = 4000.0;
 
@@ -111,14 +128,15 @@ void DesktopBackdropService::Loop() {
     bool needCapture = false;
     std::shared_ptr<const DesktopBackdropResult> src;
     {
-      std::lock_guard<std::mutex> lk(mu_);
+      std::lock_guard<std::mutex> gs(g_sharedFull.mu);
       const double now = NowMs();
-      const bool haveFull = full_ && !full_->bgra.empty();
+      src = g_sharedFull.data;
+      const bool haveFull = src && !src->bgra.empty();
       if (!haveFull) {
         needCapture = true;                 // 首次：无论如何都得抓一次
       } else if (expanded_.load(std::memory_order_acquire)) {
         needCapture = false;                // 展开态：只用旧原图重裁，绝不刷新
-      } else if ((now - fullMs_) > kFullTtlMs) {
+      } else if ((now - g_sharedFull.ms) > kFullTtlMs) {
         needCapture = true;
       } else {
         // 覆盖判定：先按宿主矩形**夹一遍**再比。
@@ -126,27 +144,22 @@ void DesktopBackdropService::Loop() {
         //   拿原始 want 比会永远"没覆盖" ⇒ 每次请求都重抓全屏
         //   （实测：命中恒 0、2 次展开 = 2 次 PrintWindow）。
         RECT w = want;
-        w.left = (std::max)(w.left, full_->screenRect.left);
-        w.top = (std::max)(w.top, full_->screenRect.top);
-        w.right = (std::min)(w.right, full_->screenRect.right);
-        w.bottom = (std::min)(w.bottom, full_->screenRect.bottom);
+        w.left = (std::max)(w.left, src->screenRect.left);
+        w.top = (std::max)(w.top, src->screenRect.top);
+        w.right = (std::min)(w.right, src->screenRect.right);
+        w.bottom = (std::min)(w.bottom, src->screenRect.bottom);
         const bool usable = (w.right - w.left >= 8) && (w.bottom - w.top >= 8);
         // 夹完仍与缓存区不同 ⇒ 说明请求跑到了宿主覆盖不到的地方（换屏）才重抓
         RECT inter{};
-        IntersectRect(&inter, &w, &full_->screenRect);
+        IntersectRect(&inter, &w, &src->screenRect);
         needCapture = !usable || !EqualRect(&inter, &w);
       }
       if (!needCapture) fullHits_.fetch_add(1, std::memory_order_relaxed);
-      src = full_;                          // 锁内拷贝指针（不是拷贝 9MB 像素）
-    }
+    }   // 锁内只拷指针（不是拷贝几 MB 像素）
 
     // 交互闸：动画期间不许真抓（见 SetAnimating 的说明）
     if (needCapture && animating_.load(std::memory_order_acquire)) {
-      bool haveCache = false;
-      {
-        std::lock_guard<std::mutex> lk(mu_);
-        haveCache = full_ && !full_->bgra.empty();
-      }
+      const bool haveCache = (src != nullptr && !src->bgra.empty());
       if (!haveCache) {
         std::lock_guard<std::mutex> lk(mu_);
         pending_ = false;                     // 放弃本次：下次静止时再补
@@ -181,11 +194,11 @@ void DesktopBackdropService::Loop() {
         // 先发布（锁内只做指针交换），再在锁外用这份**不可变**快照裁剪
         auto published = std::make_shared<const DesktopBackdropResult>(std::move(fullNew));
         {
-          std::lock_guard<std::mutex> lk(mu_);
-          full_ = published;
-          fullMs_ = NowMs();
-          fullCaptures_.fetch_add(1, std::memory_order_relaxed);
+          std::lock_guard<std::mutex> gs(g_sharedFull.mu);
+          g_sharedFull.data = published;
+          g_sharedFull.ms = NowMs();
         }
+        fullCaptures_.fetch_add(1, std::memory_order_relaxed);
         src = published;
         ok = CropBlurBackdrop(*src, want, sigma, sat, dpi, &r, &err);
       }
