@@ -452,6 +452,15 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   const std::wstring gridText = fc->grid.empty() ? app->store.cfg.settings.grid : fc->grid;
   widget->SetGrid(mf::GridFromText(gridText));
 
+  // ---- B7b-4a（2026-10-28）：外投影 ----
+  //   12 DIP 是"看得见但不糊"的档：面板圆角 30 DIP，投影带 = 圆角的一半左右，
+  //   再大就会像"发光"而不是"影子"。
+  //   ⚠ 它让窗口比内容大一圈（四周各 12 DIP），那圈像素只承载投影，**会吃掉鼠标**
+  //     （Windows 没有逐像素 alpha 穿透）—— 见 FolderWindow::shadowMarginDip_ 的说明。
+  //   ⚠ 产品在这里开启（而不是类里默认 12）：探针大量断言"窗口矩形 == 内容包围盒"，
+  //     那条契约在 margin=0 时逐值成立；探针里另有专门一节显式开启它来验接线。
+  widget->SetShadowMarginDip(12);
+
   widget->SetLabel(fc->label);
   widget->RelayoutAndRedraw();
   // 用**索引对齐**而不是 push_back：某个文件夹建窗口失败时，后续索引不能整体前移

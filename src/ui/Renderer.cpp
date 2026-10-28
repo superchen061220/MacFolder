@@ -210,6 +210,30 @@ constexpr float kBubbleRadiusDip = 10.0f;  // 圆角
 //   ⚠ 气泡**不是玻璃**（D74 无背板口径不变）：不采样背板、不做透镜/色散。
 //     一层高不透明度底 + 1px 描边 —— 它要在**任何**壁纸/窗口上都可读，而玻璃做不到这一点。
 
+// ---- B7b-4a（2026-10-28）：外投影 = 7 层圆角描边（整条落在容器外）----
+//   为什么是"描边"而不是模糊位图：每层的中线 = 外沿 − 半步长，笔宽 = 步长
+//   ⇒ 覆盖区间恰好是 [i·step, (i+1)·step]（**全在容器外**）⇒ 不需要推层裁剪，
+//     也绝不可能压到玻璃边缘上。压上去的观感是"玻璃边缘发黑"，最容易被当成脏。
+//   近处浓、远处消失：a_i = baseAlpha·(1−t)^1.6。取 1.6 次方（不是线性）是因为
+//   线性剖面最外层会留一圈"看得见的灰边"，看上去像描边而不像阴影。
+void DrawOuterShadow(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
+                     const D2D1_RECT_F& base, float rx, float ry, float margin) {
+  if (!rt || !brush || margin <= 0.0f || base.right <= base.left || base.bottom <= base.top) return;
+  const int kLayers = 7;
+  const float step = margin / (float)kLayers;
+  const float baseAlpha = 0.26f;
+  for (int i = 0; i < kLayers; ++i) {
+    const float out = step * (float)(i + 1);
+    const float c = out - step * 0.5f;
+    const D2D1_ROUNDED_RECT rr =
+        D2D1::RoundedRect(RectF(base.left - c, base.top - c, base.right + c, base.bottom + c),
+                          rx + c, ry + c);
+    const float t = (float)(i + 1) / (float)kLayers;
+    brush->SetColor(RgbaF(0.0f, 0.0f, 0.0f, baseAlpha * std::pow(1.0f - t, 1.6f)));
+    rt->DrawRoundedRectangle(rr, brush, step);
+  }
+}
+
 }  // namespace
 
 struct Renderer::Impl {
@@ -1134,6 +1158,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     Log::Error(L"Renderer: CreateSolidColorBrush 失败");
     return false;
   }
+  // ---- B7b-4a（2026-10-28）：外投影本帧是否已经画过（收起态画在标签之前，见调用点）----
+  bool shadowDrawn = false;
   // ---- B7b-1（2026-10-24）：本帧的内容调色板（浅/深主题）----
   //   取一次、全程复用：`ContentFor` 是唯一换算点，调用点只负责乘 alpha 梯度。
   //   放在这里（而不是每个分支里各取一次）是为了保证"同一帧内所有内容色同档"。
@@ -2741,6 +2767,18 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                    brush.Get());
     }
 
+    // ---- B7b-4a（2026-10-28）：收起态的**外投影** ----
+    //   必须画在标签**之前**：投影是"盖在外面的暗色"，若画在标签之后会把白色标签字压暗
+    //   （实测观感 = 名字发灰）。块下那条标签本来就落在投影环带里，正好借它当背景。
+    if (in.shadowMarginPx > 0 && impl_->auditRectValid && !shadowDrawn) {
+      rt->SetTransform(D2D1::Matrix3x2F::Identity());
+      DrawOuterShadow(rt, brush.Get(),
+                      RectF(impl_->auditRect[0], impl_->auditRect[1], impl_->auditRect[2],
+                            impl_->auditRect[3]),
+                      impl_->auditRect[4], impl_->auditRect[5], (float)in.shadowMarginPx);
+      shadowDrawn = true;
+    }
+
     // ---- B4k：收起态标签（块下自定义名，观感对齐桌面图标标签）----
     //   白字 + 深色 1px 投影（桌面图标标签 = 白字黑影，深浅壁纸都可读）；
     //   矩形来自 LayoutEngine（labelRect，块下方居中），标签区**不参与命中**（仅显示）。
@@ -2779,10 +2817,21 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     }
   }
 
+  // ---- B7b-4a：展开态的外投影（收起态已在标签之前画过，这里跳过）----
+  //   位置在内容之后、EndDraw 之前：容器已画完 ⇒ 审计几何一定是本帧真正那一份；
+  //   而投影整条落在容器外 ⇒ 不会盖住任何内容。
+  if (in.shadowMarginPx > 0 && impl_->auditRectValid && !shadowDrawn) {
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    DrawOuterShadow(rt, brush.Get(),
+                    RectF(impl_->auditRect[0], impl_->auditRect[1], impl_->auditRect[2],
+                          impl_->auditRect[3]),
+                    impl_->auditRect[4], impl_->auditRect[5], (float)in.shadowMarginPx);
+    shadowDrawn = true;
+  }
+
   const HRESULT end = rt->EndDraw();
   if (FAILED(end)) {
-    Log::Error(L"Renderer: EndDraw 失败 " + HrText(end));
-    return false;
+    Log::Error(L"Renderer: EndDraw 失败 " + HrText(end));    return false;
   }
 
   // ---- 取回像素 ----

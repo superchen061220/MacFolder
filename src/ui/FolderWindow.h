@@ -880,6 +880,14 @@ class FolderWindow {
   bool internalDragging() const { return idrag_.active; }
   int dropInsertionIndex() const { return dropIndex_; }   // <0 = 无插入位（供渲染/断言）
 
+  // ---- B7b-4a（2026-10-28）：外投影边距（DIP）----
+  //   0 = 关闭（"窗口矩形 = 内容包围盒"逐值成立）；>0 ⇒ 窗口四周各加这么多像素，
+  //   那圈只承载投影。产品入口显式开 12 DIP（见 main.cpp）。
+  int ShadowMarginPx() const;
+  RECT InflateByShadow(RECT r) const;
+  int shadowMarginDip() const { return shadowMarginDip_; }
+  void SetShadowMarginDip(int dip);   // 改值会重排（窗口矩形随之变化）
+
   // ---- 2026-10-28（KI-231①）：生长动画期"点击排队"的**策略**（纯函数，供门禁断言）----
   //   为什么要有它：`HitTestPart` 在动画期只认 Panel（KI-194）⇒ 展开那 500ms 里点条目
   //   什么都不会发生，用户感知就是"点了没反应"（KI-231①）。
@@ -970,6 +978,13 @@ class FolderWindow {
   uint64_t nextPlaceholderId_ = 1;
   int injectedMenuChoice_ = -2;   // -2 = 未注入（走真实菜单）
   int dropIndex_ = -1;            // 当前插入位（供日志与断言）
+  // ---- B7b-4a（2026-10-28）：外投影的**窗口留边距**（DIP）----
+  //   0 = 关闭（旧契约"窗口矩形 = 内容包围盒"逐值成立，既有夹具/断言全不受影响）。
+  //   >0 时窗口四周各放大这么多物理像素，那圈像素只承载投影（见 RenderInput::shadowMarginPx）。
+  //   ⚠ 代价（Windows 没有逐像素 alpha 穿透）：那圈 margin 会**吃掉鼠标** ——
+  //     `HitTestPart` 用的是内容几何（panel/widget/格子），落在 margin 里一律判"面板外部"
+  //     ⇒ 展开态点它 = 点外面（收起）；收起态则什么都不做。这是设计取舍，不是 bug。
+  int shadowMarginDip_ = 0;
   // ---- B7b-3b/3c（2026-10-28）：气泡状态 ----
   //   `tipCell_`：**待弹**的名称提示对应哪个格子（-1 = 无）。写入后由 `kTipTimerId` 兑现；
   //   任何"换格 / 离开 / 收起 / 翻页 / 开始拖动"都必须清掉它（否则会在别的地方弹出来）。

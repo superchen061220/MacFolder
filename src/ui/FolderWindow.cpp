@@ -1619,7 +1619,8 @@ bool FolderWindow::TickAnimation() {
   if (!justFinished) {
     const AnimKind k = anim_.kind();
     if (k == AnimKind::Expand || k == AnimKind::Collapse) {
-      const RECT r = AnimatedWidgetRect(anim_.progress());
+      // B7b-4a：窗口 = 内容矩形 **+ 外投影边距**（margin=0 时逐值等于内容矩形）
+      const RECT r = InflateByShadow(AnimatedWidgetRect(anim_.progress()));
       const int rw = (int)(r.right - r.left);
       const int rh = (int)(r.bottom - r.top);
       if (rw > 0 && rh > 0) {
@@ -1764,6 +1765,28 @@ int FolderWindow::BlockPx() const {
   return px;
 }
 
+// ---- B7b-4a（2026-10-28）：外投影的边距与窗口矩形 ----
+//   语义："窗口矩形 = 内容包围盒 + 2×margin"。margin = 0 时退化为旧契约（逐值不变）。
+//   为什么把"膨胀"抽成一个函数：窗口矩形有**四处**写入点（重排、动画帧、提交资源、
+//   渲染输入），其中任何一处忘了加 margin，都会出现"投影被裁掉一半"或"位图比窗口大"。
+int FolderWindow::ShadowMarginPx() const { return mf::DipToPx(shadowMarginDip_, dpi_); }
+
+RECT FolderWindow::InflateByShadow(RECT r) const {
+  const int m = ShadowMarginPx();
+  if (m > 0) InflateRect(&r, m, m);
+  return r;
+}
+
+void FolderWindow::SetShadowMarginDip(int dip) {
+  const int v = (dip > 0) ? dip : 0;   // 负值无意义（内缩不是这套机制）
+  if (v == shadowMarginDip_) return;
+  shadowMarginDip_ = v;
+  Log::Info(L"B7b-4a: 外投影边距 → " + std::to_wstring(v) + L" DIP（" +
+            std::to_wstring(ShadowMarginPx()) + L" px）");
+  RelayoutAndRedraw();
+}
+
+
 // ---- D32：面板格边长（px，**方形**）----
 //   与吸附共用**同一个** DesktopGrid 查询（同一份进程内缓存 ⇒ 不增加跨进程调用）。
 //   只读、带超时、失败不重试 —— 全部约束沿用 DesktopGrid 的契约，这里不再重复实现。
@@ -1888,8 +1911,11 @@ void FolderWindow::RelayoutAndRedraw() {
     if (r.right > r.left && r.bottom > r.top) winRect = r;
   }
   selfMoving_ = true;
-  SetWindowPos(hwnd_, nullptr, winRect.left, winRect.top, winRect.right - winRect.left,
-               winRect.bottom - winRect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+  // B7b-4a：窗口比内容大一圈（四周各 shadowMarginPx），那圈只承载外投影
+  const RECT winRectOut = InflateByShadow(winRect);
+  SetWindowPos(hwnd_, nullptr, winRectOut.left, winRectOut.top,
+               winRectOut.right - winRectOut.left, winRectOut.bottom - winRectOut.top,
+               SWP_NOZORDER | SWP_NOACTIVATE);
   selfMoving_ = false;
   // 展开态的包围盒**记一份缓存**（收起动画的起点，见头文件说明）
   if (expanded_) expandedWidgetRect_ = layout_.widget;
@@ -2083,6 +2109,7 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.glassOpacity = (float)glassOpacity_;   // D77c：终于有消费方（CPU 玻璃路径）
   in.veilStrength = (float)veilStrength_;
   in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
+  in.shadowMarginPx = ShadowMarginPx();     // B7b-4a：外投影（0 = 关闭，旧契约）
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
   in.pressIndex = expanded_ ? pressIndex_ : -1;
@@ -2126,7 +2153,8 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   if (growAnimForTest_ || anim_.running()) {
     const RECT r = AnimatedWidgetRect(expandProgress);
     if (r.right > r.left && r.bottom > r.top) {
-      in.viewportOverride = r;          // 本帧窗口矩形（位图尺寸必须与之一致）
+      // B7b-4a：与产品路径同款（含外投影边距；margin=0 时逐值不变）
+      in.viewportOverride = InflateByShadow(r);   // 本帧窗口矩形（位图尺寸必须与之一致）
       // ---- D59：内容按**精确小数**几何画（亚像素），窗口仍是整数 ----
       //   两者相差 ≤1px（GrowRect 向外取整）⇒ 多出来的边缘是透明区，不参与合成。
       in.viewportF = AnimatedFloatRect(expandProgress);
@@ -2140,6 +2168,11 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
       //   判据只能取自**与产品同向**的帧，故此处补齐。
       in.morphReversed = (anim_.running() && anim_.kind() == AnimKind::Collapse);
     }
+  } else if (ShadowMarginPx() > 0) {
+    // ---- B7b-4a（2026-10-28）：**静止态**同样要外扩画布 ----
+    //   为什么不能省：`UpdateLayeredWindow` 会**按位图尺寸设置窗口大小** ⇒ 静止帧若仍按
+    //   内容尺寸出图，窗口会在每帧静止时被缩回原尺寸（投影被裁掉、且窗口尺寸来回抖）。
+    in.viewportOverride = InflateByShadow(layout_.widget);
   }
   return renderer_.Render(in, surface);
 }
@@ -2273,6 +2306,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.glassOpacity = (float)glassOpacity_;   // D77c：终于有消费方（CPU 玻璃路径）
   in.veilStrength = (float)veilStrength_;
   in.contentDark = contentDark_;            // B7b-1：主题（浅/深/跟随系统）
+  in.shadowMarginPx = ShadowMarginPx();     // B7b-4a：外投影（0 = 关闭，旧契约）
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
   in.pressIndex = expanded_ ? pressIndex_ : -1;
@@ -2322,7 +2356,8 @@ void FolderWindow::UpdateLayeredContent(double progress) {
       (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
     const RECT r = AnimatedWidgetRect(progress);
     if (r.right > r.left && r.bottom > r.top) {
-      in.viewportOverride = r;
+      // B7b-4a：位图尺寸 = **窗口**矩形（含外投影边距）；内容几何仍由 viewportF 给（不含边距）
+      in.viewportOverride = InflateByShadow(r);
       // ---- D59：**亚像素内容几何**（与 RenderToSurface 同一行，探针不许分叉）----
       //   窗口仍逐帧改整数尺寸（承载位图），但内容按精确小数缩放/平移地画进去
       //   ⇒ 后段每帧 0.2~0.4px 的位移能如实上屏，不再是"隔 1~3 帧跳 1px"。
@@ -2331,6 +2366,11 @@ void FolderWindow::UpdateLayeredContent(double progress) {
       // 收起时内容交接必须**反向**（见 Renderer::morphReversed 说明）
       in.morphReversed = (anim_.kind() == AnimKind::Collapse);
     }
+  } else if (ShadowMarginPx() > 0) {
+    // ---- B7b-4a（2026-10-28）：静止帧同样要外扩画布 ----
+    //   `UpdateLayeredWindow` 会按位图尺寸设窗口大小 ⇒ 静止帧若按内容尺寸出图，
+    //   窗口会在每帧静止时被缩回内容大小（投影被裁、窗口尺寸来回抖）。
+    in.viewportOverride = InflateByShadow(layout_.widget);
   }
 
   RenderSurface s;

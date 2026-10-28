@@ -5008,6 +5008,56 @@ int RunTestWidget(const std::wstring& outDir) {
     Check(L"反馈接线：启动成功 ⇒「已启动」", fbOk.find(L"已启动") != std::wstring::npos, fbOk);
   }
 
+  // ================= B7b-4a（2026-10-28）：外投影（窗口留边距）=================
+  //   只验**接线**：窗口真的变大了一圈、静止帧画布也跟着变大（否则 ULW 会把窗口缩回去）、
+  //   那圈 margin 在命中测试里被当成"面板外部"（设计取舍，不是 bug）。
+  //   投影的**像素**（画没画上、有没有压到玻璃）由 `--test-render` 的 5 条断言守。
+  Row(L"\n## B7b-4a 外投影接线");
+  {
+    const RECT bbox = widget.layout().widget;          // 内容包围盒（屏幕坐标）
+    widget.SetShadowMarginDip(12);
+    const int m = widget.ShadowMarginPx();             // DipToPx(12, dpi)
+    const RECT wr = widget.rect();
+    Check(L"外投影：窗口 = 内容包围盒 + 2×margin",
+          m > 0 && (wr.right - wr.left) == (bbox.right - bbox.left) + 2 * m &&
+              (wr.bottom - wr.top) == (bbox.bottom - bbox.top) + 2 * m,
+          L"win=" + RectStr(wr) + L" bbox=" + RectStr(bbox) + L" m=" + std::to_wstring(m));
+
+    // 静止帧画布必须同步外扩：ULW 按位图尺寸设窗口，漏了这一条窗口会在静止时被缩回去
+    RenderSurface st;
+    if (widget.RenderToSurface(1.0, &st)) {
+      Check(L"外投影：静止帧画布 = 窗口矩形（ULW 不会把窗口缩回去）",
+            st.w == (wr.right - wr.left) && st.h == (wr.bottom - wr.top),
+            L"surface=" + std::to_wstring(st.w) + L"x" + std::to_wstring(st.h) + L" win=" +
+                std::to_wstring(wr.right - wr.left) + L"x" + std::to_wstring(wr.bottom - wr.top));
+      // 环带里必须真的有暗像素（投影画在窗口里，不是在窗口外）
+      int dark = 0;
+      for (int y = 0; y < m; ++y) {
+        for (int x = m; x < st.w - m; ++x) {
+          const uint8_t* p = st.Px(x, y);
+          if (p[3] > 0 && p[0] < 60 && p[1] < 60 && p[2] < 60) ++dark;
+        }
+      }
+      Check(L"外投影：静止帧顶边环带里有投影像素", dark > 100, L"dark=" + std::to_wstring(dark));
+    } else {
+      Check(L"外投影：静止帧渲染成功", false, L"RenderToSurface 返回 false");
+    }
+
+    // 命中：margin 环带里既不是面板、也不是图标块（⇒ 展开态点它 = 点"外面"）
+    const POINT ring{widget.rect().left + 2, (bbox.top + bbox.bottom) / 2};
+    const FolderWindow::HitPart hp = widget.HitTestPart(ring);
+    Check(L"外投影：环带内点击不算面板内部（设计取舍：那圈会吃鼠标）",
+          hp == FolderWindow::HitPart::None,
+          L"hit=" + std::to_wstring((int)hp));
+
+    widget.SetShadowMarginDip(0);
+    const RECT back = widget.rect();
+    Check(L"外投影：关掉后窗口回到内容包围盒（margin=0 逐值不变）",
+          (back.right - back.left) == (bbox.right - bbox.left) &&
+              (back.bottom - back.top) == (bbox.bottom - bbox.top),
+          L"win=" + RectStr(back));
+  }
+
   // ================= 负向自证 =================
   Row(L"\n## 负向自证");
   {
