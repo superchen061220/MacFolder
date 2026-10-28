@@ -2865,8 +2865,108 @@ drop 38 / undo 23 / config 68 / app 57 / crash 19 / capture 34 —— **全 fail
 | **KI-233** | P1（契约缺口） | `FolderWindow.cpp` `WndProc` | **没有 `WM_MOUSEWHEEL` 分支**（落到 `DefWindowProc`）⇒ 面板上滚轮无效，翻页只剩键盘。设计-v6 §3「翻页交互① 滚轮」 | **已修**：新增分支；闸门与键盘同口径（生长/收缩期不翻页）；只按方向翻（高精度滚轮单次 delta 可能 <120）。断言 1 条，破坏（开头 `return 0`）⇒ `page=0→0` 红 |
 | **KI-234** | P2（死区） | `FolderWindow::HitTestPart` 收起态 | 窗口矩形 = 块 ∪ 标签，命中区只判 `layout_.icon` ⇒ **标签带（95×20）是死区**：点名字不展开、不拖动、无日志 | **已修**：改用 `layout_.widget`。断言 1 条，破坏（改回 icon）⇒ `命中=0` 红 |
 | **KI-235** | P3（笔误） | `RegisterClassOnce` | `wc.style = CS_HREDRAW \| CS_HREDRAW`（`CS_VREDRAW` 写成重复项） | **已修**：`CS_HREDRAW \| CS_VREDRAW`。当前 ULW 每帧整幅提交 ⇒ 不可见，属潜在坑 |
-| **KI-231** | P2（两处**需裁决**） | ① `HitTestPart` 动画期只认 Panel（KI-194）；② `PrepareForInteraction` 无条件 `SetCapture`（KI-106） | ① 展开/收起动画（500/360ms）期间**所有点击被吞**；② 面板开着时点其它窗口，**第一击被我们收下用于收起**（KI-119） ⇒ 用户感知都是"点了没反应/要点两次" | **未修（需产品裁决）**：① 可把点击排队到动画结束执行（代价：动作延后 0.3s）；② 可把窗外那一击 `WindowFromPoint` 后重放给落点窗口（代价：重放风险）。两者都要真机试用，不能只改代码 |
+| **KI-231** | P2（① 已修 / ② 待裁决） | ① `HitTestPart` 动画期只认 Panel（KI-194）；② `PrepareForInteraction` 无条件 `SetCapture`（KI-106） | ① 展开/收起动画（500/360ms）期间**所有点击被吞**；② 面板开着时点其它窗口，**第一击被我们收下用于收起**（KI-119） ⇒ 用户感知都是"点了没反应/要点两次" | **① 已修（2026-10-28，§86）**：按终态几何排队、动画落定那一帧执行（`LayoutEngine::CellIndexAtPoint` + `ShouldQueueClickDuringGrow` + 17 条断言）。<br>**② 不改（不改契约）**：候选修法 `WindowFromPoint` 后重放 = 向别的进程注入输入，与设计-v6 **附录 C 第 1 条**冲突 |
 | — | P3（性能尾项） | `ProcessWatcher::Snapshot` | 每 2s 在 **UI 线程**枚举全部进程（`OpenProcess`+`QueryFullProcessImageName`），实测 2–5ms | 建议后续挪到工作线程或改 `CreateToolhelp32Snapshot`（直接给 exe 名，无需逐 PID 开句柄） |
 
 **门禁**：widget **293 (新 +3)** / render 152 / layout 68 / material 39 / settings 71 / drop 38 /
 undo 23 / config 68 / app 57 / crash 19 / capture 34 —— 全 fail=0；三处破坏各自**单点报红**（见上表）。
+
+---
+
+## 85. 2026-10-28 · 外部审查修复轮（P0×3 / P1×6 / 小项 5）
+
+> **来源**：一次"从零读代码"的外部审查（`src/{ui,b5,capture,config,common,shell,app}` 全量，约 19.5k 行），
+> 不看历史、只按代码与门禁判断。提交 `9dcd501`（14 文件 / +266 −76）。
+> **性质**：**缺陷修复 + 性能**，不改任何契约、不改玻璃令牌、不改观感。
+> **门禁**：`render 152 / widget 293 / layout 68 / config 68 / app 57 / crash 19 / settings 71 /
+> drop 38 / undo 23 / material 39 / capture 34` = **862 项，fail=0**。
+
+### 85.1 缺陷（已修）
+
+| 编号 | 级别 | 位置 | 根因（实测/推理） | 修法 |
+|---|---|---|---|---|
+| **KI-236** | **P0（数据/状态）** | `FolderWindowB5.cpp::Undo` | 撤销「拖出（移动）」时 `DoDragDrop` 不回报落点 ⇒ `rec.destPath` 恒空 ⇒ `PlanDragOutUndo` 走 `DestGone` 只还原引用；而 `RefreshMissing` **全项目只在 `SetModel` 调一次** ⇒ 条目以 `missing=false` 的"健康"外观回归，点它启动失败且只留一行日志 | 撤销应用 `itemsAfter` 后补 `RefreshMissing`；文案改「只恢复了面板引用（文件需重新拖入）」（保留"已不在"子串，A14 边界② 断言仍成立） |
+| **KI-237** | P1（同族） | `UndoStack.cpp::PlanDragOutUndo` | Move + `itemRemoved` 同时置 `moveDestBack` 与 `restoreOwnedCopy`，且 `restoreCopyFrom = destPath` —— 而 `moveDestBack` 已把该文件搬走 ⇒ 紧接着的"从备份恢复"必然因源不存在而失败 ⇒ **整次撤销判失败、不弹栈**（文件已搬回、条目没还原），第二次撤销才自愈 | Move 分支不再设 `restoreOwnedCopy`（搬回即已恢复副本）。门禁不依赖该字段（已核对 `probe/` 无引用） |
+| **KI-238** | **P0（性能/日志）** | `Renderer.cpp::getIcon` | 失败路径**什么都不记** ⇒ 坏/被占用的图标 PNG 每帧重新 WIC 解码；且每帧一条 `Log::Warn`，而 `Log::Write` 每条 `fflush` ⇒ 一段动画 300~400 次解码 + 同量级磁盘刷写（注释实测单帧 2.0→5ms+） | 负缓存 `iconFailRetryAt`（3s 冷却、到期重试、成功即清）；失败日志每次一条 |
+| **KI-239** | **P0（性能）** | `DesktopBackdropService::Loop` | `CropBlurBackdrop`（3–8ms）在 `mu_` **临界区内**执行，而 UI 线程的 `Request()`（拖动时每次 `WM_MOUSEMOVE`）与 `Take()`（每帧）拿同一把锁 ⇒ 拖动/收背板时的卡顿 | `full_` 改 `shared_ptr<const>`；锁内只判定 + 拷指针（O(1)），裁剪模糊移出锁；`lastMs_`/`fullHits_`/`fullCaptures_` 改 atomic（原先无锁读 double，UB） |
+| **KI-240** | P1（性能·I/O） | `FolderWindow.cpp::SetItems` | `Item::trackExe` **全项目无写入点** ⇒ `SetRunningSet`（2s 轮询，且进程集合一变就走）对每个 `.lnk` 重新做 IShellLink 解析（COM + 文件 IO），全在 UI 线程 | 把解析结果写回字段（该字段本就是为此准备的） |
+| **KI-241** | **P1（可致数据丢失）** | `FolderWindowB5.cpp::Undo` | `switch` 落到 `default: break` 时 `plan` 是默认构造 ⇒ `itemsAfter` 为空，随后无条件 `model_ = std::move(...)` + `CommitPop` + 落盘 ⇒ 一次 Ctrl+Z **清空整个文件夹并持久化** | 未知 kind：记 Error + `CommitPop` + `return false`，面板不动 |
+| **KI-242** | P1（生命周期） | `CaptureService::EmitFrame` / `Unsubscribe` | `EmitFrame` 在锁外调**已拷贝**的回调，`Unsubscribe` 只摘订阅就返回 ⇒ 返回后仍可能有在途回调写宿主字段（`FolderWindow` 的背板/`hwnd_`）⇒ UAF 窗口。**当前产品路径不可达**（`StartBackdropCaptureLegacy` 无调用方，见 §85.4），恢复读屏或探针启用即成真 | 在途计数 `cbInFlight_` **与"拷贝回调表"同一临界区** +1；`Unsubscribe` 等它归零才返回 |
+| **KI-243** | P2（性能） | `Material.cpp::BlurBox3` | 每次调用分配两份全尺寸缓冲，其中 `b` **从头到尾未被读写** ⇒ 1600×1000 每帧白 malloc/free 6.4MB | 删掉 `b`；中间缓冲改 `thread_local` 复用（稳态零分配） |
+| **KI-244** | P3 | `OleDrop.cpp` | ① `FmtHDrop()` 先 `RegisterClipboardFormatW(CFSTR_SHELLIDLIST)` 再被下一行覆盖（死调用，却在 `GetData`/`QueryGetData`/`ExtractDropPaths` 每次格式比对里走）；② `IEnumFORMATETC::Next` 不判 `out` 空指针（`celt>0` 时即 AV）；③ `Skip` 的 `pos_ += celt` 不夹取 | 删死调用；`Next` 返回 `E_POINTER`；`Skip` 按剩余量夹取 |
+| **KI-245** | P3 | `Log.cpp::Write` | `inited_` / `cfg_.minLevel` 在**锁外**读，`Init`/`Shutdown` 在锁内写 ⇒ 数据竞争（"某天日志整段消失"的同族来源） | 两个判断搬进锁内（`g_mu` 非递归，锁内不打日志） |
+| **KI-246** | P2（写而不读） | `FolderWindow::dropIndex_` / `Renderer` | 插入位一直在算（OLE `DragOver` 与内部拖动都更新），但**没有任何渲染消费方** ⇒ 拖文件到面板上看不出"会插到哪" | `RenderInput::dropIndex`（默认 −1，既有出图逐字节不变）+ 按 `layout.cells[]` 原几何画缝隙胶囊；`SetDropHighlight` 变更时 `RelayoutAndRedraw`（分层窗无局部失效） |
+
+### 85.2 性能（无缺陷号）
+
+| 项 | 位置 | 做法与证据 |
+|---|---|---|
+| 玻璃合成逐像素重算 | `GlassShader.cpp` | 光向 `cos/sin`、`rimW` 原来在**每像素**各算一遍（`RimAlphaAt` + 内侧柔光各一次）；抽出 `RimAlphaAtDir/RimWidthFor/LightCos/LightSin`（公式仍单一实现），提到循环外，并加三条"到此恒为 0"的快路径（`dist≥band` 跳 div+pow、`≥glowW` 跳 3 个 Lerp、`≥1.7·rimW` 跳两次 smoothstep）。<br>**证据：与改动前逐字节相同** —— stash A/B 对 `--test-render` 的 21 张 PNG 做聚合 md5，两次均为 `25ce1f4e…`。 |
+
+### 85.3 顺手登记的既有事实（不是本轮引入）
+
+- **`StartBackdropCaptureLegacy` 无任何调用方** ⇒ 产品里 `backdropToken_` 恒 0，DDA 抓帧订阅不可达；
+  `RenderInput::backdrop` 只来自 D77b 的宿主快照。恢复 D67 读屏（"删掉那个 `return`"）时**必须**
+  同时处理 KI-242，否则那条回调会摸到已销毁的窗口。
+- `ProcessWatcher::Snapshot()`（全进程表 + 每 pid `OpenProcess`）仍在 UI 线程每 2s 一次（2–5ms）；
+  KI-240 只消掉了".lnk 重解析"那一半，枚举本身仍建议挪工作线程或改 `CreateToolhelp32Snapshot`。
+- **外投影仍未实现**（`Renderer.cpp:1390` 的 TODO 仍成立：`shadowMarginPx` / `InflateByShadow` 在代码里不存在）。
+
+### 85.4 构建环境（本轮如实记录）
+
+`tools/build-b1.cmd` 本会话**再次**因 `reg.exe` 被安全策略拦截 ⇒ vcvars 未生效、`WindowsSdkDir` 为空
+⇒ 全量 `C1083: 无法打开 windows.h`（连未改动的 probe 也一起失败）。
+可用绕法（本轮验证）：手工 `export INCLUDE/LIB/PATH`（MSVC 14.51.36231 + SDK 10.0.26100.0，
+PATH 里要带 `bin\10.0.26100.0\x64` 供 `rc.exe`），用 VS 自带
+`Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe` 跑 `ninja -C build`。
+
+### 85.5 未验证项
+
+- KI-246 的指示胶囊**没有自动门禁**：`dropIndex ≥ 0` 只在真实拖动期间出现，探针不覆盖。
+  代码是纯增量的（默认 −1 ⇒ 既有出图不变），但"胶囊看起来对不对"需人工拖一次确认。
+
+---
+
+## 86. 2026-10-28 · KI-231① 生长动画期点击条目（**已修**）
+
+> **来源**：§84 里挂着的"两处需裁决"中的 ①。本轮按"可执行、不改契约"的边界先做掉 ①，
+> ② 因与附录 C 冲突**不改**（见 §86.4）。
+> **门禁**：widget **298 (+5)** / layout **80 (+12)** / render 152 / config 68 / app 57 /
+> crash 19 / settings 71 / drop 38 / undo 23 / material 39 / capture 34 = **879 项，fail=0**；
+> `--test-layout=<dir> --test-layout-break` ⇒ **exit=2（fail=21）**，新增 9 条断言各自可红。
+
+### 86.1 问题（用户可感知）
+
+展开动画 500ms 期间 `HitTestPart` **只认 Panel**（KI-194：动画期命中区 = 当前窗口矩形，
+为的是避免点到"窗口还没长到那里"的格子）。于是这段时间点条目**什么都不发生** ——
+`WM_LBUTTONDOWN` 落到 `HitPart::Panel` 那条分支，只写一行"单击面板空白（无动作）"。
+用户感知与 KI-232 同一句：「点了没反应」。
+
+### 86.2 修法
+
+| 位置 | 改动 |
+|---|---|
+| `LayoutEngine` | 新增纯函数 `CellIndexAtPoint(layout, ptScreen, itemCount)` —— 屏幕点 → 格子号（只读 `cells[]`，不看动画状态，空槽与越界一律 -1） |
+| `FolderWindow::ShouldQueueClickDuringGrow` | 纯函数策略：`expanded && running && kind==Expand && progress >= 0.55`。55% 与 `NameAlphaFor` 的起亮位置对齐（名字开始可读时格位也基本对齐）；收起/翻页期不排队 |
+| `WM_LBUTTONDOWN`（Panel 分支） | 满足策略时按**终态面板几何**解出格子并记入 `pendingLaunchCell_`（含 Shift 状态）；不满足时维持原样（"面板空白无动作"） |
+| `WM_LBUTTONUP` | 松手点必须仍在该格，否则取消排队（与非动画期的"按下/抬起必须同一项"同口径） |
+| `TickAnimation`（`justFinished` 分支） | 动画落定那一帧兑现一次：`LaunchCell(cell, admin)` 并 `++growClickFlushCount_`。<br>**为什么放这里而不是帧循环出口**：探针用虚拟时钟手动驱动 `TickAnimation` 时也走这里 ⇒ 可确定性断言（KI-199 的教训） |
+| `SetExpanded` | 状态切换清空排队项（否则它会在下一次动画结束时偷偷生效） |
+
+### 86.3 断言（新增 17 条）
+
+- `--test-layout` ⑦c（12 条）：9 个格心各自映射到自己 + 左缘外 1px ⇒ -1 + `itemCount=5` 时第 9 格 ⇒ -1 + 屏幕外 ⇒ -1。
+  破坏模式（`injectBreak`）整体偏 1 ⇒ **9 条同时报红**（证明它不是恒绿夹具）。
+- `--test-widget` ⑨（5 条）：策略四条（展开 80% 排队 / 展开 20% 不排队 / 收起不排队 / 静止不排队）
+  + **真实消息路径**一条：展开 → 动画中（进度 93%）点第 4 格 → 落定后 `lastLaunchedItemIndex()==4`。
+  该条的判据对"走排队"与"动画已结束、走普通单击"**都成立**（不因机器快慢假红），
+  明细里附 `排队兑现=N次`：本轮实测 `动画中=1 排队兑现=1次`，证明真的走了排队那条路。
+- 踩到一处**夹具**坑（不是产品）：本段位于 KI-233 之后，页面已被翻到第 2 页 ⇒ "第 4 格"是全局第 13 项，
+  首次运行报 `lastLaunched=13 期望=4`。修法是显式 `SetPage(0)`。
+
+### 86.4 ② 为什么不改（如实说明）
+
+② 是"面板开着时点其它窗口，第一击被我们收下用于收起"（KI-106 的无条件捕获）。候选修法是
+`WindowFromPoint` 后把那一击**重放给落点窗口** —— 那等于向别的进程**注入输入**，
+与设计-v6 **附录 C 第 1 条**（禁止注入输入）直接冲突（`--test-launch` 的"不注入真实输入"同源）。
+要改必须先改契约并重新评估合规边界，不在本轮范围。

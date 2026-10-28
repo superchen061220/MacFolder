@@ -3,7 +3,9 @@
 把一个「程序文件夹」放到 Windows 桌面上：常态是一个文件夹图标（像原生桌面图标一样**沉在窗口之下**），
 **单击展开**成圆角网格，网格里**单击即启动**；支持**拖入 / 拖出 / 拖动排序**，位置与内容重启后保持不变。
 
-> **🧭 2026-10-25 方向同步（最新）**：**维持 Win32**（**D76**）——用户决定「**不换了，就用win32**」，**D75 的 WinUI 3 迁移撤回**；产品继续 **Win32 + D2D + ULW**，D74 不变。WinUI 3 探针/预览只作历史、不进入产品；UI 回到 **Win32 内**考虑。见 [项目同步](docs/项目同步-20261025-WinUI3.md) / [WinUI 3 探针（历史）](design/winui-acrylic-spike/README.md)。
+> **🧭 2026-10-28 状态快照（外部审查修复轮 + KI-231①）**：门禁 **11 支 / 879 项全绿** —— `render 152 / widget 298 / layout 80 / config 68 / app 57 / crash 19 / settings 71 / drop 38 / undo 23 / material 39 / capture 34`（fail=0；`--test-layout-break` exit=2）；缺陷上界 **KI-246**（新增 §85 / §86），决策仍 **D1–D32 + D60–D77**。本轮修 **P0×3**（撤销「拖出」后条目 `missing` 陈旧且外观健康 · 图标解码失败**无负缓存**导致每帧重解码 + 每帧 `fflush` · 宿主快照服务**持锁**做裁剪+模糊 ⇒ UI 阻塞）与 **P1×6**（`Item::trackExe` 无写入点 ⇒ 每 2s 重解析全部 `.lnk`；`Undo` 的 `default:` 分支会用空表覆盖并落盘；抓帧回调 `Unsubscribe` 不等在途；`BlurBox3` 每次白分配 6.4MB；拖入插入位无渲染消费方 等），并把玻璃合成的**逐像素三角函数重算**提到循环外（**出图与改动前逐字节相同**，21 张 PNG 聚合 md5 一致）。另修 **KI-231①**：展开动画那 500ms 里点条目**什么都不发生**（`HitTestPart` 动画期只认 Panel）⇒ 改为按终态几何排队、动画落定那一帧执行（新增纯函数 `LayoutEngine::CellIndexAtPoint` + 17 条断言）。详见 [known-issues §85/§86](docs/known-issues.md)。
+>
+> **🧭 2026-10-25 方向同步**：**维持 Win32**（**D76**）——用户决定「**不换了，就用win32**」，**D75 的 WinUI 3 迁移撤回**；产品继续 **Win32 + D2D + ULW**，D74 不变。WinUI 3 探针/预览只作历史、不进入产品；UI 回到 **Win32 内**考虑。见 [项目同步](docs/项目同步-20261025-WinUI3.md) / [WinUI 3 探针（历史）](design/winui-acrylic-spike/README.md)。
 >
 > **🧹 当前状态快照（2026-10-25 审查修复轮，产品仍为 Win32）**：门禁 **11 支全绿** —— `widget 288 / render 149 / layout 68 / settings 71 / capture 34 / material 39 / config 68 / app 57 / crash 19 / drop 38 / undo 23`（合计 **854，fail=0**）；全量重建 **0 warning / 0 error**；缺陷号上界 **KI-228**、决策 **D1–D32 + D60–D76**。**D74（用户明确要求）**：任何截图/屏幕录制/远程桌面都必须能看到本程序 —— 已移除全部 `WDA_EXCLUDEFROMCAPTURE`；代价是产品停止读屏背板（玻璃走 `hasBg=false` 的透明体），因为“拍到窗口”与“抓窗口背后的桌面”在 Win32 上互斥。本轮另修复 P1 拖入串窗/占位漂移/线程生命周期、多文件夹桥、配置/JSON/路径安全、OleDrop 越界、GDI/句柄/图标/撤销备份泄漏等，详见 [known-issues §81](docs/known-issues.md) 与 [docs 索引](docs/README.md)。
 
