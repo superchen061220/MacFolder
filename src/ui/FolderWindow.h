@@ -863,6 +863,20 @@ class FolderWindow {
   bool internalDragging() const { return idrag_.active; }
   int dropInsertionIndex() const { return dropIndex_; }   // <0 = 无插入位（供渲染/断言）
 
+  // ---- 2026-10-28（KI-231①）：生长动画期"点击排队"的**策略**（纯函数，供门禁断言）----
+  //   为什么要有它：`HitTestPart` 在动画期只认 Panel（KI-194）⇒ 展开那 500ms 里点条目
+  //   什么都不会发生，用户感知就是"点了没反应"（KI-231①）。
+  //   策略：**展开**动画跑到 55% 之后、且点落在终态面板的某个格子上 ⇒ 记下来，
+  //   等动画落定那一帧再执行（`TickAnimation` 的 justFinished 分支）。
+  //   · 为什么要 55% 门槛：动画早期窗口还接近收起块、内容整体被放大 ⇒ 按终态几何解出的
+  //     格子与用户**看到的**那个格子可能不是同一个；过晚又会几乎等于"动画结束才生效"。
+  //     55% 与 `NameAlphaFor` 的起亮位置一致（名字开始可读时，格位也基本对齐）。
+  //   · 为什么只认 Expand：收起动画里点格子没有"要启动"的语义（收起是整体动作）。
+  static bool ShouldQueueClickDuringGrow(bool expanded, bool running, AnimKind kind,
+                                         double progress);
+  // 观测：排队点击**真正兑现**了几次（人工试用 / 门禁明细用；不作为硬判据 —— 它是时机的函数）
+  int growClickFlushes() const { return growClickFlushCount_; }
+
   // 撤销（F6 / D17）：Ctrl+Z 或菜单。返回被撤销的那条记录的种类（用于日志/断言）
   bool Undo();
   size_t undoDepth() const { return undo_.depth(); }
@@ -913,6 +927,12 @@ class FolderWindow {
   uint64_t nextPlaceholderId_ = 1;
   int injectedMenuChoice_ = -2;   // -2 = 未注入（走真实菜单）
   int dropIndex_ = -1;            // 当前插入位（供日志与断言）
+  // ---- 2026-10-28（KI-231①）：生长动画期排队的点击（-1 = 无）----
+  //   只在 `ShouldQueueClickDuringGrow()` 为真时写入；由 `TickAnimation` 的 justFinished
+  //   分支兑现一次。任何"收起 / 新的一次按下"都会清掉它（避免隔一次动画偷偷启动）。
+  int pendingLaunchCell_ = -1;
+  bool pendingLaunchAdmin_ = false;
+  int growClickFlushCount_ = 0;   // 排队点击兑现次数（观测）
   int menuCell_ = -1;
   DragOutFinishedFn dragOutFinished_;
   LaunchFn launch_;

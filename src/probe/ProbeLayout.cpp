@@ -672,6 +672,51 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
     }
   }
 
+  // ================= ⑦c KI-231①：屏幕点 → 格子号（纯几何） =================
+  //   为什么要单独验：产品在**生长动画期**只能用这条纯函数解格子（`HitTestPart` 那会儿
+  //   只认 Panel）。它算错 ⇒ 用户"提前点条目"会启动**另一个**条目，比"点了没反应"更糟。
+  Row(L"\n## ⑦c KI-231①：CellIndexAtPoint（动画期点条目的几何）");
+  {
+    LayoutInput in;
+    in.grid = GridSpec{3, 3};
+    in.itemCount = 9;
+    in.anchor = anchorCenter;
+    in.workArea = work;
+    in.dpi = dpi96;
+    in.graphicPx = 48;
+    const LayoutResult r = LayoutEngine::Compute(in);
+    auto centerOf = [](const RECT& c) {
+      return POINT{(c.left + c.right) / 2, (c.top + c.bottom) / 2};
+    };
+    // 破坏模式：整体偏 1（等价于"格子索引算错一位"），判定表必须因此报红
+    const int bias = injectBreak ? 1 : 0;
+    for (int i = 0; i < 9; ++i) {
+      const POINT p = centerOf(r.cells[i]);
+      const int got = LayoutEngine::CellIndexAtPoint(r, p, 9);
+      Check((L"格心 → 格号 #" + std::to_wstring(i)).c_str(), got == i + bias,
+            L"实测=" + std::to_wstring(got) + L" 期望=" + std::to_wstring(i + bias) +
+                L" pt=(" + std::to_wstring(p.x) + L"," + std::to_wstring(p.y) + L")");
+    }
+    // 左缘外 1px（仍在面板内）⇒ 不是任何格子
+    {
+      const POINT p{r.cells[0].left - 1, (r.cells[0].top + r.cells[0].bottom) / 2};
+      const int got = LayoutEngine::CellIndexAtPoint(r, p, 9);
+      Check(L"格子左缘外 1px ⇒ -1（面板空白不算条目）", got == -1,
+            L"实测=" + std::to_wstring(got));
+    }
+    // 第 9 格中心，但本页只有 5 项 ⇒ 空槽不算（不能启动一个不存在的条目）
+    {
+      const POINT p = centerOf(r.cells[8]);
+      const int got = LayoutEngine::CellIndexAtPoint(r, p, 5);
+      Check(L"itemCount=5 时第 9 格 ⇒ -1（空槽不算）", got == -1, L"实测=" + std::to_wstring(got));
+    }
+    // 屏幕外一点 ⇒ -1
+    {
+      const int got = LayoutEngine::CellIndexAtPoint(r, POINT{-99999, -99999}, 9);
+      Check(L"屏幕外 ⇒ -1", got == -1, L"实测=" + std::to_wstring(got));
+    }
+  }
+
   // ================= ⑧ 负向自证（门禁 0） =================
   Row(L"\n## ⑧ 负向自证：断言函数必须能报红");
   {

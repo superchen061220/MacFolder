@@ -453,4 +453,21 @@ POINT LayoutEngine::SnapAnchorToGrid(POINT pos, int iconPx, const RECT& work, in
   return out;
 }
 
+// ---- 2026-10-28（KI-231①）：屏幕点 → 格子号（纯几何；见头文件说明）----
+int LayoutEngine::CellIndexAtPoint(const LayoutResult& layout, POINT ptScreen, int itemCount) {
+  int n = itemCount;
+  if (n > layout.itemsOnPage) n = layout.itemsOnPage;
+  if (n > layout.cellCount) n = layout.cellCount;
+  if (n <= 0) return -1;
+  for (int i = 0; i < n; ++i) {
+    const RECT& c = layout.cells[i];
+    if (c.right <= c.left || c.bottom <= c.top) continue;   // 空槽（未填满的最后一页）
+    if (ptScreen.x >= c.left && ptScreen.x < c.right && ptScreen.y >= c.top &&
+        ptScreen.y < c.bottom) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 }  // namespace mf

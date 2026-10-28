@@ -661,6 +661,14 @@ void FolderWindow::SetRunningSet(std::set<std::wstring> runningExeNames) {
 
 int FolderWindow::RefreshRunningNow() { return (SetRunningSet(ProcessWatcher::Snapshot()), runningCountForTest()); }
 
+// ---- 2026-10-28（KI-231①）：生长动画期"点击排队"的策略（纯函数，见头文件）----
+bool FolderWindow::ShouldQueueClickDuringGrow(bool expanded, bool running, AnimKind kind,
+                                              double progress) {
+  if (!expanded || !running) return false;
+  if (kind != AnimKind::Expand) return false;   // 收起/翻页期不排队
+  return progress >= 0.55;                      // 与 NameAlphaFor 的起亮位置对齐
+}
+
 int FolderWindow::runningCountForTest() const {
   int n = 0;
   for (const auto& r : renderItems_) {
@@ -995,6 +1003,9 @@ bool FolderWindow::SetExpanded(bool on) {
   // B7b-2：状态切换先清悬停/按压（收起后条目不存在；展开后鼠标位置也已换坐标系）
   hoverIndex_ = -1;
   pressIndex_ = -1;
+  // 2026-10-28（KI-231①）：收起 ⇒ 丢弃"排队待启动"的点击（否则它会在下一次动画结束时偷偷生效）
+  pendingLaunchCell_ = -1;
+  pendingLaunchAdmin_ = false;
   const RECT beforeRect = rect();   // B7a-2：展开前窗口（行程包围盒要用）
   expanded_ = on;
   // 状态切换时取消挂起的"折射强度重建"（收起后不应再抓帧）。
@@ -1476,6 +1487,20 @@ bool FolderWindow::TickAnimation() {
   // 本帧按动画进度重绘（终态帧改由 RelayoutAndRedraw 走静止路径，见上）
   if (justFinished) {
     RelayoutAndRedraw();
+    // ---- 2026-10-28（KI-231①）：兑现"生长动画期排队的点击" ----
+    //   放在 justFinished（而不是帧循环出口）：探针用虚拟时钟手动驱动 TickAnimation 时
+    //   也走这里 ⇒ 可确定性断言，不必依赖真实计时（KI-199 的教训）。
+    if (pendingLaunchCell_ >= 0) {
+      const int cell = pendingLaunchCell_;
+      const bool admin = pendingLaunchAdmin_;
+      pendingLaunchCell_ = -1;
+      pendingLaunchAdmin_ = false;
+      Log::Info(L"KI-231①: 动画落定 → 执行排队的点击（格 #" + std::to_wstring(cell) + L"）");
+      if (expanded_ && CellToItemIndex(cell) >= 0) {
+        ++growClickFlushCount_;
+        LaunchCell(cell, admin);
+      }
+    }
   } else {
     UpdateLayeredContent(anim_.progress());
   }
@@ -2752,7 +2777,27 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5 键盘路径）");
       } else if (part == HitPart::Panel) {
         // 面板空白处单击 —— 设计-v4 §3 未定义动作，保持"不收起"（避免误触收起）。
-        Log::Info(L"FolderWindow: 单击面板空白（无动作）");
+        //
+        // ---- 2026-10-28（KI-231①）：生长动画期这一分支还会接住**条目格**上的点击 ----
+        //   原因：动画期 `HitTestPart` 只认 Panel（KI-194，避免点到窗口外的格子），
+        //   于是展开那 500ms 里点条目什么都不会发生 —— 用户感知是"点了没反应"。
+        //   这里按**终态面板几何**（`layout_.cells`，布局是在 Start 之前就排好的）解出格子，
+        //   记下来等动画落定那一帧再启动（兑现点在 `TickAnimation` 的 justFinished 分支）。
+        //   ⚠ 只在 `ShouldQueueClickDuringGrow` 为真时排队；静止态的 Panel 仍是"空白无动作"。
+        pendingLaunchCell_ = -1;
+        if (ShouldQueueClickDuringGrow(expanded_, anim_.running(), anim_.kind(), anim_.progress())) {
+          const int idx = LayoutEngine::CellIndexAtPoint(layout_, pt, (int)renderItems_.size());
+          if (idx >= 0) {
+            pendingLaunchCell_ = idx;
+            pendingLaunchAdmin_ = (GetKeyState(VK_SHIFT) < 0);
+            Log::Info(L"KI-231①: 生长动画期点击 → 排队格 #" + std::to_wstring(idx) +
+                      L"（进度 " + std::to_wstring((int)(anim_.progress() * 100)) +
+                      L"%，待动画落定后启动）");
+          }
+        }
+        if (pendingLaunchCell_ < 0) {
+          Log::Info(L"FolderWindow: 单击面板空白（无动作）");
+        }
       } else {
         // ---- 2026-10-15 回归修复（用户上报「又出现了以前点击其他地方无法收起的 bug」）----
         // part == HitPart::None ⇒ 这一击落在**挂件几何之外**。
@@ -2835,6 +2880,18 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       if (pressIndex_ >= 0) {
         pressIndex_ = -1;
         RelayoutAndRedraw();
+      }
+      // ---- 2026-10-28（KI-231①）：动画期排队的点击 —— 松手点必须仍落在同一格 ----
+      //   （用户按下后拖到别处再松手不算点击，与非动画期的 KI-232 口径一致）
+      if (pendingLaunchCell_ >= 0) {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ClientToScreen(hwnd_, &pt);
+        const int nowCell = LayoutEngine::CellIndexAtPoint(layout_, pt, (int)renderItems_.size());
+        if (nowCell != pendingLaunchCell_) {
+          Log::Info(L"KI-231①: 松手点已移开（格 #" + std::to_wstring(pendingLaunchCell_) +
+                    L" → #" + std::to_wstring(nowCell) + L"）→ 取消排队");
+          pendingLaunchCell_ = -1;
+        }
       }
       // ---- B5：内部拖动结束 —— 落点决定新顺序，改了顺序就落盘并记撤销 ----
       if (idrag_.active) {

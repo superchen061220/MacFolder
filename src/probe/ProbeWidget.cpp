@@ -4834,6 +4834,72 @@ int RunTestWidget(const std::wstring& outDir) {
     }
   }
 
+  // ================= ⑨ KI-231① 生长动画期点击条目（策略 + 真实消息） =================
+  //   背景：`HitTestPart` 在动画期只认 Panel（KI-194）⇒ 展开那 500ms 里点条目**什么都不发生**，
+  //   用户感知是"点了没反应"（KI-231①）。修法是"按终态几何解格子 → 排队 → 动画落定那一帧执行"。
+  //   两段：① 策略纯函数（确定性，四条）；② 真实消息路径（结果判据对"排队"与"没排队"都成立，
+  //   所以不因机器快慢而假红；明细里附兑现次数，供人工确认走的是哪条路）。
+  Row(L"\n## ⑨ KI-231①：生长动画期点击条目（排队到落定）");
+  {
+    const bool q = mf::FolderWindow::ShouldQueueClickDuringGrow(
+        /*expanded=*/true, /*running=*/true, mf::AnimKind::Expand, /*progress=*/0.80);
+    Check(L"KI-231① 策略：展开中 80% ⇒ 排队", q, L"got=" + std::to_wstring((int)q));
+    const bool qEarly = mf::FolderWindow::ShouldQueueClickDuringGrow(true, true,
+                                                                    mf::AnimKind::Expand, 0.20);
+    Check(L"KI-231① 策略：展开中 20%（格位还没对齐）⇒ 不排队", !qEarly,
+          L"got=" + std::to_wstring((int)qEarly));
+    const bool qCollapse = mf::FolderWindow::ShouldQueueClickDuringGrow(true, true,
+                                                                       mf::AnimKind::Collapse, 0.80);
+    Check(L"KI-231① 策略：收起动画期 ⇒ 不排队", !qCollapse, L"got=" + std::to_wstring((int)qCollapse));
+    const bool qIdle = mf::FolderWindow::ShouldQueueClickDuringGrow(true, false,
+                                                                   mf::AnimKind::Expand, 1.0);
+    Check(L"KI-231① 策略：静止态 ⇒ 不排队（走普通单击路径）", !qIdle,
+          L"got=" + std::to_wstring((int)qIdle));
+
+    // ② 真实消息：展开 → 动画中（不等它结束）点第 4 格 → 落定后必须启动第 4 项
+    const HWND h2 = widget.hwnd();
+    auto pump2 = [&](int ms) {
+      const DWORD t0 = GetTickCount();
+      while (GetTickCount() - t0 < (DWORD)ms) {
+        MSG m{};
+        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+          TranslateMessage(&m);
+          DispatchMessageW(&m);
+        }
+        Sleep(4);
+      }
+    };
+    auto lParamFor2 = [](POINT sc, HWND hwnd) -> LPARAM {
+      POINT c = sc;
+      ScreenToClient(hwnd, &c);
+      return (LPARAM)(((unsigned short)(unsigned short)c.y << 16) | (unsigned short)c.x);
+    };
+    widget.SetExpanded(false);
+    while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    // ⚠ 前面的 KI-233 把页面翻到了第 2 页 ⇒ 这里必须先回到第 1 页，否则"第 4 格"是全局第 13 项
+    //   （实测踩到：断言报 lastLaunched=13 期望=4 —— 不是产品错，是夹具没定页）
+    widget.SetPage(0);
+    widget.RelayoutAndRedraw();
+    const int cell = 4;
+    const RECT cr = widget.layout().cells[cell];
+    const POINT pc{cr.left + (cr.right - cr.left) / 2, cr.top + (cr.bottom - cr.top) / 2};
+    const int beforeIdx = widget.lastLaunchedItemIndex();
+    widget.SetExpanded(true);
+    // 让动画跑到中后段（不泵消息 ⇒ 帧循环不会被 kick 提前拉起来，见下方说明）
+    Sleep(230);
+    widget.TickAnimation();
+    const bool stillAnimating = widget.animating();
+    PostMessageW(h2, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor2(pc, h2));
+    PostMessageW(h2, WM_LBUTTONUP, 0, lParamFor2(pc, h2));
+    pump2(700);   // 让帧循环跑完并兑现
+    Check(L"KI-231① 生长动画期点第 4 格 → 落定后启动第 4 项（修前：什么都不发生）",
+          widget.lastLaunchedItemIndex() == cell,
+          L"lastLaunched=" + std::to_wstring(widget.lastLaunchedItemIndex()) + L" 期望=" +
+              std::to_wstring(cell) + L" 动画中=" + std::to_wstring((int)stillAnimating) +
+              L" 排队兑现=" + std::to_wstring(widget.growClickFlushes()) + L"次 修前值=" +
+              std::to_wstring(beforeIdx));
+  }
+
   // ================= 负向自证 =================
   Row(L"\n## 负向自证");
   {

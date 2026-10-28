@@ -284,6 +284,16 @@ class LayoutEngine {
   static POINT SnapAnchorToGrid(POINT pos, int iconPx, const RECT& work, int stepX, int stepY);
 
   static LayoutResult Compute(const LayoutInput& in);
+
+  // ---- 2026-10-28（KI-231①）：屏幕上一点落在**当前页的第几个格子**（纯几何）----
+  //   为什么需要它：`FolderWindow::HitTestPart` 在生长/收缩动画期**刻意**只认 Panel
+  //   （KI-194：动画期命中区 = 当前窗口矩形，避免"点到窗口外的格子"），
+  //   于是动画期点条目什么都不会发生。要让那一击有意义，必须能按**终态面板几何**
+  //   判断"用户点的是哪一格" —— 就是本函数（只读 `layout.cells[]`，不看动画状态）。
+  //   · `ptScreen`：屏幕坐标（与 `layout.cells` 同坐标系，调用方负责 ClientToScreen）
+  //   · `itemCount`：本页实际条目数（> itemsOnPage 时按 itemsOnPage 截断）
+  //   返回 -1 = 没落在任何条目格上（面板空白 / 面板外）。
+  static int CellIndexAtPoint(const LayoutResult& layout, POINT ptScreen, int itemCount);
 };
 
 }  // namespace mf
