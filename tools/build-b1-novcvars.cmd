@@ -54,6 +54,11 @@ echo [env] SDK     = %SDKROOT%\Include\%SDKVER%
 set INCLUDE=%MSVC%\include;%SDKROOT%\Include\%SDKVER%\ucrt;%SDKROOT%\Include\%SDKVER%\um;%SDKROOT%\Include\%SDKVER%\shared;%SDKROOT%\Include\%SDKVER%\winrt
 set LIB=%MSVC%\lib\x64;%SDKROOT%\Lib\%SDKVER%\ucrt\x64;%SDKROOT%\Lib\%SDKVER%\um\x64
 set PATH=%MSVC%\bin\Hostx64\x64;%SDKROOT%\bin\%SDKVER%\x64;%PATH%
+REM Ninja 由 VS 自带。**必须显式加进 PATH** —— 依赖 build 目录里已有的 cache
+REM 是行不通的：cache 一旦不存在（新克隆 / rm -rf build），CMake 会报
+REM "unable to find a build program corresponding to Ninja"。
+set NINJA_DIR=%VSPATH%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja
+if exist "%NINJA_DIR%\ninja.exe" set PATH=%NINJA_DIR%;%PATH%
 set MF_SKIP_VCVARS=1
 
 call "%~dp0build-b1.cmd" %*

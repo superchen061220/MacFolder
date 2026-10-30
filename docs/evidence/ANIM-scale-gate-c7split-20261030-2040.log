@@ -1,0 +1,28 @@
+=== MacFolder gate run: tag=c7split at 2026-10-30 20:40:10 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = EF6A892CCB065A8569AE2C552318C6B44137DB17771DA52195D45AA8FA362912
+
+--- test-widget: exit=0 checks=316 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=179 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=80 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=38 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=23 fail=0 非自证FAIL行=0 [OK]
+--- test-config: exit=0 checks=68 fail=0 非自证FAIL行=0 [OK]
+--- test-app: exit=0 checks=57 fail=0 非自证FAIL行=0 [OK]
+--- test-crash: exit=2 checks=19 fail=1 非自证FAIL行=1 [RED]
+    FAIL A5 多数轮次子进程真的写过（夹具不是空跑）  9/16
+--- test-crashdump: exit=0 checks=3 fail=0 非自证FAIL行=0 [OK]
+--- test-settings: exit=-1 checks=71 fail=0 非自证FAIL行=0 [RED]
+--- test-material: exit=-1 checks=39 fail=0 非自证FAIL行=0 [RED]
+--- test-capture: exit=-1 checks=34 fail=0 非自证FAIL行=0 [RED]
+--- b5-test-drop-break: exit=2 checks=37 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+--- b5-test-undo-break: exit=2 checks=22 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=0
+--- probe-glass-snapshot: exit=0 checks=4 fail=0 非自证FAIL行=0 [OK]
+--- probe-glass-snapshot-break: exit=-1 checks=4 fail=2 非自证FAIL行=2 [OK]
+    FAIL ????????????????????????  ???=30 ???=30 | ?????=0????
+    FAIL ??????????????? |R?B| > 8?  ??=1 ????=1????????????????
+
+总计 checks=927（12 支正例）
+=== RESULT: RED (有门禁报红) ===

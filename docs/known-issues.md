@@ -3337,3 +3337,67 @@ PATH 里要带 `bin\10.0.26100.0\x64` 供 `rc.exe`），用 VS 自带
 | **验证** | 脏工作区（16 项未提交）⇒ `[guard] 拒绝运行：工作区有 16 项未提交改动` + 清单 + `exit 9`；README 补"当前门禁 vs 历史一次性"对照表 |
 | **顺带** | `_guard.ps1` **带 UTF-8 BOM**：Windows PowerShell 5.1 把无 BOM 的 UTF-8 中文按 GBK 解析 ⇒ 乱码 ⇒ 单引号不闭合 ⇒ 整套语法错（本轮实测踩到，误以为是插入破坏了语法） |
 | **再顺带** | 写这个守卫时第一行丢了 `#`，变成 ` tools/recheck/_guard.ps1` —— 而该相对路径在仓库根下**真实存在** ⇒ 被当成命令执行 ⇒ 脚本执行自己 ⇒ `CallDepthOverflow`，dot-source 阶段就炸（连 `"loaded"` 都打不出来）。**脚本首行丢了 `#` 不是"多一行报错"，而是可能变成一条指向自己的可执行路径**（`f38afd0` 修复） |
+
+---
+
+## 95. 2026-10-30 · probe 与产品分离（KI-272）
+
+> **结果**：默认构建门禁仍 **927 项 ALL GREEN**（`c8split-20261030-2051.log`）；
+> 瘦身构建 **669 KB（−57%）**、探针符号 **0**、探针开关被**明确拒绝**。
+
+### 95.1 改了什么
+
+| 文件 | 改动 |
+|---|---|
+| `src/probe/ProbeDispatch.{h,cpp}` **新** | 30 个 `--test-*` / `--probe-*` 分支从 `wWinMain` 整体搬出，改成 `bool DispatchProbe(const CmdLine&, int* outRc)`（逐分支 `return true`） |
+| `tools/no-probes/NoProbeDispatch.cpp` **新** | 瘦身构建的实现：识别到探针开关就报错 + `*outRc = 2`，**不会**静默起主程序 |
+| `src/main.cpp` | 30 分支 → 一处 `if (!mf::DispatchProbe(cl, &rc)) rc = RunApp(...)`（-130 行） |
+| `CMakeLists.txt` | `option(MF_WITH_PROBES ON)`；OFF 时从 `MF_SOURCES` 剔除 `src/probe/*.cpp`、追加 `tools/no-probes/NoProbeDispatch.cpp` |
+| `tools/build-b1.cmd` | 支持 `MF_BUILD_DIR` / `MF_CMAKE_ARGS`（**默认值不变**，既有用法与产物路径逐字节不变） |
+
+### 95.2 实测
+
+| 项 | 默认（ON） | 瘦身（OFF） |
+|---|---|---|
+| exe | 1570 KB | **669 KB（−57%）** |
+| 编译单元 | 64 | **39** |
+| 探针符号（`test-widget` 等 UTF-16 命中） | 9 | **0** |
+| `--test-widget` | 正常跑测试 | **exit=2** + 三条 Error 指明出路 |
+| 正常启动（`--config`） | ✓ | ✓（日志 `已启动…进入消息循环`） |
+| 927 项门禁 | ALL GREEN | 不适用（门禁本身依赖探针） |
+
+构建命令：
+```
+set MF_BUILD_DIR=build-slim
+set MF_CMAKE_ARGS=-DMF_WITH_PROBES=OFF
+tools\build-b1-novcvars.cmd
+```
+
+### 95.3 四个坑（都极易再犯）
+
+1. **CMake 不能从已创建的 target 移除源文件**。`target_sources` 只能追加 ⇒ 必须在 `add_executable`
+   **之前**改 `MF_SOURCES`。第一版写在后面，OFF 分支静默无效。
+2. **产品版实现不能放 `src/`**：会被 `GLOB_RECURSE` 收走 ⇒ 要么与 probe 版 `LNK2005`，
+   要么用 `#if` 剔成空 TU —— 而项目的**依赖自检把 `#deps 0` 判成 "stale binary" 并 exit 9**（两次实测）。
+   最终放 `tools/no-probes/`，只在 OFF 分支显式追加。
+3. **补 `return true` 的正则只匹配单行** ⇒ `test-settings` / `test-capture` / `test-material` /
+   `test-config` 这四个**跨行调用**的分支漏补 ⇒ 跑完测试后继续往下、最后 `return false`
+   ⇒ 落进 `RunApp` **挂住**。表现是门禁从 70 秒变成 8 分钟不结束，日志只在最后才写 ⇒ 只能靠
+   `Get-CimInstance Win32_Process` 看命令行才定位到是哪一支。
+4. **给调用点加 `#ifdef` 是错的**：两个实现是**同名符号**，链接期二选一即可；
+   包了 `#ifdef` 反而让"拒绝"实现变成死代码，`--test-widget` 在瘦身版里照样静默起主程序。
+
+### 95.4 收益与代价
+
+- **收益**：发布包体 −57%；产品不再暴露 30 个测试入口（其中 `--test-crash` 会强杀子进程、
+  `--test-drop-break` 会写坏配置）。
+- **代价**：两套产物目录（`build/`、`build-slim/`，`.gitignore` 的 `/build-*/` 已覆盖）。
+  但两者**共享同一份核心源码**（同一个 glob 结果），差别只在 probe 目录是否链接 ⇒
+  不存在"门禁跑 A、用户拿 B"的假绿结构。
+- **未做**：72 个 `*ForTest` 钩子仍留在产品头文件里。它们不产生代码，但接口污染还在；
+  彻底清理要动 FolderWindow/Renderer 的公共面，建议单独一批。
+
+### 95.5 未验证
+
+瘦身版**没有跑过任何门禁** —— 927 项全部依赖探针入口。它目前只有三项证据：能构建、能启动、
+拒绝探针开关。要给它同等信心，需要一套不依赖探针的冒烟（现在没有）。**发布前请用默认构建跑一次 927 项**。

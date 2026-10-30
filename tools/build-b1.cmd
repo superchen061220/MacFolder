@@ -24,7 +24,11 @@ if "%CONFIG%"=="" set CONFIG=Release
 set VSROOT=C:\Program Files\Microsoft Visual Studio\18\Community
 set CMAKE=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe
 set VCVARS=%VSROOT%\VC\Auxiliary\Build\vcvars64.bat
-set EXE=build\bin\MacFolder.exe
+REM 构建目录可换（KI-272 的瘦身构建用 build-slim，与默认 build 并存）。
+REM   默认值不变 ⇒ 既有用法与产物路径逐字节不变。
+set BUILD_DIR=%MF_BUILD_DIR%
+if "%BUILD_DIR%"=="" set BUILD_DIR=build
+set EXE=%BUILD_DIR%\bin\MacFolder.exe
 
 if not exist "%CMAKE%" (
   echo [FAIL] cmake not found: %CMAKE%
@@ -79,7 +83,7 @@ if not "%SMOKE_RC%"=="0" (
 echo [0/3] toolchain smoke test OK
 
 echo [1/3] configure
-"%CMAKE%" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=%CONFIG% -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+"%CMAKE%" -S . -B %BUILD_DIR% -G Ninja -DCMAKE_BUILD_TYPE=%CONFIG% -DCMAKE_EXPORT_COMPILE_COMMANDS=ON %MF_CMAKE_ARGS%
 set CFG_RC=%errorlevel%
 if not "%CFG_RC%"=="0" (
   echo [FAIL] configure failed rc=%CFG_RC%
@@ -87,7 +91,7 @@ if not "%CFG_RC%"=="0" (
 )
 
 echo [2/3] build
-"%CMAKE%" --build build --config %CONFIG%
+"%CMAKE%" --build %BUILD_DIR% --config %CONFIG%
 set BUILD_RC=%errorlevel%
 if not "%BUILD_RC%"=="0" (
   echo [FAIL] build failed rc=%BUILD_RC%
@@ -118,7 +122,7 @@ if not exist "%NINJA%" (
   echo [FAIL] ninja not found for dependency self-check: %NINJA%
   exit /b 8
 )
-"%NINJA%" -C build -t deps > "%TEMP%\mf-deps.txt" 2>&1
+"%NINJA%" -C %BUILD_DIR% -t deps > "%TEMP%\mf-deps.txt" 2>&1
 set DEP_RC=%errorlevel%
 if not "%DEP_RC%"=="0" (
   echo [FAIL] ninja -t deps failed rc=%DEP_RC%

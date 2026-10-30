@@ -35,8 +35,7 @@
 #include "common/Log.h"
 #include "common/Util.h"
 #include "config/ConfigStore.h"
-#include "probe/Probes.h"
-#include "probe/ShotCapture.h"
+#include "probe/ProbeDispatch.h"
 #include "shell/IconService.h"
 #include "shell/LaunchService.h"
 #include "ui/FolderWindow.h"
@@ -946,144 +945,14 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   mf::EnablePerMonitorDpiAwareness();
 
   int rc = 0;
-  if (cl.Has(L"crash-test")) {
-    // KI-263 自检：制造一次"无人处理的 ACCESS_VIOLATION"，验证 minidump 真的落盘。
-    //   用 RaiseException 而不是写空指针：后者在 Release 下有可能被优化掉，
-    //   门禁就会变成"恒绿夹具"（写了断言却测不到东西）。
-    //   这是唯一允许制造崩溃的入口；它不进 RunApp，不碰单实例与配置。
-    mf::Log::Info(L"crash-test: 故意抛出 ACCESS_VIOLATION（验证 minidump）");
-    ::RaiseException(0xC0000005u, 0, 0, nullptr);
-    rc = 1;   // 不会执行到这里
-  } else if (cl.Has(L"probe-desktop-layer")) {
-    rc = mf::RunProbeDesktopLayer();
-  } else if (cl.Has(L"probe-duplication")) {
-    rc = mf::RunProbeDuplication();
-  } else if (cl.Has(L"probe-dwm-backdrop")) {
-    rc = mf::RunProbeDwmBackdrop();
-  } else if (cl.Has(L"probe-glass-chain")) {
-    rc = mf::RunProbeGlassChain();
-  } else if (cl.Has(L"probe-shots")) {
-    rc = mf::RunProbeShots(cl.Get(L"probe-shots"));
-  } else if (cl.Has(L"probe-icons")) {
-    rc = mf::RunProbeIcons(cl.Get(L"probe-icons", L"icons-out"));
-  } else if (cl.Has(L"probe-shortcuts")) {
-    rc = mf::RunProbeShortcuts(cl.Get(L"probe-shortcuts", L"shortcuts-out"));
-  } else if (cl.Has(L"test-launch")) {
-    int n = 100;
-    std::wstring v = cl.Get(L"test-launch");
-    if (!v.empty()) n = _wtoi(v.c_str());
-    rc = mf::RunTestLaunch(n);
-  } else if (cl.Has(L"test-layout")) {
-    rc = mf::RunTestLayout(cl.Get(L"test-layout", L"layout-out"), cl.Has(L"test-layout-break"));
-  } else if (cl.Has(L"test-render")) {
-    rc = mf::RunTestRender(cl.Get(L"test-render", L"render-out"), cl.Has(L"test-render-break"));
-  } else if (cl.Has(L"test-widget")) {
-    rc = mf::RunTestWidget(cl.Get(L"test-widget", L"widget-out"));
-  } else if (cl.Has(L"test-drop")) {
-    rc = mf::RunTestDrop(cl.Get(L"test-drop", L"drop-out"), cl.Has(L"test-drop-break"));
-  } else if (cl.Has(L"test-drop-break")) {
-    rc = mf::RunTestDrop(cl.Get(L"test-drop-break", L"drop-break-out"), true);
-  } else if (cl.Has(L"test-undo")) {
-    rc = mf::RunTestUndo(cl.Get(L"test-undo", L"undo-out"), cl.Has(L"test-undo-break"));
-  } else if (cl.Has(L"test-undo-break")) {
-    rc = mf::RunTestUndo(cl.Get(L"test-undo-break", L"undo-break-out"), true);
-  } else if (cl.Has(L"test-config")) {
-    rc = mf::RunTestConfig(cl.Get(L"test-config", L"config-out"), cl.Has(L"test-config-break"));
-  } else if (cl.Has(L"test-config-break")) {
-    rc = mf::RunTestConfig(cl.Get(L"test-config-break", L"config-break-out"), true);
-  } else if (cl.Has(L"test-app")) {
-    rc = mf::RunTestApp(cl.Get(L"test-app", L"app-out"), cl.Has(L"test-app-break"));
-  } else if (cl.Has(L"test-app-break")) {
-    rc = mf::RunTestApp(cl.Get(L"test-app-break", L"app-break-out"), true);
-  } else if (cl.Has(L"test-settings")) {
-    rc = mf::RunTestSettings(cl.Get(L"test-settings", L"settings-out"),
-                             cl.Has(L"test-settings-break"));
-  } else if (cl.Has(L"test-settings-break")) {
-    rc = mf::RunTestSettings(cl.Get(L"test-settings-break", L"settings-break-out"), true);
-  } else if (cl.Has(L"test-capture")) {
-    rc = mf::RunTestCapture(cl.Get(L"test-capture", L"capture-out"),
-                            cl.Has(L"test-capture-break"));
-  } else if (cl.Has(L"test-capture-break")) {
-    rc = mf::RunTestCapture(cl.Get(L"test-capture-break", L"capture-break-out"), true);
-  } else if (cl.Has(L"dump-widget")) {
-    rc = mf::RunDumpWidget(cl.Get(L"dump-widget", L"dump-out"));
-  } else if (cl.Has(L"test-material")) {
-    rc = mf::RunTestMaterial(cl.Get(L"test-material", L"material-out"),
-                             cl.Has(L"test-material-break"));
-  } else if (cl.Has(L"probe-gpu-glass")) {
-    // 2026-10-22：GPU 液态玻璃内核（D3D11 + 内嵌 HLSL）出图对照：CPU / GPU / 无折射三张
-    rc = mf::RunProbeGpuGlass(cl.Get(L"probe-gpu-glass", L"gpu-glass-out"));
-  } else if (cl.Has(L"capture-region")) {
-    // G4 临时验证：--capture-region=x,y,w,h,out.png —— 抓屏一次（验证 GPU 玻璃上屏）
-    const std::wstring spec2 = cl.Get(L"capture-region", L"0,0,100,100,out.png");
-    const int cx = _wtoi(spec2.c_str());
-    const int c1 = (int)spec2.find(L',');
-    const int c2 = (int)spec2.find(L',', c1 + 1);
-    const int c3 = (int)spec2.find(L',', c2 + 1);
-    const int c4 = (int)spec2.find(L',', c3 + 1);
-    RECT r{ cx, _wtoi(spec2.c_str() + c1 + 1), _wtoi(spec2.c_str() + c2 + 1),
-            _wtoi(spec2.c_str() + c3 + 1) };
-    const std::wstring outP = spec2.c_str() + c4 + 1;
-    std::vector<unsigned char> bgra;
-    int cw = 0, ch = 0;
-    const bool okC = mf::CaptureRegionToBgra(r, &bgra, &cw, &ch);
-    std::wstring e2;
-    const bool okP = okC && mf::WriteBgraToPng(bgra, cw, ch, outP, &e2);
-    mf::Log::Info(std::wstring(L"capture-region: ") + (okP ? L"ok " : L"FAIL ") + outP);
-    rc = okP ? 0 : 1;
-  } else if (cl.Has(L"probe-dcomp-show")) {
-    // G1：DComp 可见性证明（D64 遗留门禁）—— 裸窗呈现图案 + 桌面实拍逐点核对
-    rc = mf::RunProbeDcompShow(cl.Get(L"probe-dcomp-show", L"dcomp-show-out"));
-  } else if (cl.Has(L"probe-desktop-snapshot")) {
-    // C1（2026-10-25）：桌面宿主快照能否作为“面板背后的背景”源
-    rc = mf::RunProbeDesktopSnapshot(cl.Get(L"probe-desktop-snapshot", L"snapshot-out"));
-  } else if (cl.Has(L"probe-glass-snapshot")) {
-    // D77（2026-10-25）：宿主快照背板的视觉 A/B（桌面 / 背板 / 有背板 / 无背板）
-    rc = mf::RunProbeGlassSnapshot(cl.Get(L"probe-glass-snapshot", L"glass-snapshot-out"));
-  } else if (cl.Has(L"probe-glass-snapshot-break")) {
-    // 门禁 0（双向证明）：故意不把背板喂给着色器 ⇒ 两条核心断言必须报红
-    rc = mf::RunProbeGlassSnapshot(cl.Get(L"probe-glass-snapshot-break", L"glass-snapshot-break-out"),
-                                   true);
-  } else if (cl.Has(L"test-crash")) {
-    rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
-  } else if (cl.Has(L"test-crashdump")) {
-    // KI-263：spawn 一个 `--crash-test` 子进程，断言它留下有效 minidump
-    rc = mf::RunTestCrashDump(cl.Get(L"test-crashdump", L"crashdump-out"));
-  } else if (cl.Has(L"test-crash-break")) {
-    rc = mf::RunTestCrash(cl.Get(L"test-crash-break", L"crash-break-out"), true);
-  } else if (cl.Has(L"save-loop")) {
-    // A5 夹具的子进程：一直原子写，父进程会在随机时刻强杀它
-    rc = mf::RunSaveLoop(cl.Get(L"save-loop", L""));
-  } else if (cl.Has(L"help")) {
-    mf::Log::Info(L"MacFolder 探针/测试开关（B1 + B2′ + B4 + B5 + B6）：");
-    mf::Log::Info(L"  --probe-desktop-layer / --probe-duplication / --probe-dwm-backdrop / --probe-glass-chain");
-    mf::Log::Info(L"  --probe-desktop-snapshot=<目录>  C1：桌面宿主快照（壁纸+图标，不含本窗口）");
-    mf::Log::Info(L"  --probe-shots / --probe-icons / --probe-shortcuts / --test-launch");
-    mf::Log::Info(L"  --test-layout / --test-render / --test-widget / --test-drop / --test-undo");
-    mf::Log::Info(L"  --test-config=<目录>     B6：settings 全字段 + folders[] + schema 1→2 迁移（含对抗输入）");
-    mf::Log::Info(L"  --test-config-break     同上，故意把期望改错（门禁 0）");
-    mf::Log::Info(L"  --test-app=<目录>        B6：热键解析/注册冲突 · 自启开关 · 托盘 6 项 · 面板 7 项 · 文件夹命名");
-    mf::Log::Info(L"  --test-app-break        同上，门禁 0");
-    mf::Log::Info(L"  --test-crash=<目录>      A5：强杀子进程 10 次，配置零损坏");
-    mf::Log::Info(L"  --test-crash-break      同上，门禁 0");
-    mf::Log::Info(L"  --save-loop=<目录>       A5 子进程模式（无限原子写，供强杀）");
-    mf::Log::Info(L"  --trial                 B6 试用模式：打印多文件夹/菜单/热键说明");
-    mf::Log::Info(L"  --label=<名字>          主文件夹的收起态标签（并持久化）");
-    mf::Log::Info(L"  --autostart=on|off      开机自启（HKCU Run；**默认关**，此参数即用户同意）");
-    mf::Log::Info(L"  --no-anim               显式关闭展开/收起动画");
-    mf::Log::Info(L"  --config=<路径>         夹具/诊断：指定配置文件（默认 %APPDATA%\\MacFolder\\folders.json）");
-    mf::Log::Info(L"  --expand-all            诊断：启动后把全部面板展开（A4 展开态采样）");
-    mf::Log::Info(L"  --test-settings=<目录>  B6b：设置面板逐字段往返 + 定位 clamp + 三入口；可加 --test-settings-break");
-    mf::Log::Info(L"  --test-capture=<目录>   B7a-1：抓帧服务（成本拆分/零帧/自反馈/重建/跨屏）；可加 --test-capture-break");
-    mf::Log::Info(L"  --test-material=<目录>  B7a-2：CPU 材质链（模糊/饱和/圆角距离/三尺寸耗时）；可加 --test-material-break");
-    mf::Log::Info(L"  --version               版本信息");
-  } else if (cl.Has(L"version")) {
-    mf::Log::Info(L"MacFolder B6 + B6b (schema 2 full, settings panel) build 0.3.0");
-  } else {
+  // KI-272（2026-10-30）：30 个 --test-*/--probe-* 分支搬到 probe/ProbeDispatch.cpp。
+  //   ⚠ **不要**给这行加 `#ifdef MF_WITH_PROBES`：两个构建提供的是**同名符号**
+  //   （ON → probe/ProbeDispatch.cpp 真分发；OFF → tools/no-probes/NoProbeDispatch.cpp 拒绝），
+  //   由链接期二选一。第一版把调用也包进 #ifdef，结果 OFF 构建里"拒绝"实现成了死代码，
+  //   `--test-widget` 直接落进 RunApp **静默起主程序**（实测挂住，正是 KI-208 的形态）。
+  if (!mf::DispatchProbe(cl, &rc))
     rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"),
                 cl.Get(L"autostart", L""), cl.Get(L"config", L""), cl.Has(L"expand-all"));
-  }
-
   mf::Log::Shutdown();
   return rc;
 }

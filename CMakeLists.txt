@@ -31,7 +31,31 @@ file(GLOB_RECURSE MF_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h
 )
 
+# ---- KI-272（2026-10-30）：探针是否编进产品 -------------------------------------
+#   ON  = 默认，行为与改动前逐分支等价（门禁 / 夹具都靠它）。
+#   OFF = 瘦身构建：不链接 src/probe/*.cpp（16236 行 ≈ 源码 42%），改链
+#         app/NoProbeDispatch.cpp（识别到 --test-*/--probe-* 就明确拒绝，不静默起主程序）。
+#   ⚠ 两种构建共享同一份核心代码（同一个 glob 结果），不存在"门禁跑 A、用户拿 B"。
+option(MF_WITH_PROBES "Include probe/test entry points (--test-*, --probe-*) in the binary" ON)
+
+# ⚠ 必须在 add_executable **之前**改 MF_SOURCES：CMake 的 target_sources 只能追加，
+#   从已创建的 target 里移除源文件是不支持的（第一版写成 target_sources 追加 ⇒ OFF 无效）。
+if(NOT MF_WITH_PROBES)
+  file(GLOB MF_PROBE_CPP CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/probe/*.cpp)
+  list(REMOVE_ITEM MF_SOURCES ${MF_PROBE_CPP})
+  # ⚠ 产品版的分发实现**放在 tools/no-probes/ 而不是 src/**：src 下的 .cpp 会被上面的
+  #   GLOB_RECURSE 一起收走 —— 留在 src 里要么和 probe 版定义撞车（LNK2005），
+  #   要么被 #if 剔成空 TU，而依赖自检把 "#deps 0" 判成 stale binary（两次实测 exit 9）。
+  list(APPEND MF_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tools/no-probes/NoProbeDispatch.cpp)
+  message(STATUS "MF_WITH_PROBES=OFF：瘦身构建，剔除 ${CMAKE_CURRENT_SOURCE_DIR}/src/probe/*.cpp")
+endif()
+
 add_executable(MacFolder WIN32 ${MF_SOURCES})
+
+if(MF_WITH_PROBES)
+  target_compile_definitions(MacFolder PRIVATE MF_WITH_PROBES=1)
+  message(STATUS "MF_WITH_PROBES=ON：包含探针入口（默认，门禁需要）")
+endif()
 
 # src/ 是 include 根（源码里写 #include "common/Log.h"）
 target_include_directories(MacFolder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
