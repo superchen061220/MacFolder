@@ -3336,3 +3336,4 @@ PATH 里要带 `bin\10.0.26100.0\x64` 供 `rc.exe`），用 VS 自带
 | **修法** | 新增 `tools/recheck/_guard.ps1`：`Assert-CleanWorkTree` 在注入前断言 `git status --porcelain` 为空，否则打印改动清单 + `exit 9`；`Show-RestoreHint` 给出 `git checkout -- <文件>` 的恢复命令。15 个脚本各在 `#requires` / `using` 之后插一行 dot-source + 断言。**不接管还原** —— 改 15 个脚本主体风险大于收益，而"跑之前是干净的"这个前提已足够让中断可恢复 |
 | **验证** | 脏工作区（16 项未提交）⇒ `[guard] 拒绝运行：工作区有 16 项未提交改动` + 清单 + `exit 9`；README 补"当前门禁 vs 历史一次性"对照表 |
 | **顺带** | `_guard.ps1` **带 UTF-8 BOM**：Windows PowerShell 5.1 把无 BOM 的 UTF-8 中文按 GBK 解析 ⇒ 乱码 ⇒ 单引号不闭合 ⇒ 整套语法错（本轮实测踩到，误以为是插入破坏了语法） |
+| **再顺带** | 写这个守卫时第一行丢了 `#`，变成 ` tools/recheck/_guard.ps1` —— 而该相对路径在仓库根下**真实存在** ⇒ 被当成命令执行 ⇒ 脚本执行自己 ⇒ `CallDepthOverflow`，dot-source 阶段就炸（连 `"loaded"` 都打不出来）。**脚本首行丢了 `#` 不是"多一行报错"，而是可能变成一条指向自己的可执行路径**（`f38afd0` 修复） |
