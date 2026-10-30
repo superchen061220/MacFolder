@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D55 独立复检 · 补充判定二：D48「水平收敛」忠实复现（B4 的修正版）
 #
 # 为什么补：D55 主轮的 B4 破坏的是 **垂直**收敛（`*y = followTop`）。跑完读实测读数发现

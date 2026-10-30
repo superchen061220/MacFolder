@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D48 施工轮 · 门禁 0 双向证明（展开末帧文字不跳）
 #
 # 用户：「展开到完全展开停止的一瞬间，内部的文字会出现一瞬间小范围的移动」。

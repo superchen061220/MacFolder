@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D47 施工轮 · 门禁 0 双向证明（展开态不得有"每格小框"）
 #
 # 用户：「展开后可以不用显示每格的小框」⇒ 删掉展开态每个图标框的 1px 圆角描边。

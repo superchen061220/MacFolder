@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D54 施工轮 · 门禁 0 双向证明（"每一帧都能平滑过渡"：节拍从 WM_TIMER 换成 vsync 自走循环）
 #
 # 用户：「现在动画的效果已经非常不错了，下一步就是优化流畅性了，让它每一帧都能平滑过渡」。

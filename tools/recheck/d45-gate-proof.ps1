@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D45 施工轮 · 门禁 0 双向证明（取消帧数锁定 + 发帧节拍）
 #
 # 用户：「不锁帧率了」。

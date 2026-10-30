@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D36 施工轮 · 门禁 0 双向证明（独立复检）
 #
 # 为什么需要这一轮（诚实记录动机）：

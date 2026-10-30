@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D46 施工轮 · 门禁 0 双向证明（内容始终在容器内）
 #
 # 用户：「內部和外部的速度可以调整一下，尽量让内部始终在外框里面」。

@@ -226,3 +226,38 @@ cmd /c tools\recheck\build-tests.cmd              :: 产物 %TEMP%\mf-recheck\bu
 * 部分夹具会在屏幕上短暂开窗（与产品探针同一纪律：小尺寸、短寿命、不注入输入）。
 * `test-pixel.exe` 的品红判据对本机 HDR 桌面有效；换机器/换显示器需重标定。
 * 证据文件与时间戳绑定，重跑数字会变 —— 复核看**结论**是否一致，不逐字节比数字。
+
+## 当前门禁 vs 历史一次性脚本（2026-10-30 · KI-271）
+
+**回归只看 `../run-gate.ps1`**（12 支 / 927 项）。本目录里其余脚本**不是**回归门禁：
+
+| 类别 | 文件 | 用途 |
+|---|---|---|
+| 当前门禁 | `tools/recheck/run-gate.ps1` | 唯一一键入口：11 支产品门禁 + crashdump + 4 支门禁 0 对照组 |
+| 历史一次性（18 个） | `d33/d36/d39/d41/d43/d44/d45/d46/d47/d48/d54/d55/d56-gate-proof.ps1`、`anim-gate-proof.ps1`、`b4k-gate-proof.ps1`、`d55-recheck.ps1`、`d55-supplement.ps1`、`d41-dwmflush.cpp` | 各决策（D33–D56 等）的「门禁 0」双向证明，结论已落 `docs/known-issues.md` |
+
+**不要**在改完代码后拿历史脚本当回归：它们的注入锚点是**当时的源码文本**，锚点对不上会自行跳过
+（脚本会打印"命中 N 次"，必须恰好 1 次才注入）；锚点仍对得上，反倒说明那段代码一直没动。
+
+### 破坏性脚本的守卫
+
+上表里 15 个 `.ps1` 会**直接改写产品源码**（注入 `if (false && …)` → 构建 → 跑门禁 → 还原）。
+还原是**线性执行**的（实测全文 `finally` 0 处）⇒ Ctrl+C / 构建失败 / 断言抛异常都会把源码留在**破坏态**。
+
+它们现在都在开头 dot-source `_guard.ps1` 并断言工作区干净：
+
+```powershell
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
+```
+
+* 拒绝时打印 `[guard] 拒绝运行：工作区有 N 项未提交改动` 并 `exit 9`；
+* 确实需要在脏工作区跑（例如调试注入本身）：加 `-AllowDirty`，风险自担；
+* 被中断后恢复：`git checkout -- <被改的文件>`（脚本会打印这条命令）。
+* ⚠ `_guard.ps1` 带 **UTF-8 BOM**：Windows PowerShell 5.1 会把无 BOM 的 UTF-8 中文按 GBK 解析
+  ⇒ 中文变乱码 ⇒ 单引号字符串不闭合 ⇒ 整套语法错。本目录其他脚本靠 `#requires -Version 7.0`
+  在 pwsh 7 下跑，同样怕这个坑。
+
+## 结论落档
+
+`docs/known-issues.md` §94.3 登记了本目录的结构债：117 个文件、18 个一次性脚本、以及
+"测试代码占产品 exe 42%" 这一项待决策的拆分。

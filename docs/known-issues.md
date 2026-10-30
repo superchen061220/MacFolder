@@ -3327,3 +3327,12 @@ PATH 里要带 `bin\10.0.26100.0\x64` 供 `rc.exe`），用 VS 自带
 3. **probe 与产品分离**（`#ifdef MF_WITH_PROBES` 或第二 target）：收益最大、代价也最大（72 个钩子要暴露），
    建议单独一批。
 4. **`main.cpp` 拆出 `app/App.cpp`**（AppState + 消息循环 + 指令分发）：与 3 一起做更划算。
+
+### 94.5 KI-271（已修 · P2 工程安全）：破坏性脚本的守卫
+
+| 项 | 内容 |
+|---|---|
+| **问题** | 15 个 `tools/recheck/*-proof.ps1` 会**直接改写产品源码**（注入 `if (false && …)` → 构建 → 跑门禁 → 还原），而还原是**线性执行**（`d46-gate-proof.ps1` 全文 `finally` **0 处**）。Ctrl+C / 构建失败 / 断言抛异常都会把源码留在破坏态；若启动时工作区本来就不干净，事后无法区分"脚本留下的破坏"与"用户自己的改动"，且还原可能**覆盖**未提交的工作（KI-170/171 同族） |
+| **修法** | 新增 `tools/recheck/_guard.ps1`：`Assert-CleanWorkTree` 在注入前断言 `git status --porcelain` 为空，否则打印改动清单 + `exit 9`；`Show-RestoreHint` 给出 `git checkout -- <文件>` 的恢复命令。15 个脚本各在 `#requires` / `using` 之后插一行 dot-source + 断言。**不接管还原** —— 改 15 个脚本主体风险大于收益，而"跑之前是干净的"这个前提已足够让中断可恢复 |
+| **验证** | 脏工作区（16 项未提交）⇒ `[guard] 拒绝运行：工作区有 16 项未提交改动` + 清单 + `exit 9`；README 补"当前门禁 vs 历史一次性"对照表 |
+| **顺带** | `_guard.ps1` **带 UTF-8 BOM**：Windows PowerShell 5.1 把无 BOM 的 UTF-8 中文按 GBK 解析 ⇒ 乱码 ⇒ 单引号不闭合 ⇒ 整套语法错（本轮实测踩到，误以为是插入破坏了语法） |

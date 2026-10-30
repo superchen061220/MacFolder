@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D55 · 独立复检 —— 覆盖"上一次独立复检之后从未被复检"的全部产品提交
 #
 # 起因（2026-10-16，用户「检查项目进度和复检状态」→ 选定 A. 完整独立复检）：

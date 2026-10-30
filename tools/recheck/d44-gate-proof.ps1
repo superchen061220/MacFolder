@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D44 施工轮 · 门禁 0 双向证明（真实 WM_TIMER 路径的动画时长）
 #
 # 为什么需要这一轮：

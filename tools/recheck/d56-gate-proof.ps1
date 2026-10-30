@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # D56 · D55 复检整改轮 —— 验收与门禁 0 双向证明
 #
 # 本轮整改三件事（用户裁定）：

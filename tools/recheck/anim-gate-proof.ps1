@@ -1,4 +1,5 @@
 #requires -Version 7.0
+. (Join-Path $PSScriptRoot '_guard.ps1'); Assert-CleanWorkTree
 # 展开动画轮（2026-10-15 的 ANIM 提交串）· 独立复检 · 门禁 0 双向证明
 #
 # 为什么需要这一轮（诚实记录动机）：
