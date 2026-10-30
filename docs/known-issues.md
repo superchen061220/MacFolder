@@ -3428,3 +3428,59 @@ tools\build-b1-novcvars.cmd
   3. 真正的接口收敛需要引入 friend 测试访问类，那要动 72 个声明 + 数百个调用点，
      **风险大于收益**。
 - 结论记为**有意不修**，而不是遗漏。
+
+---
+
+## 97. 2026-10-30 · 构建入口合并（KI-274）
+
+### 97.1 问题：有两个启动器
+
+上一轮为绕开 `vcvars` 失效，新增了 `tools/build-b1-novcvars.cmd` —— 结果是**两个构建入口**，
+使用者必须记住"这次该跑哪个"。而且新脚本有个隐藏缺陷：
+
+> **它没把 Ninja 加进 PATH**，只在"`build\` 目录已存在"时能用（cache 里有 `CMAKE_MAKE_PROGRAM`）。
+> 新克隆 / `rm -rf build` 之后第一次构建会报
+> `CMake was unable to find a build program corresponding to "Ninja"`。
+> 本轮删掉 `build/` 复现了一次。
+
+此外"瘦身构建"要记两个环境变量（`MF_BUILD_DIR` + `MF_CMAKE_ARGS`），等于第三条隐式入口。
+
+### 97.2 修法：一个入口，自动回退
+
+`tools/build-b1.cmd` 现在自己做三件事：
+
+1. 试 `vcvars64.bat` → **烟测**（`cl` 编译两行 `#include <windows.h>`）；
+2. 烟测失败（含"返回 0 但没设 SDK"这种）→ **自动回退**到 vswhere + 目录枚举的探测，
+   并把 **Ninja** 一起加进 PATH；
+3. 两条路都不通 → `exit 10` + 两条可执行修法。
+
+`MF_SKIP_VCVARS=1` 仍可强制走探测路径（CI 场景）。
+另加 `slim` 参数：`tools\build-b1.cmd slim` = `build-slim` + `-DMF_WITH_PROBES=OFF`。
+
+### 97.3 实测
+
+| 场景 | 结果 |
+|---|---|
+| 默认（本机 vcvars 失效） | `[env] vcvars reported success but the toolchain is unusable (cl rc=2)` → 自动探测 → `[OK] build succeeded` |
+| `slim` | `build-slim\bin\MacFolder.exe`，670 KB |
+| **删掉 `build\` 从零构建** | `[OK]`（**旧的 novcvars 在这里必然失败**） |
+| 门禁 | **927 项 ALL GREEN** |
+
+### 97.4 现在只有两条命令
+
+```
+tools\build-b1.cmd          :: 默认（带探针，门禁用）
+tools\build-b1.cmd slim     :: 瘦身（发布用，不带 --test-*/--probe-*）
+```
+
+`tools/build-b1-novcvars.cmd` 已删除；引用它的运行时提示（`NoProbeDispatch.cpp`）、
+门禁提示（`run-gate.ps1`）与 README 都已同步。
+
+### 97.5 KI-275（已修）：CPU 空闲判据假红
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 门禁里 `test-capture` 报 `服务空闲（无订阅）2s CPU ≤ 0.5%` 实测 **0.78%**；**单跑两次都是 0.00%** |
+| **根因** | 判据预算是 `0.5% × 2s = 10ms` CPU —— 紧到一个系统抖动就超。连续跑 12 支门禁后再测尤其容易命中 |
+| **修法** | 改**取 3 次 2s 的最小值**（`ProbeCapture.cpp`）。"服务真的没释放 duplication" 时三次都会高 ⇒ 取最小值不会放走真问题 |
+| **验证** | 单跑 `0.00%` 通过；全量门禁 **927 项 ALL GREEN**（`c10b-20261030-2149.log`） |

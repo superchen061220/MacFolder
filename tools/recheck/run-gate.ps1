@@ -95,7 +95,7 @@ Emit ("exe = {0}" -f $exePath)
 #   宁可直接拒绝，也不给出一个看起来绿的旧结果。
 if (-not (Test-Path -LiteralPath $exePath)) {
   Write-Output ("[ABORT] exe not found: {0}" -f $exePath)
-  Write-Output '        build first: tools\build-b1-novcvars.cmd'
+  Write-Output '        build first: tools\build-b1.cmd'
   exit 3
 }
 $exeTime = (Get-Item -LiteralPath $exePath).LastWriteTimeUtc

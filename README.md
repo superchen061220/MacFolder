@@ -8,7 +8,8 @@
 > material 39 / capture 34` = **918 项**，外加 4 支门禁 0 对照组，**ALL GREEN**
 > （`exe sha256=86967C69…`，证据 `docs/evidence/ANIM-scale-gate-a3final-20261030-1800.log`）。三条修复：
 > **KI-256** 构建脚本加"工具链烟测"（此前 `vcvars` 静默失效时，无改动会打印 `[OK] build succeeded`，
-> 改一行则 `C1083`）+ 新增 `tools/build-b1-novcvars.cmd`（vswhere 定位，不依赖 `reg.exe`）；
+> 改一行则 `C1083`）；构建入口已合并为单一 `tools/build-b1.cmd`（自动 vcvars → 失败回退 vswhere 探测，
+> 不依赖 `reg.exe`；`slim` 参数出瘦身版）；
 > **KI-257** 门禁补齐此前没有一键入口的 6 支，并给每支钉死断言条数（少一条即红）；
 > **KI-258** 玻璃探针的色散/亮度判据改用合成背板（原判据在真实桌面上实测 1 与 4，随壁纸内容翻转）；
 > **KI-263** 崩溃可观测性 —— `SetUnhandledExceptionFilter + MiniDumpWriteDump` 落 `%LOCALAPPDATA%\MacFolder\crash\`

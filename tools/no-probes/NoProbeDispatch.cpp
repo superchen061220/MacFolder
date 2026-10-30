@@ -25,7 +25,7 @@ bool DispatchProbe(const CmdLine& cl, int* outRc) {
 
   // 提示要给出**两条可执行的出路**，而不是只说"不支持"
   Log::Error(L"此构建不含探针（编译时 MF_WITH_PROBES=OFF）：--test-* / --probe-* 不可用");
-  Log::Error(L"  需要探针/门禁：用默认构建（tools\\build-b1-novcvars.cmd，即 MF_WITH_PROBES=ON）");
+  Log::Error(L"  需要探针/门禁：用默认构建 tools\\build-b1.cmd");
   Log::Error(L"  只想正常运行：去掉探针开关，直接启动本程序");
   *outRc = 2;
   return true;
