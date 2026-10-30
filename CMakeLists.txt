@@ -37,7 +37,8 @@ add_executable(MacFolder WIN32 ${MF_SOURCES})
 target_include_directories(MacFolder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 # 链接：D2D/DWrite/WIC（渲染与图标）、DXGI/D3D11（抓帧）、DComp（材质链路线 2）、
-#       DwmApi（帧对齐）、Shell32/Comctl32（托盘与外壳服务）、Shcore（DPI）
+#       DwmApi（帧对齐）、Shell32/Comctl32（托盘与外壳服务）、Shcore（DPI）、
+#       DbgHelp（崩溃 minidump，2026-10-30 / KI-263）
 # ⚠ B4 切片 2：**补 dwrite** —— Renderer 用 DirectWrite 排名称（B4 计划已把它列为前置；
 #   缺它会直接链接失败）。
 target_link_libraries(MacFolder PRIVATE
@@ -45,6 +46,7 @@ target_link_libraries(MacFolder PRIVATE
   d3d11 dxgi dxguid dcomp dwmapi
   windowscodecs
   shell32 comctl32 advapi32 shlwapi ole32
+  dbghelp
 )
 
 # 每批新增源文件后 Ninja 会自动重跑 glob（CONFIGURE_DEPENDS）

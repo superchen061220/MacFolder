@@ -240,6 +240,73 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
     (void)on;
   }
 
+  // ---- 3.5b) "背板进了着色器"同样不能拿真实桌面当判据（2026-10-30 · A3 同族）----
+  //   实测：真实桌面下中心亮度差 Δ=4（阈值 8），而同一二进制前一小时是 OK ——
+  //   因为 Δ 取决于"壁纸中心亮度"与"玻璃自身底色"的相对关系 ⇒ 换壁纸就翻转。
+  //   改用纯灰(160)合成背板：无背板玻璃中心是深色 tint + 白纱，有背板时会被抬到 ~160，
+  //   Δ 稳定且量级大；真实桌面的 Δ 只作诊断打印。
+  DesktopBackdropResult flat;
+  flat.w = spec.w;
+  flat.h = spec.h;
+  flat.screenRect = panel;
+  flat.bgra.assign((size_t)spec.w * (size_t)spec.h * 4, 0);
+  for (size_t i = 0; i + 3 < flat.bgra.size(); i += 4) {
+    flat.bgra[i + 0] = 160;
+    flat.bgra[i + 1] = 160;
+    flat.bgra[i + 2] = 160;
+    flat.bgra[i + 3] = 255;
+  }
+  const int midX = spec.w / 2, midY = spec.h / 2;
+  double lumFlat = 0.0, lumBare = 0.0;
+  {
+    std::vector<uint8_t> g;
+    if (ComposeGlass(injectBreak ? BackdropView{} : backdropOf(flat), spec, &g)) {
+      lumFlat = Luma(g.data() + ((size_t)midY * (size_t)spec.w + midX) * 4);
+    }
+    lumBare = Luma(noGlass.data() + ((size_t)midY * (size_t)spec.w + midX) * 4);
+  }
+
+  // ---- 3.6) 色散判据：改用**合成棋盘背板**（2026-10-30 · A3）------------------
+  //   实测（2026-10-30）：真实桌面背板下 max|R−B| = 1，而**无背板对照组也是 1**
+  //   ⇒ 原判据 `maxChromaWith > 4` 在这台机器上没有任何区分力，且随时可能红/绿互换。
+  //   算式：色散位移 = peakDisp(≈12.5 DIP) × chroma(≈0.045) ≈ **0.56px** —— 亚像素。
+  //   在平滑壁纸上双线性采样几乎无差，只有壁纸恰好有强边才可能 >4 ⇒ 原判据实际测的是
+  //   "壁纸有没有边"，不是"色散是否在跑"（KI-256）。
+  //   合成 16px 黑白棋盘：硬边 + 双线性插值 ⇒ 0.56px 位移必然产生 ~140 的通道差，
+  //   与桌面内容彻底解耦；阈值取 8（约 17 倍余量），仍能抓住"色散整段没跑"的真回归。
+  DesktopBackdropResult synth;
+  synth.w = spec.w;
+  synth.h = spec.h;
+  synth.screenRect = panel;   // 与 spec.panelScreen 完全重合 ⇒ bscale = 1，位移即像素
+  synth.bgra.assign((size_t)spec.w * (size_t)spec.h * 4, 0);
+  for (int y = 0; y < spec.h; ++y) {
+    for (int x = 0; x < spec.w; ++x) {
+      const uint8_t v = ((((x / 16) + (y / 16)) & 1) != 0) ? 255 : 0;
+      const size_t i = ((size_t)y * (size_t)spec.w + (size_t)x) * 4;
+      synth.bgra[i + 0] = v;
+      synth.bgra[i + 1] = v;
+      synth.bgra[i + 2] = v;
+      synth.bgra[i + 3] = 255;
+    }
+  }
+  int synthChroma = 0;
+  {
+    const int bandS = (int)std::lround(14.0 * scale);
+    std::vector<uint8_t> g;
+    // break 模式同样不喂 ⇒ "色散在跑"这条在门禁 0 里必须红（否则门禁 0 失去意义）
+    const BackdropView sv = injectBreak ? BackdropView{} : backdropOf(synth);
+    if (ComposeGlass(sv, spec, &g)) {
+      for (int y = 0; y < spec.h; ++y) {
+        for (int x = 0; x < spec.w; ++x) {
+          const int d = std::min({x, y, spec.w - 1 - x, spec.h - 1 - y});
+          if (d < 2 || d > bandS) continue;
+          const size_t i = ((size_t)y * (size_t)spec.w + (size_t)x) * 4;
+          synthChroma = std::max(synthChroma, std::abs((int)g[i + 2] - (int)g[i]));
+        }
+      }
+    }
+  }
+
   // ---- 4) 判定 ----
   size_t nonBlack = 0;
   for (size_t i = 0; i + 3 < bd.bgra.size(); i += 4) {
@@ -277,10 +344,14 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
 
   Report(nbRatio > 0.10, L"背板非黑（宿主快照拿到了壁纸）",
          std::to_wstring((int)(nbRatio * 1000)) + L"/1000");
-  Report(std::abs(lumWith - lumNo) > 8.0, L"背板真的进了着色器（中心亮度必须变）",
-         L"Δ=" + std::to_wstring((int)std::abs(lumWith - lumNo)));
-  Report(maxChromaWith > 4, L"色散在跑（边缘带 |R-B| > 4）",
-         L"有背板=" + std::to_wstring(maxChromaWith) + L" 无背板=" + std::to_wstring(maxChromaNo));
+  Report(std::abs(lumFlat - lumBare) > 8.0,
+         L"背板真的进了着色器（合成灰背板，中心亮度必须变）",
+         L"合成灰=" + std::to_wstring((int)lumFlat) + L" 无背板=" +
+             std::to_wstring((int)lumBare) + L" | 真实桌面Δ=" +
+             std::to_wstring((int)std::abs(lumWith - lumNo)) + L"（诊断）");
+  Report(synthChroma > 8, L"色散在跑（合成棋盘背板，边缘带 |R−B| > 8）",
+         L"合成=" + std::to_wstring(synthChroma) + L" 真实桌面=" +
+             std::to_wstring(maxChromaWith) + L"（真实桌面值只作诊断，不作判据）");
   Report(maxChromaNo <= 2, L"无背板时不应有色散（对照组必须≈0）",
          std::to_wstring(maxChromaNo));
 

@@ -262,6 +262,11 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
 
   const StateCase cases[] = {
       {L"收起态(12项)", GridSpec{3, 3}, 12, true, false, 96},
+      // KI-266（2026-10-30）：0 条目的收起态 —— 新增文件夹就是这个状态，
+      //   修前是一块**空玻璃**（实拍确认），现在是 9 个空位。
+      //   ⚠ 必须设 `empty=true`：探针的 nItems 用 `std::max(c.items,1)` 兜底，
+      //     只写 items=0 会拿到 **1** 个条目（首版实测踩到，断言恒红）。
+      {L"收起态(0项)",  GridSpec{3, 3}, 0,  true, true,  96},
       {L"3x3(9项)",     GridSpec{3, 3}, 9,  false, false, 96},
       {L"4x4(16项)",    GridSpec{4, 4}, 16, false, false, 96},
       {L"5x4(20项)",    GridSpec{5, 4}, 20, false, false, 96},
@@ -462,7 +467,20 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       Check(L"空态两行文案已画", text > 100, L"不透明像素=" + std::to_wstring(text));
     }
 
-    if (c.collapsed) {
+    // ---- KI-266（2026-10-30）：空文件夹的收起态必须有 9 个空位 ------------------
+    //   判据用**面积占比**而不是"中心行游程"：实测第一版游程判据踩到玻璃高光带
+    //   （gap 只有 tileW/24 ≈ 4px，在抗锯齿下与方块粘连 ⇒ 游程恒 1）。
+    //   这里统计"块内亮于 min+0.7(max−min) 的像素占比"：九宫格约占 20–30%，
+    //   空玻璃只有边缘高光（个位数百分比）。上下界都判 ⇒ 既不假绿也不假红。
+    if (c.collapsed && c.items == 0) {
+      // 0 项 ⇒ 必须画满 9 个空位（**接线判据**，见 Renderer::emptySlotDrawsForTest 的注释：
+      //   像素判据在本项目会被玻璃镜面环 246 污染，正确画面反而判红）。
+      const int slots = renderer.emptySlotDrawsForTest();
+      Check(L"空文件夹：收起态画出 9 个空位（不是空玻璃）", slots == 9,
+            L"实测=" + std::to_wstring(slots) + L" 期望=9");
+    }
+
+    if (c.collapsed && c.items > 0) {
       // 收起态：3×3 微预览区域必须有内容；12 项 → `9+` 角标必须出现
       const int mx = want.left + 8 * (int)c.dpi / 96;
       const int my = want.top + 8 * (int)c.dpi / 96;

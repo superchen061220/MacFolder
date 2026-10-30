@@ -35,12 +35,48 @@ if not exist "%VCVARS%" (
   exit /b 3
 )
 
+REM MF_SKIP_VCVARS=1: caller already exported INCLUDE/LIB/PATH (CI, or a shell where
+REM   reg.exe is blocked). Formalised 2026-10-30 -- it used to be folklore recorded
+REM   only in known-issues. goto is used instead of an if/else block on purpose:
+REM   %errorlevel% inside a parenthesised block is expanded at parse time.
+if "%MF_SKIP_VCVARS%"=="1" goto :skip_vcvars
 call "%VCVARS%" >nul 2>&1
 set VC_RC=%errorlevel%
 if not "%VC_RC%"=="0" (
   echo [FAIL] vcvars64.bat failed rc=%VC_RC%
   exit /b 4
 )
+goto :vcvars_done
+:skip_vcvars
+echo [0/3] vcvars skipped ^(MF_SKIP_VCVARS=1^) -- using the caller's INCLUDE/LIB/PATH
+:vcvars_done
+
+REM --- A1 (2026-10-30): toolchain smoke test -------------------------------------
+REM   MEASURED (2026-10-30): vcvars64.bat exits 0 while leaving WindowsSdkDir/INCLUDE
+REM   empty. vsdevcmd resolves the Windows SDK through reg.exe; when security policy
+REM   blocks reg.exe the lookup fails SILENTLY. Consequence: this script printed
+REM   "[OK] build succeeded" whenever ninja had nothing to rebuild, and only failed
+REM   later -- inside a compile -- with "C1083: cannot open windows.h".
+REM   A two-line cl invocation is the only check that answers "can this shell build
+REM   at all"; it costs ~0.3s and runs on every invocation, not just on real work.
+set SMOKE_SRC=%TEMP%\mf-toolchain-smoke.cpp
+set SMOKE_OBJ=%TEMP%\mf-toolchain-smoke.obj
+> "%SMOKE_SRC%" echo #include ^<windows.h^>
+>> "%SMOKE_SRC%" echo int main() { return (int)sizeof(HWND); }
+cl /nologo /c /Fo"%SMOKE_OBJ%" "%SMOKE_SRC%" >nul 2>&1
+set SMOKE_RC=%errorlevel%
+del "%SMOKE_SRC%" "%SMOKE_OBJ%" >nul 2>&1
+if not "%SMOKE_RC%"=="0" (
+  echo [FAIL] toolchain smoke test failed ^(cl rc=%SMOKE_RC%^): cannot compile ^<windows.h^>
+  echo        cause: vcvars64.bat returned 0 but no SDK paths are present.
+  echo               vsdevcmd resolves the Windows SDK via reg.exe; a policy that
+  echo               blocks reg.exe leaves WindowsSdkDir/INCLUDE empty.
+  echo        fix A: allow reg.exe in Security Center - Command Security.
+  echo        fix B: export INCLUDE/LIB/PATH yourself, then re-run with
+  echo               set MF_SKIP_VCVARS=1 ^&^& tools\build-b1.cmd
+  exit /b 10
+)
+echo [0/3] toolchain smoke test OK
 
 echo [1/3] configure
 "%CMAKE%" -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=%CONFIG% -DCMAKE_EXPORT_COMPILE_COMMANDS=ON

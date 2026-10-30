@@ -52,13 +52,30 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
 }
 
 # 每个门禁 = 名称 + 参数生成器（输出目录每次新建，保证无陈旧产物）
+#   Expect = 断言条数，**必须与探针实际 checks 相等**，不等即红。
+#   2026-10-30（A2）：此前该数组只有 11 支里的 5 支（外加两支 glass-snapshot），
+#   config / app / crash / settings / material / capture 完全没有一键入口，只能手工跑，
+#   而 README 一直按"11 支 915 项全绿"宣称 —— 等于用"记得去跑"当作覆盖。现在补齐，
+#   并给每支钉死条数：某支被跳过、或某条断言被顺手删掉，这里立刻报红。
 $gates = @(
-  @{ Name = 'test-widget'; Arg = { param($d) @(('--test-widget=' + $d)) }; Report = 'widget-report.txt' },
-  @{ Name = 'test-render'; Arg = { param($d) @(('--test-render=' + $d)) }; Report = 'render-report.txt' },
-  @{ Name = 'test-layout'; Arg = { param($d) @(('--test-layout=' + $d)) }; Report = 'layout-report.txt' },
+  @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 316 },
+  @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 179 },
+  @{ Name = 'test-layout';   Arg = { param($d) @(('--test-layout=' + $d)) };   Report = 'layout-report.txt';    Expect = 80 },
   # ---- B5（2026-10-17）验收：拖放与排序 ----
-  @{ Name = 'b5-test-drop'; Arg = { param($d) @(('--test-drop=' + $d)) }; Report = 'b5-drop-report.txt' },
-  @{ Name = 'b5-test-undo'; Arg = { param($d) @(('--test-undo=' + $d)) }; Report = 'b5-undo-report.txt' },
+  @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 38 },
+  @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 23 },
+  # ---- B6 / B6b（2026-10-21）：配置 · 应用层 · 强杀零丢失 · 设置面板 ----
+  #   注：test-crash 测的是 A5「强杀 10 次后配置零丢失」，**不是**崩溃转储（那条仍缺）。
+  @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 68 },
+  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 57 },
+  @{ Name = 'test-crash';    Arg = { param($d) @(('--test-crash=' + $d)) };    Report = 'B6-test-crash.md';     Expect = 19 },
+  # KI-263（2026-10-30）：崩溃**可观测性** —— 与上面那支无关（`--test-crash` 测强杀后配置不丢，
+  #   被 TerminateProcess 杀的进程不走 UnhandledExceptionFilter，结构上测不到 dump）。
+  @{ Name = 'test-crashdump'; Arg = { param($d) @(('--test-crashdump=' + $d)) }; Report = 'crashdump-report.txt'; Expect = 3 },
+  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 71 },
+  # ---- B7a（2026-10-22）：CPU 材质链 · 抓帧服务 ----
+  @{ Name = 'test-material'; Arg = { param($d) @(('--test-material=' + $d)) }; Report = 'B7a2-test-material.md'; Expect = 39 },
+  @{ Name = 'test-capture';  Arg = { param($d) @(('--test-capture=' + $d)) };  Report = 'B7a1-test-capture.md';  Expect = 34 },
   # 门禁 0：同一套夹具在**故意破坏**下必须报红（对照组在上，实验组在此）
   @{ Name = 'b5-test-drop-break'; Arg = { param($d) @(('--test-drop-break=' + $d)) }; Report = 'b5-drop-report.txt'; ExpectRed = $true },
   @{ Name = 'b5-test-undo-break'; Arg = { param($d) @(('--test-undo-break=' + $d)) }; Report = 'b5-undo-report.txt'; ExpectRed = $true },
@@ -71,10 +88,31 @@ $gates = @(
 
 Emit ("=== MacFolder gate run: tag={0} at {1} ===" -f $tag, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
 Emit ("exe = {0}" -f $exePath)
+
+# ---- A5（2026-10-30）：二进制新鲜度 ----------------------------------------------
+#   本脚本只认 build\bin\MacFolder.exe。若源码比它新（还原备份、切分支、改完忘了构建），
+#   整套 915 项跑的是**旧代码**，而结论会被当成"当前代码全绿" —— KI-170/171 同族。
+#   宁可直接拒绝，也不给出一个看起来绿的旧结果。
+if (-not (Test-Path -LiteralPath $exePath)) {
+  Write-Output ("[ABORT] exe not found: {0}" -f $exePath)
+  Write-Output '        build first: tools\build-b1-novcvars.cmd'
+  exit 3
+}
+$exeTime = (Get-Item -LiteralPath $exePath).LastWriteTimeUtc
+$staleSrc = @(Get-ChildItem -Path (Join-Path $root 'src') -Recurse -File -Include *.cpp,*.h |
+              Where-Object { $_.LastWriteTimeUtc -gt $exeTime })
+if ($staleSrc.Count -gt 0) {
+  Write-Output ("[ABORT] exe is STALE: {0} source file(s) newer than the binary." -f $staleSrc.Count)
+  Write-Output '        build first, then re-run the gate (stale binary = stale verdict).'
+  $staleSrc | Select-Object -First 8 | ForEach-Object { Write-Output ('        ' + $_.FullName) }
+  exit 3
+}
+
 Emit ("exe sha256 = {0}" -f (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash)
 Emit ''
 
 $anyFail = $false
+$totalChecks = 0
 foreach ($g in $gates) {
   $d = Join-Path $env:TEMP ('mf-gate-' + $tag + '-' + $g.Name)
   if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
@@ -90,29 +128,59 @@ foreach ($g in $gates) {
   $text = if (Test-Path -LiteralPath $rep) { [IO.File]::ReadAllText($rep, [Text.Encoding]::UTF8) } else { '' }
   # 只统计"非自证 FAIL"（自证行是刻意错的负向用例，必须红）
   $fails = @($text -split "`r?`n" | Where-Object { $_ -match '^FAIL ' -and $_ -notmatch '\[自证\]' })
+  # stdout 是 UTF-16LE（GUI 子系统的 Log 走 WriteFile wchar_t），报告文件才是 UTF-8
   $sum = [regex]::Matches($text, 'checks=(\d+) fail=(\d+)') | Select-Object -Last 1
+  if (-not $sum.Success) { $sum = [regex]::Matches($r.Out, 'checks=(\d+) fail=(\d+)') | Select-Object -Last 1 }
   $checks = if ($sum.Success) { $sum.Groups[1].Value } else { '?' }
   $failN  = if ($sum.Success) { $sum.Groups[2].Value } else { '?' }
+
+  # ---- A2（2026-10-30）：断言条数必须等于 Expect -------------------------------
+  #   为什么不能只看 exit code：某支被 if 分支跳过、或有人顺手删掉两条断言，
+  #   exit 依然是 0 —— 这正是 KI-121/177 那类"覆盖缺口"的自动发现手段。
+  $countNote = ''
+  $isExpectRed = $g.ContainsKey('ExpectRed') -and $g.ExpectRed
+  if ($g.ContainsKey('Expect') -and -not $isExpectRed) {
+    if ($checks -eq '?') {
+      $countNote = (' COUNT-MISSING(期望 {0}：报告里没有 checks= 行)' -f $g.Expect)
+    } elseif ([int]$checks -ne [int]$g.Expect) {
+      $countNote = (' COUNT-MISMATCH(期望 {0}，实际 {1})' -f $g.Expect, $checks)
+    } else {
+      $totalChecks += [int]$checks
+    }
+  }
 
   # ---- 门禁 0（B5）：ExpectRed 的条目**必须红**，红了才算通过 ----
   #   为什么并入同一支：否则"这一套夹具会不会红"要靠另一个人记住去跑，
   #   而本轮已经出现过"夹具自证口径写反、看起来全绿"的情况（--test-undo 第一版）。
-  $bad = ($r.Code -ne 0) -or ($fails.Count -gt 0)
+  $bad = ($r.Code -ne 0) -or ($fails.Count -gt 0) -or ($countNote -ne '')
   if ($g.ContainsKey('ExpectRed') -and $g.ExpectRed) {
-    if (-not $bad) { $anyFail = $true; $mark = 'FALSE-GREEN(应当报红却报绿)' }
-    else { $mark = 'RED-AS-EXPECTED(门禁 0 通过)' }
+    if (-not $bad) {
+      $anyFail = $true; $mark = 'FALSE-GREEN(应当报红却报绿)'
+    } elseif ($r.Code -ne 2) {
+      # ---- KI-267（2026-10-30）：崩溃也会被当成"门禁 0 通过" ----
+      #   实测：本轮改动引入 AV 后，`b5-test-drop-break` 以 0xC0000005 退出，
+      #   日志照样打 `RED-AS-EXPECTED(门禁 0 通过)` —— 负向用例把真问题掩盖了。
+      #   探针约定"断言报红 = exit 2"；其它非零退出码（崩溃/超时/参数错）一律算问题。
+      $anyFail = $true
+      $mark = ('RED-BUT-NOT-ASSERTION(退出码 0x{0:X8}，疑似崩溃)' -f [uint32]$r.Code)
+    } else {
+      $mark = 'RED-AS-EXPECTED(门禁 0 通过)'
+    }
   } else {
     if ($bad) { $anyFail = $true }
     $mark = if ($bad) { 'RED' } else { 'OK' }
   }
 
-  Emit ("--- {0}: exit={1} checks={2} fail={3} 非自证FAIL行={4} [{5}]" -f `
-        $g.Name, $r.Code, $checks, $failN, $fails.Count, $mark)
+  Emit ("--- {0}: exit={1} checks={2} fail={3} 非自证FAIL行={4} [{5}]{6}" -f `
+        $g.Name, $r.Code, $checks, $failN, $fails.Count, $mark, $countNote)
   if ($fails.Count -gt 0) { foreach ($f in $fails) { Emit ('    ' + $f) } }
   if ($r.Err.Trim().Length -gt 0) { Emit ('    stderr: ' + $r.Err.Trim()) }
 }
 
 Emit ''
+# 12 支正例的断言总数。README 的状态行按这个数字对外宣称；改断言就要同步（对不上即红，
+# 所以写错也藏不住）。2026-10-30 实测：918（11 支 915 + crashdump 3）。
+Emit ("总计 checks={0}（12 支正例）" -f $totalChecks)
 $verdict = 'ALL GREEN'
 if ($anyFail) { $verdict = 'RED (有门禁报红)' }
 Emit ("=== RESULT: {0} ===" -f $verdict)

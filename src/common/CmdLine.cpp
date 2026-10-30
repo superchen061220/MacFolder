@@ -57,20 +57,33 @@ std::wstring CmdLine::Get(std::wstring_view name, std::wstring_view def) const {
   return std::wstring(def);
 }
 
+namespace {
+
+bool StartsWith(const std::wstring& s, const wchar_t* p) {
+  const size_t n = wcslen(p);
+  return s.size() >= n && s.compare(0, n, p) == 0;
+}
+
+// 2026-10-30（KI-265）：改成**前缀判定**。原先是 13 个名字的硬编码清单，早已过期 ——
+//   缺 test-widget / test-render / test-layout / test-config / test-app / test-crashdump /
+//   test-material / test-capture / test-settings / probe-* / dump-* / capture-region …
+//   而它是"这次调用是不是夹具"的唯一判据（现在还被用来决定日志写哪儿），漏一项就会
+//   让那支夹具把日志写进用户的 %APPDATA%（实测已积累 700+ 个 -p<pid>.log）。
+//   前缀判定以后新增 test-xxx 自动归入，不需要再维护清单。
+bool IsFixtureSwitch(const std::wstring& s) {
+  return StartsWith(s, L"probe-") || StartsWith(s, L"test-") || StartsWith(s, L"dump-") ||
+         s == L"capture-region" || s == L"crash-test" || s == L"save-loop" ||
+         s == L"help" || s == L"version";
+}
+
+}  // namespace
+
 bool CmdLine::IsProbeRun() const {
-  static const wchar_t* kProbes[] = {
-      L"probe-desktop-layer", L"probe-duplication", L"probe-dwm-backdrop", L"probe-glass-chain",
-      L"probe-icons", L"probe-shortcuts", L"test-launch", L"test-expand", L"test-drop",
-      L"test-undo", L"test-crash", L"help", L"version"};
   for (auto& s : switches) {
-    for (auto* p : kProbes) {
-      if (s == p) return true;
-    }
+    if (IsFixtureSwitch(s)) return true;
   }
   for (auto& k : kv) {
-    for (auto* p : kProbes) {
-      if (k.first == p) return true;
-    }
+    if (IsFixtureSwitch(k.first)) return true;
   }
   return false;
 }

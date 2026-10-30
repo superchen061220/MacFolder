@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "app/Autostart.h"
+#include "app/CrashHandler.h"
 #include "app/SingleInstance.h"
 #include "app/TrayHost.h"
 #include "capture/CaptureService.h"
@@ -72,6 +73,10 @@ struct AppState {
   HWND trayWnd = nullptr;
   bool hotkeyRegistered = false;
   bool trialMode = false;
+  // KI-269（2026-10-30）：配置载入失败（损坏/超限/被锁）—— 此时 `allowSave=false`，
+  //   用户改的位置与设置**全部不会保存**。修前只有一行 Error 日志，用户只会觉得
+  //   "每次重启位置都变"，不知道自己处在只读降级态。托盘建好后弹一次气泡告知。
+  bool configBroken = false;
   // B6b：设置面板（懒创建：三个入口共用一个窗口）
   std::unique_ptr<mf::SettingsWindow> settings;
   size_t settingsAnchor = 0;   // 以哪个挂件的锚点定位（最近一次打开它的那个）
@@ -87,6 +92,19 @@ void ApplySettingsChange(AppState* app, const std::wstring& what);
 std::wstring LogDirForApp() {
   // 日志与配置同根（%APPDATA%\MacFolder\），便于排障时对齐
   return mf::ConfigStore::DefaultRoot();
+}
+
+// 2026-10-30（KI-265）：夹具/诊断调用的日志目录。
+//   为什么必须与产品分开：产品实例用 `_SH_DENYWR` 占着当日日志文件，任何并发的夹具都打不开，
+//   于是回落到 `-p<pid>.log`；跑几百次门禁就在用户 %APPDATA% 里留下几百个文件
+//   （实测 758 个 .log / 180MB，而 icons 只有 972KB）。夹具日志改写到 %TEMP%，随系统清理。
+std::wstring FixtureLogDir() {
+  wchar_t buf[MAX_PATH]{};
+  const DWORD n = GetTempPathW(MAX_PATH, buf);
+  if (n == 0) return LogDirForApp();
+  std::wstring d(buf);
+  while (!d.empty() && d.back() == L'\\') d.pop_back();
+  return d + L"\\MacFolder-logs";
 }
 
 mf::FolderConfig* FolderAt(AppState* app, size_t i) {
@@ -740,6 +758,7 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
     app.store.cfg.settings = mf::Settings{};
     mf::NormalizeAppConfig(&app.store.cfg);
     app.allowSave = false;
+    app.configBroken = true;
   }
 
   // --autostart=on|off：唯一"用户显式同意"的入口（B6b 之前没有设置面板）
@@ -840,6 +859,16 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
                                 nullptr, hInst, nullptr);
   app.tray.Create(app.trayWnd, WM_TRAY, nullptr, L"MacFolder 程序文件夹");
 
+  // KI-269：配置损坏时**必须让用户知道**（否则"改了不保存"看起来就是程序有 bug）。
+  //   气泡是最轻的告知手段：不阻塞、不打断、失败也不影响启动（ShowBalloon 自己吞错误）。
+  if (app.configBroken && app.tray.created()) {
+    app.tray.ShowBalloon(
+        L"配置文件无法读取",
+        L"已用默认设置启动，且**本次运行不会保存**任何位置/设置改动。"
+        L"原文件未被覆盖。请检查 %APPDATA%\\MacFolder\\folders.json（可能是损坏、只读或被占用）。");
+    mf::Log::Warn(L"KI-269: 配置处于只读降级态，已向用户弹出气泡告知");
+  }
+
   // F1 全局热键（默认 Ctrl+Alt+Space；冲突时提示改键）
   RegisterGlobalHotkey(&app);
 
@@ -890,13 +919,20 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
 }  // namespace
 
 int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int) {
+  // 命令行只解析一次：下面既要用它决定呈现层，也要用它决定"这次是不是夹具调用"
+  //   （夹具的日志不该写进用户数据目录，见 FixtureLogDir）。
+  mf::CmdLine cl = mf::CmdLine::Parse(lpCmdLine ? lpCmdLine : L"");
+
   // G2：`--dcomp` 启用 DirectComposition 呈现层（实验；默认 ULW —— 节拍回归未解决，
   //  见 known-issues §73）。必须在第一个 FolderWindow 创建之前。
-  mf::FolderWindow::EnableDCompPresentation(mf::CmdLine::Parse(lpCmdLine ? lpCmdLine : L"").Has(L"dcomp"));
+  mf::FolderWindow::EnableDCompPresentation(cl.Has(L"dcomp"));
   mf::LogConfig lc;
   lc.alsoStdout = true;
-  lc.dir = LogDirForApp();
+  lc.dir = cl.IsProbeRun() ? FixtureLogDir() : LogDirForApp();
   mf::Log::Init(lc);
+  // KI-263（2026-10-30）：崩溃可观测性。必须在最早期安装 —— 越晚装，越有可能在
+  //   "启动阶段崩"这个最难复现的窗口里什么都不留下。清理旧 dump 也在这一步（启动时）。
+  mf::InstallCrashHandler();
 
   // COM/OLE 必须在任何 WIC/Shell/D2D 调用之前初始化（实现与理由见 common/Com.h）。
   mf::ComScope com;
@@ -904,14 +940,21 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
     mf::Log::Error(std::wstring(L"OleInitialize 失败（COM/OLE 不可用）: ") + mf::HrText(com.hr));
   }
 
-  mf::CmdLine cl = mf::CmdLine::Parse(lpCmdLine ? lpCmdLine : L"");
   const bool trialMode = cl.Has(L"trial");
 
   // DPI 感知必须在创建任何窗口之前（设计-v4 §5.1）
   mf::EnablePerMonitorDpiAwareness();
 
   int rc = 0;
-  if (cl.Has(L"probe-desktop-layer")) {
+  if (cl.Has(L"crash-test")) {
+    // KI-263 自检：制造一次"无人处理的 ACCESS_VIOLATION"，验证 minidump 真的落盘。
+    //   用 RaiseException 而不是写空指针：后者在 Release 下有可能被优化掉，
+    //   门禁就会变成"恒绿夹具"（写了断言却测不到东西）。
+    //   这是唯一允许制造崩溃的入口；它不进 RunApp，不碰单实例与配置。
+    mf::Log::Info(L"crash-test: 故意抛出 ACCESS_VIOLATION（验证 minidump）");
+    ::RaiseException(0xC0000005u, 0, 0, nullptr);
+    rc = 1;   // 不会执行到这里
+  } else if (cl.Has(L"probe-desktop-layer")) {
     rc = mf::RunProbeDesktopLayer();
   } else if (cl.Has(L"probe-duplication")) {
     rc = mf::RunProbeDuplication();
@@ -1003,6 +1046,9 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
                                    true);
   } else if (cl.Has(L"test-crash")) {
     rc = mf::RunTestCrash(cl.Get(L"test-crash", L"crash-out"), cl.Has(L"test-crash-break"));
+  } else if (cl.Has(L"test-crashdump")) {
+    // KI-263：spawn 一个 `--crash-test` 子进程，断言它留下有效 minidump
+    rc = mf::RunTestCrashDump(cl.Get(L"test-crashdump", L"crashdump-out"));
   } else if (cl.Has(L"test-crash-break")) {
     rc = mf::RunTestCrash(cl.Get(L"test-crash-break", L"crash-break-out"), true);
   } else if (cl.Has(L"save-loop")) {

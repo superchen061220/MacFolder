@@ -3030,3 +3030,254 @@ PATH 里要带 `bin\10.0.26100.0\x64` 供 `rc.exe`），用 VS 自带
 - 外投影的**真机淡浓**（12 DIP / 0.26 剖面是否合适，需人眼一次；`docs/evidence` 有对照 PNG：
   `B7b4a-shadow.png` / `B7b4a-shadow-collapsed.png` / `B7b3c-bubble.png`）。
 - A4 的判定口径（见 87.3）。
+
+---
+
+## 88. 2026-10-30 · 构建假绿 / 门禁覆盖 / 玻璃探针判据（P0×1 / P1×2）
+
+> **来源**：一次"用户质疑审查结论"之后的复跑与复核。三条都不在产品运行时，而在
+> **证明产品健康的那条链路**上 —— 所以它们比单个功能缺陷更值得先修。
+> **性质**：只改工具链与夹具，不改玻璃令牌、不改动画契约、不改可执行文件行为。
+> **结果**：`run-gate` 一次跑完 **11 支正例 915 项 + 4 支门禁 0 对照组，ALL GREEN**
+> （`exe sha256=86967C6923C6C577859EB8DE27BEB82620547F3E55097B7D8FF720B3A8CD50A1`；
+> 证据 `docs/evidence/ANIM-scale-gate-a3final-20261030-1800.log`）。
+
+### 88.1 缺陷
+
+| 编号 | 级别 | 位置 | 根因（实测） | 修法 |
+|---|---|---|---|---|
+| **KI-256** | **P0（假绿 · 构建）** | `tools/build-b1.cmd` | `vcvars64.bat` 在 `reg.exe` 被安全策略拦截时**返回 0 但 `WindowsSdkDir`/`INCLUDE` 为空**（vsdevcmd 通过 reg 解析 SDK）。脚本只在"真有编译工作"时才暴露 ⇒ `ninja: no work to do` 时照样打印 `[OK] build succeeded`。**实测**：无改动 exit=0；`touch src/main.cpp` 后 `C1083 windows.h`、rc=2 | 加**工具链烟测**：call vcvars 后立刻用 `cl` 编译 2 行 `#include <windows.h>`，失败即 `exit=10` 并打印两条修法。把"手工注入环境"正式化为 `MF_SKIP_VCVARS=1`，并新增 `tools/build-b1-novcvars.cmd`（vswhere + 目录枚举定位 MSVC/SDK，**不碰注册表**） |
+| **KI-257** | **P1（覆盖缺口 · 宣称与事实不符）** | `tools/recheck/run-gate.ps1` | `$gates` 只有 11 支里的 **5 支**（+2 支 break +2 支 glass-snapshot）⇒ `config/app/crash/settings/material/capture` **没有任何一键入口**，只能靠"记得手工跑"；README 却按"11 支 915 项全绿"宣称 | 补齐 6 支；给每支钉死 `Expect`（断言条数不等即红）；末尾打印总计（现 **915**），README 数字对不上会立刻暴露 |
+| **KI-258** | **P1（判据不可复现）** | `src/probe/ProbeGlassSnapshot.cpp` | 两条核心判据拿**真实桌面**当被测物：色散 `max|R−B|>4` 实测 **=1**（无背板对照组**也是 1**）；中心亮度 `Δ>8` 实测 **=4**，而同一二进制一小时前是 OK。算式：色散位移 = `peakDisp(≈12.5 DIP) × chroma(≈0.045) ≈ 0.56px` ⇒ **亚像素**，在平滑壁纸上双线性采样无差 ⇒ 判据实际测的是"壁纸有没有强边" | 改用**程序内合成背板**：色散用 16px 黑白棋盘（实测 **90**）、亮度用纯灰 160（实测 **Δ=101**）；真实桌面的两个值降级为诊断打印。门禁 0：break 模式下两条仍如期报红（Δ=0、色散=1） |
+
+### 88.2 双向证明（本轮实测）
+
+- **KI-256**：无环境 → `[FAIL] toolchain smoke test failed (cl rc=2)`、**exit=10**；
+  `build-b1-novcvars.cmd` → 真编译 `main.cpp` + 链接、**exit=0、0 warning**。
+- **KI-257**：11 支全 OK —— `316 / 170 / 80 / 38 / 23 / 68 / 57 / 19 / 71 / 39 / 34`，
+  `总计 checks=915`；4 支 break 全部 `RED-AS-EXPECTED`。
+- **KI-258**：正常组 4/4 OK；break 组 2 条红（与"故意不喂背板"对应）。
+
+### 88.3 本轮未修（按优先级留档）
+
+1. **无崩溃转储**：全仓无 `SetUnhandledExceptionFilter` / `MiniDumpWriteDump`（只有
+   `FolderWindow.cpp:2267` 一处局部 `__try`）。⚠ `--test-crash`（19 项）测的是 **A5「强杀后配置零丢失」**，
+   **不是**崩溃可观测性 —— 名字容易让人以为这条线已经覆盖。
+2. **日志按 pid 命名、永不清理**：`%APPDATA%\MacFolder` 实测 **758 个 .log / 180MB**
+   （`icons/` 仅 972KB），跑一轮门禁就新增十几个文件。建议单文件分段 + 保留 N 段 + 探针改写 `%TEMP%`。
+3. **探针共用真实用户目录**：`ProbeWidget` 的图标缓存目录 = `%APPDATA%\MacFolder\icons`
+   ⇒ 门禁结果受本机缓存影响（与 KI-126/192 的间歇红同源）。
+4. **"免安装单文件"不成立**：`README.md:94` 如此宣称，但 exe 导入表含
+   `MSVCP140.dll` / `VCRUNTIME140(_1).dll`（CMake 未设 `CMAKE_MSVC_RUNTIME_LIBRARY`）。
+5. **门禁不校验二进制新鲜度**：`run-gate` 只读 `build\bin\MacFolder.exe`，不比对源码 mtime
+   （与 KI-170/171 同族；还原备份后未 touch 会跑到旧二进制）。→ **已于 §89 修复（KI-259）**。
+
+> 另：`README.md` 顶部并存 2026-10-28（915 项 / KI-255）与 2026-10-25（854 项 / KI-228）
+> 两个"当前快照"，真值不可判定。建议只保留一块，历史移 `docs/status-log.md`。
+
+---
+
+## 89. 2026-10-30 · 第二轮检查（门禁新鲜度 · 跨屏 DPI · 负向证据）
+
+> **来源**：§88 之后的继续排查（危险 API / 资源配对 / 实际运行采样 / 设置项消费链 / 跨屏与消息覆盖）。
+> **性质**：一条修复（KI-259）+ 三条登记（两条是代码层确证、场景未实测）+ 一批负向证据。
+
+### 89.1 本轮修复
+
+| 编号 | 级别 | 位置 | 根因 | 修法 |
+|---|---|---|---|---|
+| **KI-259** | **P2（假绿 · 门禁）** | `tools/recheck/run-gate.ps1` | 脚本只认 `build\bin\MacFolder.exe`，不比对源码 mtime。还原备份 / 切分支 / 改完忘构建时，915 项跑的是**旧代码**，结论却被当成"当前代码全绿"（KI-170/171 同族） | 跑之前取 exe 的 `LastWriteTimeUtc`，与 `src/**/*.{cpp,h}` 逐个比；有更新的源文件即 `[ABORT] exit=3` 并列出前 8 个。**双向证明**：改一个源文件 mtime ⇒ `[ABORT] exe is STALE: 1 source file(s)`、exit=3；重建后 ⇒ `ALL GREEN 915`、exit=0 |
+
+### 89.2 本轮登记（未修）
+
+| 编号 | 级别 | 位置 | 问题 | 建议 |
+|---|---|---|---|---|
+| **KI-260** | P2（跨屏观感 · 代码确证） | `src/ui/SettingsWindow.cpp:326` | `dpi_` **只在 Create 时取一次**，WndProc 里没有 `WM_DPICHANGED`（该窗口的 case 只有 ACTIVATE/LBUTTON*/MOUSEMOVE/KEYDOWN/PAINT/DESTROY）。把设置面板拖到另一块不同缩放的显示器上，面板不重排、`EnsureFormat` 仍按旧 DPI 建字号 ⇒ 高 DPI 屏上内容偏小、或整窗被 DWM 拉伸发虚。`FolderWindow` 是**有**处理的（`FolderWindow.cpp:2737`）—— 两个窗口口径不一致 | 在 SettingsWindow 的 WndProc 加 `WM_DPICHANGED`：更新 `dpi_`、按 `lParam` 的 RECT 重设窗口、清文本格式缓存并重排。验证：双屏不同缩放（150%/100%）来回拖，断言面板高度与字号随 DPI 变 |
+| **KI-261** | P2（多屏 · **场景未实测**） | 全局（`grep WM_DISPLAYCHANGE` 全仓 0 命中） | 显示器拔插 / 分辨率变化没有任何主动处理。工作区与桌面格口（`DesktopGrid`）只在下次重排时重算 ⇒ 挂件可能短时间停在已不存在的显示器坐标上（`RestorePosition` 的 clamp 只在启动时跑） | 在托盘消息窗与每个挂件处理 `WM_DISPLAYCHANGE`：重取 `WorkAreaForPoint` + 重新 clamp 锚点 + `RelayoutAndRedraw`。验证需真实插拔或 `ChangeDisplaySettingsEx` 模拟（后者本机可做） |
+| **KI-262** | P3（无断言的不变量） | `src/ui/BubbleWindow.cpp:175` | `memcpy(dibBits_, s.bgra.data(), s.bgra.size())` 隐含假定 `s.bgra.size() == dibW_*dibH_*4`；而 DIB 只在 `dibW_ != s.w` 时重建。当前所有调用方都一致（渲染器按 w×h 出图）⇒ **不是活跃缺陷**，但一旦有人给 `RenderSurface` 塞进比 w×h 更大的缓冲，就是堆越界写 | 加一行断言式守卫：`s.bgra.size() == (size_t)s.w * s.h * 4`，不等则记 Error 并返回 false（成本 1 个比较） |
+
+### 89.3 负向证据（本轮查了、确认没问题 —— 记下来免得下轮重复怀疑）
+
+- **无句柄/内存泄漏**：静置 60s 采样 12 次，句柄 `312 → 313 → 312`、工作集恒 35MB、
+  私有字节恒 10MB、线程数 18→15（空闲回收）。`--config` 指到独立目录，不碰真实配置。
+- **`HDropFromPaths` 的全局内存尺寸正确**：`chars` 已含每个路径的结尾 NUL 与整块结尾的第二个 NUL，
+  且 `GMEM_ZEROINIT`，末尾再显式写 `*dst = L'\0'` ⇒ 无越界、无缺终止符。
+- **路径安全**：`ConfigStore` 拒绝把 `own` 根指到任意目录的 id（空、`.`、`..`、分隔符、盘符）。
+- **删除走回收站**：`FolderWindowB5.cpp:457` 用 `SHFileOperation + FOF_ALLOWUNDO`，不是 `DeleteFileW`。
+- **单实例转发不丢指令**：`SendToPrimary` 30 次重试 + `WaitNamedPipe(100ms)`（≈1.5–3s），
+  且区分 `ERROR_FILE_NOT_FOUND`（管道未建好，`Sleep 50`）与 `ERROR_PIPE_BUSY`。
+- **热键冲突不静默**：`RegisterHotKey` 失败会 `ShowBalloon` 指出"设置 → 行为 → 全局热键"并说明可点"录制"。
+- **GDI 配对完整**：`CreateDIBSection`/`CreateCompatibleDC`/`SelectObject` 在
+  `FolderWindow` / `BubbleWindow` / `DesktopBackdrop` / `SettingsWindow` 四处都有
+  "恢复旧对象 + DeleteObject + DeleteDC"，且 `FolderWindow` 已改为复用 DIB（不再每帧创建）。
+
+---
+
+## 90. 2026-10-30 · 崩溃可观测性（KI-263）+ 全量构建警告（KI-264）
+
+> **结果**：门禁 **12 支 / 918 项**，ALL GREEN（`ANIM-scale-gate-c1crash-20261030-1835.log`）。
+
+### 90.1 KI-263（已修 · P1）
+
+| 项 | 内容 |
+|---|---|
+| **位置** | 新增 `src/app/CrashHandler.{h,cpp}`；`main.cpp` 在 `Log::Init` 之后**立即**安装 |
+| **根因** | 全仓无 `SetUnhandledExceptionFilter` / `MiniDumpWriteDump`；常驻挂件崩了只留一个僵尸托盘图标，只能靠日志逐行推。⚠ `--test-crash`（19 项）测的是 A5「强杀后配置零丢失」—— `TerminateProcess` **不走** UnhandledExceptionFilter，**结构上测不到 dump** |
+| **修法** | ① filter 内 `MiniDumpWriteDump(Normal\|ThreadInfo)` 写 `%LOCALAPPDATA%\MacFolder\crash\MacFolder-<ts>-p<pid>.dmp`；② 处理器内**不分配堆、不调 Log**（崩溃线程可能正持 Log 的 mutex），带 `InterlockedExchange` 重入保护；③ 清理放在**启动时**（崩溃路径上不做文件枚举），留 `kKeep-1` 份 ⇒ 稳态恰好 3 份；④ `MF_CRASH_DUMP_DIR` 供夹具隔离；⑤ `--crash-test` 用 `RaiseException(0xC0000005)` 制造崩溃（不用写空指针：Release 下可能被优化掉，那就成了恒绿夹具）；⑥ 新增 `--test-crashdump` 3 条断言 |
+
+**双向证明**：
+
+- 正常：子进程 `exit=0xC0000005`、dump **63,269 字节**、头 `MDMP`、3/3 通过。
+- 破坏（注释掉 `InstallCrashHandler`）⇒ ②③ 报红 `fail=2`，① 仍绿 ⇒ 三条断言各司其职，不是恒绿。
+- 保留策略：连崩 5 次 ⇒ 目录恰好 **3 份**。**修前是 4 份** —— 清理发生在崩溃之前，`count <= kKeep` 会长期多留一份。
+
+### 90.2 KI-264（已修 · P3，但影响门禁 #1「/W4 无新增警告」）
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 改 `Probes.h` 后 `ProbeWidget.cpp` 重编，暴露 **3 条 C4456**（变量遮蔽）：`ProbeWidget.cpp:4776` 的 `items`、`5035/5036` 的 `y`/`x` |
+| **为什么一直没看见** | 与 KI-176 同源：**增量构建不为未改动的 TU 重印警告** ⇒ 「0 warning」只在全量重建时可信 |
+| **修法** | 改名 `items18` / `yy` / `xx`。验证：全量重编 `warning C` **0 条** |
+
+### 90.3 未修（更新后的剩余清单）
+
+1. **日志按 `-p<pid>` 命名、永不清理**：`%APPDATA%\MacFolder` 实测 **758 个 .log / 180MB**（icons 仅 972KB）。
+2. **探针共用真实用户目录**：`ProbeWidget` 的图标缓存 = `%APPDATA%\MacFolder\icons`。
+3. **"免安装单文件"不成立**：exe 依赖 `MSVCP140.dll` / `VCRUNTIME140(_1).dll`。
+4. **KI-260 / 261 / 262**：设置面板缺 `WM_DPICHANGED`、全仓无 `WM_DISPLAYCHANGE`、气泡窗 memcpy 的无断言不变量。
+
+---
+
+## 91. 2026-10-30 · 日志治理（KI-265）—— 归因修正
+
+> **结果**：门禁仍 **12 支 / 918 项 ALL GREEN**（`ANIM-scale-gate-c2log-20261030-1842.log`），
+> 说明"日志写哪儿"的改动没有破坏任何读日志的断言（`Log::CurrentPath()` 跟着走）。
+
+### 91.1 归因修正（§88.3 第 2 条写错了）
+
+原记录说"按天一个文件、无轮转"。**实际成因更具体**：
+
+1. `Log::EnsureFile` 用 `_SH_DENYWR` 打开**当日**文件 → 产品实例占着它时，**任何并发进程都打不开**
+   （注释里 KI 已记过这件事）；
+2. 打不开就回落到 `MacFolder-<日期>-p<pid>.log`；
+3. **每跑一次门禁 = 一个新 pid = 一个新文件**，且没有任何回收。
+
+⇒ 实测 `%APPDATA%\MacFolder` **841 个 .log / 180MB**（`icons/` 仅 972KB）。
+不是"跑了 841 天"，是"跑了 841 次"。
+
+### 91.2 修法（三条）
+
+| # | 改动 | 说明 |
+|---|---|---|
+| ① | `CmdLine::IsProbeRun()` 改**前缀判定** | 原先是 13 个名字的硬编码清单，**早已过期**（缺 `test-widget`/`render`/`layout`/`config`/`app`/`crashdump`/`material`/`capture`/`settings`/`probe-*`/`dump-*`），而且**全仓 0 调用方**（死代码）。改成 `probe-*` / `test-*` / `dump-*` 前缀 + 4 个特例，以后新增 `test-xxx` 自动归入 |
+| ② | 夹具日志改写到 `%TEMP%\MacFolder-logs` | `main.cpp` 用 `cl.IsProbeRun() ? FixtureLogDir() : LogDirForApp()`；顺便把**重复解析命令行**合并成一次 |
+| ③ | `Log::Init` 加回收 | 24MB / 40 个 / 7 天，三条同时收敛；**当前这份豁免**（先 `EnsureFile` 再 `PruneOldLogs`，按 `g_path` 跳过，并先占一个名额） |
+
+### 91.3 实测
+
+| 项 | 结果 |
+|---|---|
+| 夹具隔离 | 跑 `--test-layout` ⇒ 日志落 `%TEMP%\MacFolder-logs\MacFolder-20261030.log`；`%APPDATA%` 的 .log 数量 **841 → 841（0 新增）** |
+| 文件数上限 | 造 61 个 ⇒ 一次启动后 **40 个** |
+| 字节预算 | 31MB（31 个 1MB）⇒ **24MB** |
+| 年龄上限 | mtime = 8 天前的文件 ⇒ 被删；当天那份保留 |
+
+### 91.4 自引入并当场修掉的一个 bug（如实记录）
+
+第一版把"当前这份"按 mtime 一起排序，而它当天还没写过内容 ⇒ **是最旧的** ⇒ 被当作旧文件删掉，
+`EnsureFile` 再重建一个。表现：**61 个文件清理后是 41 个**（40 + 重建的今天文件），
+用户视角是"今天的日志消失了"。修法：先 `EnsureFile` → 按路径豁免 → 名额先占 1。
+
+### 91.5 需要知道的副作用
+
+- **用户现有的 841 个历史日志，会在下次启动产品时被清到 40 个 / 24MB**（7 天前的全删）。
+  本次修复**没有主动删它们**（只在 `%TEMP%` 里验证）；是否保留更久，改 `kMaxAgeDays` 一行即可。
+- 夹具日志不再写 `%APPDATA%`，排障时要去 `%TEMP%\MacFolder-logs` 找；门禁的**汇总日志**
+  仍由 `run-gate` 写 `docs/evidence/`（那是有意归档的证据）。
+
+---
+
+## 92. 2026-10-30 · UI 审查（空文件夹收起态）+ 两条门禁缺陷
+
+> **结果**：门禁 **12 支 / 927 项 ALL GREEN**（`ANIM-scale-gate-c3ui3-20261030-1908.log`）。
+> render 由 170 → **179**（新增 1 个用例 + 9 条断言）。
+
+### 92.1 KI-266（已修 · P1 观感）
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 桌面实拍（`B1-shot-01-collapsed.png`）：**新建的空文件夹在桌面上是一块空玻璃** —— 没有图标、没有九宫格，颜色随壁纸走（深壁纸=黑块 / 浅壁纸=白块）。用户第一眼认不出这是什么，而"新建文件夹"天然是空的 |
+| **根因** | 静态收起态的微预览是 `for (i < 9 && i < n)`，`n == 0` 时**一次都不画**，只剩玻璃 |
+| **修法** | `n == 0` 时画 9 个空位，几何与真实微预览**同一套**（`micro/mgap/mpad`），占位样式沿用 `getIcon` 失败时的那个（白 + 4 DIP 圆角）；alpha 用 **0.22** 而不是兜底的 0.14（实拍下 0.14 几乎看不见——兜底方块上面通常还压着图标，空位是**唯一**内容） |
+| **断言** | `--test-render` 新增用例 `收起态(0项)`（⚠ 必须设 `empty=true`：探针的 `nItems` 用 `std::max(c.items,1)` 兜底，只写 items=0 会拿到 **1** 个条目）。判据是**接线层**：`Renderer::emptySlotDrawsForTest() == 9` |
+| **门禁 0** | 把 `if (n == 0)` 改成 `if (false && n == 0)` ⇒ `实测=0 期望=9`、exit=2；还原后回绿 |
+
+### 92.2 过程中自引入并修掉的崩溃（如实记录）
+
+`Renderer::Render` 开头加了 `impl_->emptySlotDraws = 0;` —— 而 `impl_` 在"已构造但 Init 未成功"的首帧**可能为空**
+（`resetMorphAuditForTest()` 内部有 `if (!impl_) return;`，所以我照抄的位置没有保护）。
+
+表现：`test-widget` / `b5-test-drop` / `b5-test-undo` / `test-app` / `test-settings` **全部 0xC0000005**，
+而纯渲染的 `test-render` 不崩 —— 差的正是"创建真实窗口"这条路。
+修法：`if (impl_) impl_->emptySlotDraws = 0;`。复跑：widget 316、app 全绿。
+
+### 92.3 KI-267（已修 · P1 门禁可信度）
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 上面那次崩溃时，`b5-test-drop-break` 以 `0xC0000005` 退出，日志仍打 `RED-AS-EXPECTED(门禁 0 通过)` —— **负向用例把真问题掩盖了** |
+| **根因** | `ExpectRed` 只判"非零退出 ⇒ 红了"，而崩溃、超时、参数错都是非零 |
+| **修法** | 门禁 0 要求的红是**断言报红**（探针约定 `exit=2`）；其它退出码判为 `RED-BUT-NOT-ASSERTION(退出码 0x…，疑似崩溃)` 并计入失败 |
+
+### 92.4 KI-268（未修 · 登记）
+
+`--test-crash` 的"多数轮次子进程真的写过"判据要求 ≥70%（16 轮 ≥12），实测在 **8/16 ~ 15/16** 之间波动
+（同一天三次：8、12、15）⇒ 会偶发报红。与 KI-126 / KI-192 同族（夹具不确定性）。
+**不建议**放宽阈值（那会把"夹具空跑"一起放过）；建议改成"轮询到子进程写出第一个标记后再按偏移杀"，
+但那属于重做 A5 夹具，另立一轮。
+
+### 92.5 复核更正（上一轮报告里三条不成立，逐条撤回）
+
+| 上轮说法 | 复核结果 |
+|---|---|
+| "收起态名称不参与命中" | **错**。`FolderWindow.cpp` 的 KI-234 已把命中区改成 `layout_.widget`（块 ∪ 标签）；我 grep 的是 `labelRect`，而实现用的是 `widget` |
+| "外投影只在右下，上方/左侧完全透明" | **错（测量方法错）**。PNG 是预乘 alpha，黑色投影的 RGB 恒为 0，我第一次按亮度判 ⇒ 全 0；第二次用 `alpha>200` 取"玻璃"又只抓到高光核心（87 才是玻璃本体 alpha）。项目自身的断言（`容器上方的环带里确有暗像素 dark=3612` / `容器内逐像素不变 diff=0`）才是可信判据 |
+| "分页圆点贴底是排版缺陷" | **不是缺陷**。`docs/MacFolder-UI样式与交互-v8.md:382` 明写"区域高 18、`bottom:2`"，属规格 |
+
+### 92.6 方法教训（写给下一轮）
+
+- **像素判据在本项目很容易被玻璃高光污染**：镜面环 luma 可达 246，`min+0.7(max−min)` 的阈值会被抬到 172，
+  正确的九宫格（0.22 白）反而够不到 ⇒ 断言把"正确的画面"判红。空态这条最终改用**接线判据**才稳定。
+- 写断言前先问："这个量有没有被外层（玻璃/高光/标签）污染？" 有就换接线层。
+
+---
+
+## 93. 2026-10-30 · 配置健壮性（端到端）+ 静默降级告知（KI-269）
+
+### 93.1 六种畸形配置的端到端实测
+
+| 输入 | 结果 |
+|---|---|
+| 配置路径是**目录** | 不崩；`CreateFile` 打不开 ⇒ `Unreadable` ⇒ `Load` 返回 false ⇒ 不覆盖 |
+| **10 MB 随机字节** | 超 1 MiB 上限 ⇒ `TooLarge` ⇒ false |
+| 合法但**只读** | Load 成功；退出时写失败只记 Error（不破坏原文件） |
+| `id = "../../evil"` | 被 `IsSafeId` 拒绝（空 / `.` / `..` / 分隔符 / 盘符） |
+| **10000 条目**（486 KB） | 正常启动，日志 `条目来自配置（10000 项）` |
+| **5000 层嵌套** | 拒绝：`line 1 col 101: nesting too deep`（`Json.cpp:15` 的 `kMaxDepth = 64`），**92 ms** 内退回默认 |
+
+⚠ **方法论警告**：本轮用 `timeout` 强杀，**不能**据此证明"退出时不会覆盖原文件" —— 强杀不走退出路径。
+覆盖保护只能靠代码路径判断：`Unreadable` / `TooLarge` / `Empty` / 解析失败**四条都返回 false**，
+`main` 据此置 `allowSave = false`。该加固是 B1 复检做的（`ConfigStore.cpp:486-512`），本轮复核**成立**。
+
+### 93.2 KI-269（已修 · P2 静默降级）
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 配置损坏时只写一行 `Error` 日志，用户处在**只读降级态**（改位置/设置都不保存）却毫不知情 —— 他只会觉得"每次重启位置都变"，把这当成 bug |
+| **修法** | `AppState::configBroken` + 托盘建好后弹一次气泡：「已用默认设置启动，且本次运行不会保存任何位置/设置改动。原文件未被覆盖。请检查 `%APPDATA%\MacFolder\folders.json`」；同时记一条 Warn 便于排障 |
+| **验证** | `--config=<5000 层嵌套>` ⇒ 日志同时出现 `配置载入失败…nesting too deep` 与 `KI-269: 配置处于只读降级态，已向用户弹出气泡告知` |
+
+### 93.3 未覆盖
+
+气泡是 UI 行为，探针不建托盘 ⇒ 只能断言"代码走到了弹气泡那一行"，**无法断言气泡真的出现在屏幕上**
+（与 KI-204「托盘项 → ShowSettings 无运行时断言」同族）。要真验，得做一次人工试用。

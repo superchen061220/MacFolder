@@ -4773,14 +4773,14 @@ int RunTestWidget(const std::wstring& outDir) {
 
     widget.SetGrid(mf::GridSpec{3, 3});
     {
-      std::vector<mf::FolderWindow::Item> items;
+      std::vector<mf::FolderWindow::Item> items18;
       for (int i = 0; i < 18; ++i) {
         mf::FolderWindow::Item it;
         it.name = L"条目 " + std::to_wstring(i);
         it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
-        items.push_back(it);
+        items18.push_back(it);
       }
-      widget.SetItems(std::move(items));
+      widget.SetItems(std::move(items18));
     }
     widget.SetExpanded(true);
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
@@ -5032,9 +5032,9 @@ int RunTestWidget(const std::wstring& outDir) {
                 std::to_wstring(wr.right - wr.left) + L"x" + std::to_wstring(wr.bottom - wr.top));
       // 环带里必须真的有暗像素（投影画在窗口里，不是在窗口外）
       int dark = 0;
-      for (int y = 0; y < m; ++y) {
-        for (int x = m; x < st.w - m; ++x) {
-          const uint8_t* p = st.Px(x, y);
+      for (int yy = 0; yy < m; ++yy) {
+        for (int xx = m; xx < st.w - m; ++xx) {
+          const uint8_t* p = st.Px(xx, yy);
           if (p[3] > 0 && p[0] < 60 && p[1] < 60 && p[2] < 60) ++dark;
         }
       }

@@ -3,9 +3,12 @@
 #include <windows.h>
 #include <shlobj_core.h>   // SHCreateDirectoryExW
 
+#include <algorithm>
 #include <cstdio>
 #include <ctime>
 #include <mutex>
+#include <string>
+#include <vector>
 
 namespace mf {
 namespace {
@@ -47,11 +50,18 @@ std::wstring TodayName() {
 LogConfig Log::cfg_;
 bool Log::inited_ = false;
 
+// 定义在下方 EnsureFile 之前；这里只需前向声明（static = 本 TU 私有，不导出符号）。
+static void PruneOldLogs(const std::wstring& dirIn, const std::wstring& prefixIn,
+                         const std::wstring& currentPath);
+
 void Log::Init(const LogConfig& cfg) {
   std::lock_guard lk(g_mu);
   cfg_ = cfg;
   inited_ = true;
+  // 顺序：先 EnsureFile（确定本次要写的那份，g_path 就位）再清理 ——
+  //   这样 PruneOldLogs 能认出"当前这一份"并豁免它（否则今天的日志会被当旧文件删掉）。
   EnsureFile();
+  PruneOldLogs(cfg_.dir, cfg_.prefix, g_path);
 }
 
 void Log::Shutdown() {
@@ -102,6 +112,81 @@ void Log::Write(LogLevel lvl, std::wstring_view msg) {
     std::string u8 = Narrow(line);
     fwrite(u8.data(), 1, u8.size(), g_file);
     fflush(g_file);
+  }
+}
+
+// 2026-10-30（KI-265）：日志回收。
+//   实测成因**不是**"每天一个文件"：`_SH_DENYWR` 抢不到当日文件时会回落到
+//   `MacFolder-<日期>-p<pid>.log`（见 EnsureFile），而每跑一次门禁就是一个新 pid
+//   ⇒ 文件数线性增长且永不回收（实测 758 个 .log / 180MB，icons 才 972KB）。
+//   这里按"总字节预算 + 文件数 + 年龄"三条同时收敛：
+//     · 24MB / 40 个 / 7 天（任一超限，从最旧的开始删）；
+//     · 删除失败（别的进程正写，_SH_DENYWR 会拒 DELETE）直接跳过 —— 下次启动再说。
+void PruneOldLogs(const std::wstring& dirIn, const std::wstring& prefixIn,
+                  const std::wstring& currentPath) {
+  if (dirIn.empty()) return;
+  const std::wstring prefix = prefixIn.empty() ? L"MacFolder" : prefixIn;
+  std::wstring dir = dirIn;
+  if (dir.empty() || dir.back() != L'\\') dir += L'\\';
+
+  struct Entry {
+    std::wstring path;
+    unsigned long long size = 0;
+    FILETIME t{};
+  };
+  std::vector<Entry> all;
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW((dir + prefix + L"-*.log").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    Entry e;
+    e.path = dir + fd.cFileName;
+    e.size = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+    e.t = fd.ftLastWriteTime;
+    all.push_back(e);
+  } while (FindNextFileW(h, &fd));
+  FindClose(h);
+
+  // 新 → 旧；保留预算内最新的那批，其余删掉
+  std::sort(all.begin(), all.end(),
+            [](const Entry& a, const Entry& b) { return CompareFileTime(&a.t, &b.t) > 0; });
+
+  FILETIME nowFt{};
+  GetSystemTimeAsFileTime(&nowFt);
+  ULARGE_INTEGER now{};
+  now.LowPart = nowFt.dwLowDateTime;
+  now.HighPart = nowFt.dwHighDateTime;
+
+  constexpr unsigned long long kMaxTotal = 24ull * 1024 * 1024;
+  constexpr size_t kMaxFiles = 40;
+  constexpr long long kMaxAgeDays = 7;
+
+  // 先把"当前这一份"占一个名额：它的 mtime 可能比一堆 `-p<pid>.log` 还旧（今天还没写过内容时），
+  //   若跟着时间序处理就会被当成"最旧的"删掉 ⇒ 用户排障时"今天的日志消失了"。
+  bool hasCurrent = false;
+  for (const auto& e : all) {
+    if (!currentPath.empty() && _wcsicmp(e.path.c_str(), currentPath.c_str()) == 0) {
+      hasCurrent = true;
+      break;
+    }
+  }
+
+  unsigned long long total = 0;
+  size_t kept = hasCurrent ? 1 : 0;
+  for (size_t i = 0; i < all.size(); ++i) {
+    if (hasCurrent && _wcsicmp(all[i].path.c_str(), currentPath.c_str()) == 0) continue;
+    ULARGE_INTEGER t{};
+    t.LowPart = all[i].t.dwLowDateTime;
+    t.HighPart = all[i].t.dwHighDateTime;
+    const long long ageDays = (long long)((now.QuadPart - t.QuadPart) / 10000000ull / 86400ull);
+    const bool overBudget = (kept >= kMaxFiles) || (total + all[i].size > kMaxTotal);
+    if (overBudget || ageDays > kMaxAgeDays) {
+      DeleteFileW(all[i].path.c_str());
+      continue;
+    }
+    ++kept;
+    total += all[i].size;
   }
 }
 

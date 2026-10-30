@@ -376,6 +376,8 @@ struct Renderer::Impl {
   // D46：容器几何的**完整读回**（第一次画下的那份；见 Renderer.h 的 MorphContainerAudit）
   bool auditRectValid = false;
   float auditRect[6] = {0, 0, 0, 0, 0, 0};
+  // KI-266：本帧画出的"空位"个数（见 emptySlotDrawsForTest 的口径说明）
+  int emptySlotDraws = 0;
 
   // ---- D34 形变尺度审计（见 Renderer.h 的 MorphScaleAudit）----
   bool msValid = false;
@@ -553,6 +555,7 @@ float Renderer::NameAvailHeightPx(int cellH, int iconPx, float scale) {
 }
 
 int Renderer::morphContainerDrawsForTest() const { return impl_ ? impl_->auditDraws : -1; }
+int Renderer::emptySlotDrawsForTest() const { return impl_ ? impl_->emptySlotDraws : -1; }
 
 // D59：上一次 RenderPass 实际采用的浮点视口（空 = 该帧没走亚像素路径）
 FloatRect Renderer::viewportFForTest() const { return impl_ ? impl_->lastViewportF : FloatRect{}; }
@@ -922,6 +925,10 @@ float Renderer::LabelAlphaFor(double t) {
 bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   if (!surface) return false;
   resetMorphAuditForTest();   // 容器审计按"每帧"计（见 Renderer.h 的访问器）
+  // ⚠ 必须判空：`resetMorphAuditForTest()` 内部有 `if (!impl_) return;`，
+  //   而这里直接解引用 ⇒ 在 "Renderer 已构造但 Init 未成功/未调用" 的首帧会 AV
+  //   （实测：test-widget 等创建真实窗口的支全部 0xC0000005，纯渲染的 test-render 反而不崩）。
+  if (impl_) impl_->emptySlotDraws = 0;   // KI-266：空位计数按帧清零
   const bool hasVp = (in.viewportOverride.right > in.viewportOverride.left &&
                       in.viewportOverride.bottom > in.viewportOverride.top);
   const bool hasBlk = (in.morphBlockRect.right > in.morphBlockRect.left &&
@@ -2756,6 +2763,27 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     const float mgap = tileWpx / 24.0f;
     const float mpad = tileWpx / 12.0f;
     const int n = (int)in.items.size();
+    // ---- KI-266（2026-10-30）：0 条目的收起态**必须**有内容 --------------------
+    //   实测（桌面实拍 B1-shot-01-collapsed.png）：新建的空文件夹在桌面上是一块**空玻璃**
+    //   —— 没有图标、没有九宫格，颜色还随壁纸走（深壁纸=黑块 / 浅壁纸=白块），
+    //   用户第一眼认不出这是什么；而"新建文件夹"天然是空的，这是最常见的首次体验。
+    //   处置：画 9 个空位，几何与下面的真实微预览**完全同一套**（micro/mgap/mpad），
+    //   占位样式也沿用 getIcon 失败时的那个（0.14 白 + 4 DIP 圆角），不新造视觉语言。
+    if (n == 0) {
+      for (int i = 0; i < 9; ++i) {
+        const int col = i % 3, row = i / 3;
+        const float mx = (float)(iconRect.left - origin.left) + mpad + col * (micro + mgap);
+        const float my = (float)(iconRect.top - origin.top) +
+                         (tileH - (3.0f * micro + 2.0f * mgap)) / 2.0f + row * (micro + mgap);
+        // 0.22 而不是图标兜底的 0.14：实拍（深色壁纸 + 深色玻璃）下 0.14 几乎看不见
+        //   —— 兜底方块上面通常还压着图标/文字，空位则是**唯一的**内容，必须自成形状。
+        brush->SetColor(Rgba(255, 255, 255, 0.22f));
+        rt->FillRoundedRectangle(
+            D2D1::RoundedRect(RectF(mx, my, mx + micro, my + micro), 4.0f * scale, 4.0f * scale),
+            brush.Get());
+        ++impl_->emptySlotDraws;   // KI-266：接线层证据（本帧真画了几个）
+      }
+    } else
     for (int i = 0; i < 9 && i < n; ++i) {
       const int col = i % 3, row = i / 3;
       const float mx = (float)(iconRect.left - origin.left) + mpad + col * (micro + mgap);

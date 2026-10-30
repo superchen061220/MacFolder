@@ -80,6 +80,12 @@ int RunTestApp(const std::wstring& outDir, bool injectBreak = false);
 //   每次之后 Load 配置：必须解析成功、字段完整、无 `.tmp` 残留。
 int RunTestCrash(const std::wstring& outDir, bool injectBreak = false);
 
+// --test-crashdump=<目录>：KI-263 的守护 —— 崩溃时**真的**产出可用的 minidump。
+//   做法：本进程设 `MF_CRASH_DUMP_DIR=<目录>`，再 spawn 自己 `--crash-test`（子进程继承环境），
+//   等它异常退出后检查 ① 退出码 = 0xC0000005 ② 目录里出现 .dmp ③ 文件头 = "MDMP" 且大小合理。
+//   为什么必须 spawn 子进程：崩溃不可在同进程内断言（进程没了）。
+int RunTestCrashDump(const std::wstring& outDir);
+
 // --save-loop=<目录>：A5 的子进程模式（无限原子写，等父进程强杀）。
 int RunSaveLoop(const std::wstring& dir);
 
