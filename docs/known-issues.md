@@ -3281,3 +3281,49 @@ PATH 里要带 `bin\10.0.26100.0\x64` 供 `rc.exe`），用 VS 自带
 
 气泡是 UI 行为，探针不建托盘 ⇒ 只能断言"代码走到了弹气泡那一行"，**无法断言气泡真的出现在屏幕上**
 （与 KI-204「托盘项 → ShowSettings 无运行时断言」同族）。要真验，得做一次人工试用。
+
+---
+
+## 94. 2026-10-30 · 项目结构审查
+
+### 94.1 分层矩阵（实测，行 = 谁 include，列 = 被依赖层）
+
+| 层 | 依赖 | 评价 |
+|---|---|---|
+| `common` | 无上层 | ✅ 干净：工具/日志/JSON/DPI，零上层依赖 |
+| `config` | common | ✅ |
+| `shell` | common | ✅ 图标/快捷方式/桌面格口 |
+| `b5` | common, config | ✅ 拖放/撤销/排序 |
+| `capture` | common | ✅ 抓帧服务 |
+| `app` | common | ✅ 托盘/自启/单实例 |
+| `ui` | b5, capture, common, config, shell, ui | ✅（原来是 b5/capture/common/config/**probe**/shell/ui，已修） |
+| `probe` | 全部 | ✅ 探针本来就该能看穿一切 |
+
+- **无循环依赖**；`common` 是唯一"无上层依赖"的底座。
+- **无死头文件**：所有 `.h` 扇入 ≥ 1。
+- **探针之间低耦合**：probe 只有 6 个 `.h` 对 24 个 `.cpp`，共享面基本只有 `Probes.h`（扇入 17）。
+
+### 94.2 KI-270（已修 · P3 层次倒置 + 临时代码残留）
+
+`src/ui/FolderWindow.cpp:6` 有一行 `#include "probe/ShotCapture.h"   // G4 临时：玻璃位图落盘`，
+但**文件里没有任何使用**（grep 只命中这一行）。这是 `ui → probe` 的唯一一条依赖。
+删掉后全量重编 **0 warning**，门禁 927 全绿。
+
+### 94.3 结构性问题（未修，需决策）
+
+| # | 项 | 实测数据 | 影响 |
+|---|---|---|---|
+| 1 | **测试代码与产品同体** | `file(GLOB_RECURSE src/*.cpp)` 全包；`probe` **16236 行 = 42%**；exe **1.6 MB**，二进制里实搜到 `test-widget`(6 处 UTF-16)、`probe-glass-snapshot`(2)、`RunTestWidget`(12) | 包体与编译时间；**产品暴露全部 `--test-*` 入口**。拆分代价大：72 个 `*ForTest` 钩子得变成接口 |
+| 2 | 单文件过大 | `ProbeWidget.cpp` **5099** / `FolderWindow.cpp` **3217** / `Renderer.cpp` **2982** / `ProbeRender.cpp` 1693；`FolderWindow.h` 1051 行、**324 个声明**（含 72 个 ForTest） | 阅读/改动成本；改类成员就必须 `--clean-first` 全量重编 |
+| 3 | `tools/recheck` 堆积 | **117 个文件**（59 ps1 / 36 py / 15 cpp / 5 cmd），其中 **18 个 `d*-gate-proof.ps1`** 是一次性历史证明 | 新人无法判断哪些还有效；与 `run-gate.ps1` 的关系不直观 |
+| 4 | **破坏性脚本无异常还原** | `d46-gate-proof.ps1` 会改 `Renderer.cpp` 注入 `if (false && …)`，还原是**线性执行**（全文 `finally` 0 处），中断/异常即留**破坏态** | 误跑或中途取消会污染工作区；若当时有未提交改动，可能被覆盖（KI-170/171 同族） |
+| 5 | 命名与职责不符 | `app/`（563 行）实为系统集成（托盘/自启/单实例）；真正的应用编排在 `main.cpp`（**1089 行**）；`b5/` 是**批次名**不是领域名（拖放/撤销/排序） | 定位成本；新人按名字找不到"应用层" |
+
+### 94.4 建议（按性价比排序）
+
+1. **给 `d*-gate-proof.ps1` 抽 `tools/recheck/_guard.ps1`**：启动断言 `git status --porcelain` 为空 +
+   `try/finally` 还原 + 失败时打印 `git checkout -- <file>` 的恢复命令。成本低，直接消除"破坏态残留"。
+2. **清理 `tools/recheck`**：已闭环的一次性脚本移 `archive/`。零风险。
+3. **probe 与产品分离**（`#ifdef MF_WITH_PROBES` 或第二 target）：收益最大、代价也最大（72 个钩子要暴露），
+   建议单独一批。
+4. **`main.cpp` 拆出 `app/App.cpp`**（AppState + 消息循环 + 指令分发）：与 3 一起做更划算。

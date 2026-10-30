@@ -3,7 +3,6 @@
 #include "shell/ProcessWatcher.h"
 #include <d3d11.h>   // G4：背板上传/玻璃 RTV
 #include "ui/GlassShader.h"
-#include "probe/ShotCapture.h"   // G4 临时：玻璃位图落盘
 #include "ui/GlassShader.h"   // PlateSpec / ParamsFromLook
 
 #include "capture/CaptureService.h"
