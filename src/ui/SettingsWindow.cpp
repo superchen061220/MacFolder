@@ -591,7 +591,7 @@ void SettingsWindow::EndSliderDrag() {
   }
 }
 
-bool SettingsWindow::KeyDownForTest(UINT vk) {
+bool SettingsWindow::HandleKeyDown(UINT vk) {
   if (!visible_) return false;
   if (recording_) {
     if (vk == VK_ESCAPE) {
@@ -1046,7 +1046,7 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
       return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
-      if (self->KeyDownForTest((UINT)wp)) return 0;
+      if (self->HandleKeyDown((UINT)wp)) return 0;
       break;
     case WM_PAINT: {
       PAINTSTRUCT ps{};

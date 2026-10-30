@@ -196,7 +196,10 @@ class FolderWindow {
   //   展开/收起动画中 = AnimatedWidgetRect(当前进度)（Renderer 正是按它填圆角的）；
   //   静止态 = layout_.panel（与 Renderer 的 containerRect 同源）。
   //   "面板外"一词的定义必须与"看到的玻璃"一致，所以夹具取这个值，不自己推。
-  RECT DrawGlassRectForTest() const {
+  // ⚠ KI-273（2026-10-30）：本函数**产品路径在用**（RebuildPanelShape 拿它算
+  //   "内部 = 面板 ∩ 窗口"），不是测试专用 —— 名字里已经去掉 ForTest，
+  //   清理测试代码时不要删它。
+  RECT GlassRect() const {
     if (anim_.running() && (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
       return AnimatedWidgetRect(anim_.progress());
     }
@@ -217,7 +220,7 @@ class FolderWindow {
     int k;
   };
   HitTrace HitTraceForTest(POINT ptScreen) const {
-    HitTrace t = {rect(), DrawGlassRectForTest(), false, false, 0, RECT{}, 0};
+    HitTrace t = {rect(), GlassRect(), false, false, 0, RECT{}, 0};
     t.onGlass = panelShape_.contains(ptScreen);
     t.shapeActive = panelShape_.active;
     t.radPx = panelShape_.rx;

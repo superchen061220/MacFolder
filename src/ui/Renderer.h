@@ -302,7 +302,9 @@ class Renderer {
   //     `draws` 保留：它是"容器绘制调用真的发生了"的接线层证据，与像素判据互补。
   //   语义：draws = 本帧画了几个容器；形变期正确形态 = draws ≥ 1。
   int morphContainerDrawsForTest() const;
-  void resetMorphAuditForTest();
+  // ⚠ KI-273（2026-10-30）：**产品每帧都会调用**（Renderer::Render 开头重置审计），
+  //   不是测试专用 —— 名字里已去掉 ForTest。删掉它会让 morphContainerAudit 跨帧累积。
+  void ResetFrameAudit();
   // ---- KI-266（2026-10-30）：收起态"空位"实际画了几个 ----
   //   为什么用接线判据而不是像素判据：实测像素判据在本项目**不可靠** ——
   //   "块内亮像素占比"被玻璃镜面环（luma 246）污染，阈值永远被抬到 172，

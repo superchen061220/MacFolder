@@ -1966,7 +1966,7 @@ void FolderWindow::BuildHitTable() {
 void FolderWindow::RebuildPanelShape() {
   panelShape_.active = false;
   if (!hwnd_) return;
-  RECT pr = DrawGlassRectForTest();
+  RECT pr = GlassRect();
   if (pr.right <= pr.left || pr.bottom <= pr.top) return;   // 面板无效 ⇒ 回落窗口矩形口径
   // 内部 = 面板矩形 ∩ 窗口矩形（面板被工作区 clamp 推开时，窗口内的面板部分才是内部）
   const RECT win = rect();

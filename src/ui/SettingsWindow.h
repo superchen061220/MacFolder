@@ -94,7 +94,7 @@ class SettingsWindow {
   // 行内可点的"子控件"命中（px 客户坐标）：返回 0=行本身（分段/开关/滑块轨道）、
   //   1=行尾按钮（录制 / 打开目录）。滑块按 x 直接换算。
   bool ClickAt(POINT ptClient);
-  bool KeyDownForTest(UINT vk);   // 产品键盘路径（Esc / Tab / Space / Enter）
+  bool HandleKeyDown(UINT vk);   // 产品键盘路径（Esc / Tab / Space / Enter）
 
   // 夹具/证据：把面板**按当前值渲染**并存成 PNG（预乘 BGRA → 直通 alpha）。
   //   为什么不截屏：附录 C.2 红线①禁止产品写屏幕像素；这里渲的是自己的位图，

@@ -715,7 +715,7 @@ int RunTestWidget(const std::wstring& outDir) {
   //   ⇒ 以后改这里，先确认产品的"内部"定义，不要靠调坐标去凑判定表。
   POINT pGap{};
   {
-    const RECT gl = widget.DrawGlassRectForTest();
+    const RECT gl = widget.GlassRect();
     pGap = POINT{gl.left + 2, gl.top + 2};   // 面板左上角内侧：矩形内、不在任何条目格里
   }
   POINT pOutside{widget.rect().right + 200, widget.rect().bottom + 200};
@@ -2591,7 +2591,7 @@ int RunTestWidget(const std::wstring& outDir) {
         widget.SetExpanded(true);
         while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
 
-        const RECT lpanel = widget.DrawGlassRectForTest();
+        const RECT lpanel = widget.GlassRect();
         const RECT wr = widget.rect();
         const int lw = lpanel.right - lpanel.left;
         const int lh = lpanel.bottom - lpanel.top;
@@ -2659,7 +2659,7 @@ int RunTestWidget(const std::wstring& outDir) {
         {
           reExpand();
           // ⚠ 用**当前**面板矩形重取（上面的 reExpand 会重排；别用块作用域外那份 lpanel）
-          const RECT lp3 = widget.DrawGlassRectForTest();
+          const RECT lp3 = widget.GlassRect();
           const RECT wr3 = widget.rect();
           // 四角内侧 2px：这些像素在圆角外侧，但按"内部=完整矩形"仍必须算内部
           const POINT corners[4] = {{lp3.left + 2, lp3.top + 2},
@@ -3684,7 +3684,7 @@ int RunTestWidget(const std::wstring& outDir) {
       std::wstring trace;
       for (int k = 1; k <= 50; ++k) {
         const double p = k / 50.0;
-        widget.rendererForTest().resetMorphAuditForTest();   // 每帧先清审计，确保读到的是本帧
+        widget.rendererForTest().ResetFrameAudit();   // 每帧先清审计，确保读到的是本帧
         RenderSurface f;
         if (!widget.RenderToSurface(p, &f)) continue;
         ++samples;
@@ -3741,7 +3741,7 @@ int RunTestWidget(const std::wstring& outDir) {
         int wl = 0, wt = 0, wr = 0, wb = 0, ww = 0, wh = 0;
         for (int k = 1; k <= 50; ++k) {
           const double p = k / 50.0;
-          widget.rendererForTest().resetMorphAuditForTest();
+          widget.rendererForTest().ResetFrameAudit();
           RenderSurface f;
           if (!widget.RenderToSurface(p, &f)) continue;
           const auto ca = widget.rendererForTest().morphContainerAuditForTest();
@@ -3785,7 +3785,7 @@ int RunTestWidget(const std::wstring& outDir) {
         RenderSurface f;
         for (int k = 0; k <= 100; ++k) {
           const double p = k / 100.0;
-          widget.rendererForTest().resetMorphAuditForTest();
+          widget.rendererForTest().ResetFrameAudit();
           if (!widget.RenderToSurface(p, &f)) continue;
           const auto ca = widget.rendererForTest().morphContainerAuditForTest();
           if (!ca.valid) continue;
@@ -3876,7 +3876,7 @@ int RunTestWidget(const std::wstring& outDir) {
         int nF = 0;
         for (int k = 1; k <= 50; ++k) {
           const double p = k / 50.0;
-          widget.rendererForTest().resetMorphAuditForTest();
+          widget.rendererForTest().ResetFrameAudit();
           RenderSurface f;
           if (!widget.RenderToSurface(p, &f)) continue;
           ++nF;
@@ -4221,14 +4221,14 @@ int RunTestWidget(const std::wstring& outDir) {
       //   ⇒ 这里直接读**两条路径各自的容器审计矩形**来判定，不再靠足迹反推。
       {
         widget.SetGrowAnimForTest(true);
-        widget.rendererForTest().resetMorphAuditForTest();
+        widget.rendererForTest().ResetFrameAudit();
         RenderSurface fA;
         const bool okA = widget.RenderToSurface(0.03, &fA);     // 形变路径收起端
         const auto caA = widget.rendererForTest().morphContainerAuditForTest();
         widget.SetGrowAnimForTest(false);
         widget.SetExpanded(false);
         while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
-        widget.rendererForTest().resetMorphAuditForTest();
+        widget.rendererForTest().ResetFrameAudit();
         RenderSurface fB;
         const bool okB = widget.RenderToSurface(1.0, &fB);      // 静止收起态
         const auto caB = widget.rendererForTest().morphContainerAuditForTest();

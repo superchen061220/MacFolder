@@ -422,7 +422,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
   {
     win.ShowAt(anchor, work, 96);
     const bool visibleBefore = win.visible();
-    const bool handled = win.KeyDownForTest(VK_ESCAPE);
+    const bool handled = win.HandleKeyDown(VK_ESCAPE);
     Check(L"A24 Esc 关闭面板", visibleBefore && handled && !win.visible());
   }
 

@@ -583,7 +583,7 @@ void Renderer::resetMorphScaleAuditForTest() {
   impl_->msContentScale = 0.0f;
   impl_->msFrameAspect = 0.0f;
 }
-void Renderer::resetMorphAuditForTest() {
+void Renderer::ResetFrameAudit() {
   if (!impl_) return;
   impl_->auditDraws = 0;
   impl_->auditRectValid = false;
@@ -924,8 +924,8 @@ float Renderer::LabelAlphaFor(double t) {
 
 bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   if (!surface) return false;
-  resetMorphAuditForTest();   // 容器审计按"每帧"计（见 Renderer.h 的访问器）
-  // ⚠ 必须判空：`resetMorphAuditForTest()` 内部有 `if (!impl_) return;`，
+  ResetFrameAudit();   // 容器审计按"每帧"计（见 Renderer.h 的访问器）
+  // ⚠ 必须判空：`ResetFrameAudit()` 内部有 `if (!impl_) return;`，
   //   而这里直接解引用 ⇒ 在 "Renderer 已构造但 Init 未成功/未调用" 的首帧会 AV
   //   （实测：test-widget 等创建真实窗口的支全部 0xC0000005，纯渲染的 test-render 反而不崩）。
   if (impl_) impl_->emptySlotDraws = 0;   // KI-266：空位计数按帧清零
