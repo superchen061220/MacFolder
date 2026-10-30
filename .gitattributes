@@ -6,6 +6,13 @@
 # PowerShell 脚本（Windows 原生，UTF-8 with BOM）
 *.ps1   text eol=crlf
 
+# Windows 批处理（2026-10-30 补）
+#   cmd.exe 的 goto/标签对行尾敏感；此前 .cmd 只落到 `* text=auto`，
+#   本机是靠 core.autocrlf=true 才拿到 CRLF 工作区。别人 clone（autocrlf=false）
+#   会得到 LF 批处理 ⇒ 构建脚本可能"神秘失败"。与 .ps1 同口径钉死。
+*.cmd   text eol=crlf
+*.bat   text eol=crlf
+
 # Web 与文档类（LF）
 *.html  text eol=lf
 *.css   text eol=lf
