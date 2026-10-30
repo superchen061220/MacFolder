@@ -1,5 +1,9 @@
 # 换行与二进制属性锁定（防跨环境 autocrlf 产生整文件 diff）
 
+# 本文件自身必须钉 LF：否则 core.autocrlf=true 的机器每次 checkout 都把它转成 CRLF，
+# git 又认为"改过" ⇒ 反复产生整文件 diff（本文件存在的意义就是防这个）。
+.gitattributes text eol=lf
+
 # 自动检测文本文件并统一换行
 * text=auto
 
