@@ -14,6 +14,12 @@
 
 namespace mf {
 
+// 2026-11-01（KI-287）：产品图标的资源 id。
+//   ⚠ 与 `assets/MacFolder.rc` 里的 `101 ICON "app.ico"` **必须一致** —— 两处各存一份是刻意的：
+//     rc.exe 不吃 C++ 头，C++ 也不吃 .rc 里的 #define。`--test-app` 有一条断言直接
+//     `LoadIconW(101)` 非空：忘了把 .rc 编进构建时它会立刻红（资源接线最容易"看着对但不生效"）。
+constexpr int kAppIconResourceId = 101;
+
 class TrayHost {
  public:
   // 返回 false 表示加托盘图标失败（不影响主流程，附录 C.2 红线 7 的精神）

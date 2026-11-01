@@ -3484,3 +3484,104 @@ tools\build-b1.cmd slim     :: 瘦身（发布用，不带 --test-*/--probe-*）
 | **根因** | 判据预算是 `0.5% × 2s = 10ms` CPU —— 紧到一个系统抖动就超。连续跑 12 支门禁后再测尤其容易命中 |
 | **修法** | 改**取 3 次 2s 的最小值**（`ProbeCapture.cpp`）。"服务真的没释放 duplication" 时三次都会高 ⇒ 取最小值不会放走真问题 |
 | **验证** | 单跑 `0.00%` 通过；全量门禁 **927 项 ALL GREEN**（`c10b-20261030-2149.log`） |
+
+---
+
+## 98. 2026-11-01 · 全量审查轮（KI-276 ~ KI-280）
+
+### 98.1 KI-276（P1，已修）：第 2 页起"格号 → 条目下标"用错容量
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 条目数超过一页（3×3 ⇒ >9）时，第 2 页的**单击启动 / 右键菜单 / 拖出 / 拖入插入位 / 内部排序**全部作用在错误条目上；拖入的文件还会插到第 1 页的对应位置 |
+| **根因** | `LayoutResult.itemsOnPage` 是**本页实际条目数**（最后一页会小于容量：12 项 / 3×3 ⇒ 第 2 页只有 3），而三处换算都把当"每页容量"用：`CellToItemIndex`、`AcceptDropFiles`、`CommitInternalDrag`。第 1 页时 `itemsOnPage == perPage` ⇒ **既有断言全绿**，缺陷活了整个 B5 批次 |
+| **修法** | 三处统一改 `layout_.perPage`（= `cols*rows`，LayoutEngine 的权威容量）；`AcceptDropFiles` 的插入位仍按"页内缝隙 + `currentPage_*perPage`"换算 |
+| **验证** | `--test-drop` 新增 4 条（12 项分两页 / 页内插入位 0 / 落在全局第 `perPage` 项 / 第 2 页首格 `lastLaunchedItemIndex == perPage`），38 → **42 项**全绿 |
+
+### 98.2 KI-277（P1，已修）：设置面板"点文字即改写"，且隐藏后拖动状态残留
+
+| 项 | 内容 |
+|---|---|
+| **现象** | ① 点滑块/分段行**左侧的标签文字**（绘制上不是控件）⇒ 值被写成 0（主题变深色、玻璃强度变 0）并**立即落盘**；② 拖滑块时按 Esc / Alt+Tab / 点别处 ⇒ 下次打开面板鼠标划过那行即改设置 |
+| **根因** | `ActivateRow` 对 Slider/Segment 没有控件左界（负值被 `clamp(0,100)` 吃成 0）；`Hide()` 只清 `recording_`，不清 `draggingRow_` 也不 `ReleaseCapture`，且没有 `WM_CAPTURECHANGED` 处理 ⇒ `WM_LBUTTONUP` 永远回不来 |
+| **修法** | `ActivateRow` 加"点在控件区内才改值"；`Hide()` / `ShowAt()` 调 `EndSliderDrag()`；补 `WM_CAPTURECHANGED` |
+| **验证** | `--test-settings` 新增 2 条（标签区点击必须落在行内、但值不变），71 → **73 项**全绿 |
+
+### 98.3 KI-278（P1，已修）：`--dcomp` GPU 玻璃把屏幕矩形当缓冲尺寸
+
+| 项 | 内容 |
+|---|---|
+| **现象** | `--dcomp` + 展开态 + 已有背板时堆越界读（AV 或上传垃圾纹理） |
+| **根因** | `RenderGpuGlassFrame` 用 `backdropRect`（屏幕坐标，全尺寸）算 `bw/bh/stride`，而 `backdropCur_` 是**降过半分辨率**的缓冲（`DesktopBackdrop` 的 `Downscale2`）⇒ `RenderToCpu` 按 4 倍宽度逐行读。`FolderWindow.h` 早已把这个坑写成契约（"用 screenRect 算 w/stride ⇒ 越界读"），GPU 分支原样重犯 |
+| **修法** | 尺寸与缓冲在**同一个锁**内取出（用 `backdropW_/backdropH_`）；加"缓冲字节数 ≥ bw×bh×4"自检，不足则本帧跳过；`GpuGlass::RenderToCpu` 补 `bstride >= bw*4` 校验 |
+| **验证** | 构建通过；`--probe-gpu-glass` 与 `--test-material`（39 项）未受影响 |
+
+### 98.4 KI-279（P1，已修）：撤销"拖出（复制）"在落点未知时只产生错误提示
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 拖出复制后按 Ctrl+Z，提示"原目标已不在，只恢复了面板引用（文件需重新拖入）"——而文件根本没动过、条目也一直在；该记录被消耗，无法再试 |
+| **根因** | `DoDragDrop` 不回报落点 ⇒ `rec.destPath` 恒空 ⇒ `PlanDragOutUndo(destExists=false)` 走 `DestGone` 分支。而这条记录**没有任何可执行动作**（删不掉副本、也搬不回来），`UndoPlan::outcome` 又没有消费方，于是"假动作 + 反事实文案 + 弹栈"三件事一起发生 |
+| **修法** | copy/link 且落点未知时**不压栈**（撤销链上不留假动作），只记日志与 toast。move 语义不变（仍还原引用并明说"原目标已不在"） |
+| **验证** | `--test-undo` 23 项全绿（用例②'目标已删'与③'copy 删副本'的语义均未改变） |
+
+### 98.5 KI-280（P2，已修）：默认路径上的五处健壮性缺口
+
+| 缺口 | 修法 |
+|---|---|
+| `Renderer::EndDraw` 失败只 log、不重建 RT ⇒ 之后每帧持续失败、画面永久空白 | 失败即 `rt/target.Reset()` + `cachedW/H = 0`，下一帧走重建分支 |
+| `DpiForWindow` 直接返回 `GetDpiForWindow` 的 0（销毁中的 HWND） ⇒ `dpi_=0` 使几何变 NaN/0 | 0 统一收敛到 96 |
+| `PromptText` 模态循环取到 `WM_QUIT` 就退出且不转发 ⇒ 主循环收不到、程序退不掉 | 记录 `gotQuit` 并在返回前 `PostQuitMessage` |
+| 托盘 `NIM_ADD` 失败被静默忽略（用户唯一图形入口消失） | 显式 `Log::Error` 并说明剩余退出路径 |
+| 新建文件夹用 `(r.left+80, r.top+80)` 直接定位 ⇒ 贴右下角时窗口落在屏幕外 | 走 `MoveTo`（复用 `SnapThenClamp`，与拖动/载入同一口径） |
+| 命名管道未拒绝远程客户端 | `PIPE_REJECT_REMOTE_CLIENTS` |
+| 设置面板无 `WM_DPICHANGED`（KI-260 的尾） | 补该分支：按新 dpi 重建字号 + 重排 + 跟随系统建议位置 |
+
+### 98.6 本轮门禁
+
+`render 179 / widget 319 / layout 80 / config 68 / app 64 / crash 19 / crashdump 3 / settings 75 /
+drop 42 / undo 23 / material 39 / capture 34` = **945 项 ALL GREEN**（`run-gate.ps1` 的 `Expect`
+已同步：widget 316→319、app 57→64、settings 71→75、drop 38→42）。
+
+### 98.7 第二轮（KI-281 ~ KI-284）：命令行 · 热键 · 缓存上界 · 抓帧一次 · 落盘节流
+
+| 编号 | 现象 | 根因 | 修法 / 验证 |
+|---|---|---|---|
+| **KI-281** | `--config="C:\a b\f.json"` 解析成两个 token（值变成 `"C:\a`）；`Ctrl+F1xyz`、`Ctrl+Ctrl+A` 被当成合法热键并规范化写回配置 | `CmdLine::Tokenize` 只在 token **以引号开头**时剥引号；`KeyFromName` 用 `_wtoi` 做**前缀**解析，`ParseHotkey` 对重复修饰键只做 `|=`（幂等） | 分词改成"引号只做分组、不保留"的统一扫描；F 键用 `wcstol` 要求**整段消费**；重复修饰键直接拒绝。`--test-app` 57 → 63（3 行非法热键 + 3 条分词断言） |
+| **KI-282** | 长时间浏览多个文件夹后图标位图无界累积（120dpi ≈36KB/张，3000 项 ≈100MB），击穿 40MB 工作集预算 | `iconCache` 只在 DPI 换档 / `Shutdown` 清空，无上限（同文件 `textLayoutCache` 早有 512 上限） | `iconCache` / `iconFailRetryAt` 各加 512 上限，超限整体清空（代价 = 当前可见的 9~20 张重解码）。**未加断言**：要构造 512 次不同路径解码，成本高于收益；靠 `render` 179 项回归守护 |
+| **KI-283** | 每次刷新桌面快照抓**两遍**整屏 `PrintWindow`（自述单次 40–55ms），冷启动 441ms 里近一半是重复功 | `FindDesktopHostWindow` 为判"非黑"抓一张，返回后 `CaptureDesktopHost` 对同一 HWND 再抓一张 | 抽出 `FindHostInternal` 把选中的那张**带出来**复用；探针路径传 nullptr，行为逐值不变。`--test-app` 63 项全绿（含背板落位断言） |
+| **KI-284** | 拖滑块时每变 1 个整数就 `onChanged → SaveAtomic`（写临时文件 + ReplaceFile + Flush），一次拖动最多 100 次落盘 + 100 次全量重绘，全在 `WM_MOUSEMOVE` 里同步做 | `SetValue` 内部无条件提交，没有"预览 / 提交"两态 | 加 `commit` / `force` 两态：拖动中只改内存 + 重绘，`EndSliderDrag` 用 `FieldNameForRow` 统一提交一次（字段名走一处映射，不依赖 switch 里的局部变量）。`--test-settings` 73 → 75（拖动中不落盘 / 松手一次且值生效） |
+
+### 98.8 第三轮（KI-285）：应用清单与版本信息
+
+| 项 | 内容 |
+|---|---|
+| **现象** | exe 无清单：DPI 感知靠 `wWinMain` 里事后调用（进程首帧仍可能按 96dpi 起）；无 `longPathAware`（owned 目录 + 长文件名的 >260 路径走不到长路径 API）；无 `supportedOS`；"属性 → 详细信息"里没有产品名/版本 |
+| **修法** | 新增 `assets/MacFolder.manifest`（PerMonitorV2 + longPathAware + supportedOS Win10/Win8.1）与 `assets/MacFolder.rc`（`RT_MANIFEST` 嵌入 + `VERSIONINFO`，UTF-8 + `#pragma code_page(65001)`）；`CMakeLists.txt` 在 MSVC 下把 `.rc` 加进 target 并 `/MANIFEST:NO`（避免链接器再生成一份默认清单） |
+| **验证** | 构建通过（`rc.exe` 正常）；`Get-Item ... .VersionInfo` 读出 ProductName=MacFolder / FileDescription / 0.1.0.0；exe 字节里能检出 `PerMonitorV2` 与 `longPathAware` |
+| **未做** | 见 §98.10（产品图标已补） |
+
+同时修掉 `ShowAbout` 里写死的「版本 0.1.0（B6 构建）」——项目早已过 B6，版本号权威来源改为 exe 的 VERSIONINFO。
+
+### 98.9 夹具校准（KI-286）：A5 强杀门禁在批量负载下"空跑"误判
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 单跑 `--test-crash` 恒绿（12~13/16 轮写成），**连跑 12 支时偶发报红**：`A5 多数轮次子进程真的写过 10/16`，最差 8/16（阈值 70% ⇒ 需 ≥12） |
+| **根因** | 杀点前的固定宽限 `graceMs=90` 只覆盖"启动 + 首次写"。而首次写是 600 项序列化 + `FlushFileBuffers` + `ReplaceFile`；前面的门禁刚把磁盘缓存冲掉 / 杀软过滤驱动介入时，Flush 要上百毫秒 ⇒ 子进程还没进写循环就被杀，"零丢失"验的是一个没在写的进程 |
+| **为什么不改成"轮询到 crash-N 再杀"** | 那正是 §60（KI-201）否定的做法：系统性偏向"刚写完"，对"非原子写"几乎无敏感度（当时实测 3/3 假绿） |
+| **修法** | `graceMs` 90 → **400**（实测 14~16/16 写成）。杀点仍是"固定宽限 + 递增偏移（10 + (i·11+7)%140）"，**不读文件、不与写完成对齐** ⇒ 相位覆盖不变 |
+| **验证** | 单跑 14/16；连跑 12 支 **944 项 ALL GREEN**（`test-crash 19/0`） |
+
+> 教训归档：这类"概率性夹具"的红有两种，必须分开看 —— **产品侧断言红**（配置真的坏了）vs **夹具自检红**（子进程没进被测状态）。后者应当调"进入被测状态的条件"，不是调断言阈值；而调条件时必须确认"杀点仍扫过写周期"，否则会把敏感度一起调没。
+
+### 98.10 产品图标（KI-287）
+
+| 项 | 内容 |
+|---|---|
+| **现象** | 托盘一直是 `LoadIconW(nullptr, IDI_APPLICATION)` —— 系统通用"未知程序"图标，与产品形态完全无关；exe 也没有任何 ICON 资源（任务栏/快捷方式/资源管理器里同样没有标识） |
+| **修法** | 新增 `assets/app.ico`（6 档 32bpp DIB：16/20/24/32/48/64；蓝色圆角玻璃块 + 白色文件夹，3× 超采样抗锯齿）；`.rc` 加 `101 ICON "app.ico"`；`TrayHost.h` 定义 `kAppIconResourceId = 101`；`main.cpp` 用 `LoadImageW(..., IMAGE_ICON, SM_CXSMICON, SM_CYSMICON)` 取图标传入 `TrayHost::Create`（失败回落系统图标并记 Warn） |
+| **为什么 id 存两份** | `rc.exe` 不吃 C++ 头，C++ 也不吃 `.rc` 的 `#define`。两处各一份 + **运行时断言**（`--test-app` 直接 `LoadImageW(101)` 非空）是这里唯一可靠的闭环 —— 资源接线最容易"看着对但不生效"（`.rc` 没进 target / id 不一致 / ico 缺失），而症状只是"显示了一个通用图标"，没人会当 bug 报 |
+| **验证** | `--test-app` 63 → **64**（新增"产品图标资源已编入"），全量 **945 项 ALL GREEN**；导出的 64px / 16px 预览确认形状可辨、边缘无黑边 |
+
+> 图标是**代码生成的占位资产**（生成脚本口径写在提交说明里）。要换成设计稿时只要替换 `assets/app.ico`（保持 32bpp DIB 多尺寸），代码与断言都不用动。

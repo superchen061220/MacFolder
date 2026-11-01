@@ -48,11 +48,16 @@ bool KeyFromName(const std::wstring& raw, UINT* vk, std::wstring* canon) {
     }
   }
   // F1–F24
+  //   ⚠ 2026-11-01：必须**整段**都是数字。修前用 `_wtoi(upper+1)` 做前缀解析，
+  //   `Ctrl+F1xyz` / `Ctrl+F2.5` 都会被"成功"解析成 F1/F2 并规范化写回配置 ——
+  //   违反本文件头写的"解析失败就 ok=false，不猜、不部分接受"。
   if (upper.size() >= 2 && upper[0] == L'F') {
-    const int n = _wtoi(upper.c_str() + 1);
-    if (n >= 1 && n <= 24) {
+    const wchar_t* num = upper.c_str() + 1;
+    wchar_t* endp = nullptr;
+    const long n = wcstol(num, &endp, 10);
+    if (endp && *endp == L'\0' && n >= 1 && n <= 24) {
       *vk = (UINT)(VK_F1 + n - 1);
-      *canon = L"F" + std::to_wstring(n);
+      *canon = L"F" + std::to_wstring((int)n);
       return true;
     }
   }
@@ -94,19 +99,27 @@ HotkeySpec ParseHotkey(std::wstring_view text) {
   for (size_t i = 0; i < parts.size(); ++i) {
     const std::wstring low = ToLower(parts[i]);
     const bool isLast = (i + 1 == parts.size());
+    // 2026-11-01：重复修饰键拒绝（`Ctrl+Ctrl+A` 修前被接受，mods 幂等 ⇒ 静默吞掉一个错字）
+    UINT modBit = 0;
     if (low == L"ctrl" || low == L"control") {
       if (isLast) return out;
-      out.mods |= MOD_CONTROL;
+      modBit = MOD_CONTROL;
     } else if (low == L"alt") {
       if (isLast) return out;
-      out.mods |= MOD_ALT;
+      modBit = MOD_ALT;
     } else if (low == L"shift") {
       if (isLast) return out;
-      out.mods |= MOD_SHIFT;
+      modBit = MOD_SHIFT;
     } else if (low == L"win") {
       if (isLast) return out;
-      out.mods |= MOD_WIN;
-    } else {
+      modBit = MOD_WIN;
+    }
+    if (modBit) {
+      if (out.mods & modBit) return out;   // 同一个修饰键出现两次 ⇒ 拒绝，不猜
+      out.mods |= modBit;
+      continue;
+    }
+    {
       if (!isLast) return out;   // 主键必须在最后
       if (!KeyFromName(parts[i], &out.vk, &canonKey)) return out;
     }

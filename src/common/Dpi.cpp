@@ -35,7 +35,13 @@ UINT DpiForWindow(HWND hwnd) {
   if (hwnd) {
     using Fn = UINT(WINAPI*)(HWND);
     static Fn fn = reinterpret_cast<Fn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
-    if (fn) return fn(hwnd);
+    // 2026-11-01：`GetDpiForWindow` 对**正在销毁/已失效**的 HWND 返回 0（不是 96）。
+    //   直接把它传出去会让 `dpi_ = 0`，下游 `panel.l / (dpi/96)` 得 inf/NaN、`Scale()`
+    //   把全部几何压成 0（窗口变 0×0 或整块不可见）。这里统一收敛到 96。
+    if (fn) {
+      const UINT dpi = fn(hwnd);
+      return dpi ? dpi : 96;
+    }
   }
   return 96;
 }

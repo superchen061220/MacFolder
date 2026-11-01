@@ -136,6 +136,9 @@ class FolderWindow {
   //   再传整份 ConfigStore 会让两个窗口互相覆盖位置）。
   void SavePosition(FolderConfig* folder) const;
   void RestorePosition(const FolderConfig& folder);
+  // 2026-11-01：把窗口移到屏幕坐标 (x,y)。只移不重排（尺寸不变），并把它记为"用户放置"的
+  //   锚点（绕过 selfMoving_ 的守卫）。用途：新建文件夹时把初始位置夹进工作区。
+  void MoveTo(int x, int y);
 
   // ---- B4 切片 3：网格 / 条目 / 展开收起 ----
   void SetIconResolver(IconResolver r) { iconResolver_ = std::move(r); }
@@ -145,7 +148,13 @@ class FolderWindow {
   //   而是以块中心为中心**对称放大**（用户口径：像手机打开 App 那样）。
   //   随之删除：`ExpandDir` / `SetExpandDir` / `kDefaultExpandDir` / `--expand` CLI。
   bool SetExpanded(bool on);   // 返回"状态是否改变"（false = 已是该状态）
-  void ToggleExpand() { SetExpanded(!expanded_); }
+  // 2026-10-31：切换时记时刻 —— 动画期"再点一下块"若落在 350ms 内视为双击第二击，
+  //   必须吞掉（否则双击图标 = 展开又收回）。记录点必须在**所有**切换入口上，
+  //   故写在 ToggleExpand 里（SetExpanded 的直接调用方是探针/热键，不参与双击语义）。
+  void ToggleExpand() {
+    lastToggleTick_ = GetTickCount64();
+    SetExpanded(!expanded_);
+  }
   bool expanded() const { return expanded_; }
   bool SetPage(int page);      // 越界收窄；返回是否改变
   int page() const { return currentPage_; }
@@ -233,7 +242,12 @@ class FolderWindow {
   RECT rect() const;
 
   // 立即按当前状态重排 + 重绘（探针 / 自检 / 任何不走消息循环的调用方）
-  void RelayoutAndRedraw();
+  // ---- 2026-10-31：拖动路径允许**跳过内容重绘** ----
+  //   `skipContentIfUnchanged = true` 时，若"窗口尺寸 + 面板相对窗口的偏移"与上一帧出图时
+  //   完全相同（且没有背板快照 ⇒ 玻璃内容与屏幕位置无关），就只移动窗口、不重跑
+  //   Renderer + UpdateLayeredWindow。理由见实现处注释（拖动卡顿的主因）。
+  //   默认 false ⇒ 所有既有调用点（含探针）行为逐值不变。
+  void RelayoutAndRedraw(bool skipContentIfUnchanged = false);
 
   // ---- B4 切片 4：动画 + 键盘 ----
   // 推进一帧动画；返回本帧是否真的重绘了（false = 动画已结束/无动画）
@@ -461,6 +475,16 @@ class FolderWindow {
   //   真实背板要 PrintWindow(Progman)（40–55ms 且依赖桌面状态），门禁里既慢又不确定；
   //   而"拖动期间不得作废/不得断流"是**纯逻辑**判据，塞一张假底图就能确定性地测。
   void SeedBackdropForTest();
+  // 2026-10-31：清掉手里的背板（**不计入** backdropDrops_ —— 那是"产品路径作废"的计数，
+  //   夹具主动清理不该污染它）。用途：验证"无背板时拖动可以只移窗口不重绘"。
+  void ClearBackdropForTest() {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    backdropCur_.reset();
+    backdropRect_ = RECT{};
+    backdropSeq_ = 0;
+  }
+  // 2026-10-31：拖动"只移不画"的命中次数（探针判"这条优化真的生效了"，而不是只写在注释里）
+  int dragSkipRedrawCountForTest() const { return dragSkipRedrawCount_; }
 
   // 静止时必须为 0（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
@@ -991,9 +1015,25 @@ class FolderWindow {
   //   0 = 关闭（旧契约"窗口矩形 = 内容包围盒"逐值成立，既有夹具/断言全不受影响）。
   //   >0 时窗口四周各放大这么多物理像素，那圈像素只承载投影（见 RenderInput::shadowMarginPx）。
   //   ⚠ 代价（Windows 没有逐像素 alpha 穿透）：那圈 margin 会**吃掉鼠标** ——
-  //     `HitTestPart` 用的是内容几何（panel/widget/格子），落在 margin 里一律判"面板外部"
-  //     ⇒ 展开态点它 = 点外面（收起）；收起态则什么都不做。这是设计取舍，不是 bug。
+  //     展开态点它 = 点外面（收起，语义正确）；收起态现在也算"点中块"（2026-10-31 起，
+  //     见 HitTestPart：那圈不再是无反应的死区）。
   int shadowMarginDip_ = 0;
+
+  // ---- 2026-10-31：拖动"只移动窗口、不重绘"的判据 ----
+  //   记录**上一次真正出图时**的窗口尺寸与"面板相对窗口左上角"的偏移。
+  //   三者都没变 ⇒ 位图内容相对窗口是同一幅 ⇒ 可以直接 SetWindowPos 平移（拖动跟手的关键）。
+  //   ⚠ 有背板快照时**不能**跳过（玻璃要采样新位置的桌面），判据里显式排除。
+  int drawnW_ = 0;
+  int drawnH_ = 0;
+  int drawnRelL_ = 0;
+  int drawnRelT_ = 0;
+  bool drawnValid_ = false;
+  int dragSkipRedrawCount_ = 0;   // 拖动"只移不画"实际生效的帧数（探针读；见 dragSkipRedrawCountForTest）
+
+  // ---- 2026-10-31：点击响应（反向切换 / 双击保护）----
+  //   上一次"切换展开态"的时刻（GetTickCount64）。生长期再点一下块 = 反悔收起；
+  //   但双击的第二击（<350ms）必须被吞掉，否则"双击图标"会变成"展开又收起"。
+  unsigned long long lastToggleTick_ = 0;
   // ---- B7b-3b/3c（2026-10-28）：气泡状态 ----
   //   `tipCell_`：**待弹**的名称提示对应哪个格子（-1 = 无）。写入后由 `kTipTimerId` 兑现；
   //   任何"换格 / 离开 / 收起 / 翻页 / 开始拖动"都必须清掉它（否则会在别的地方弹出来）。

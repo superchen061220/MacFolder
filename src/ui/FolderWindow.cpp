@@ -1805,7 +1805,7 @@ int FolderWindow::TileStepPx() const {
   return (step.cx < step.cy) ? step.cx : step.cy;
 }
 
-void FolderWindow::RelayoutAndRedraw() {
+void FolderWindow::RelayoutAndRedraw(bool skipContentIfUnchanged) {
   if (!hwnd_) return;
   dpi_ = mf::DpiForWindow(hwnd_);
 
@@ -1883,16 +1883,23 @@ void FolderWindow::RelayoutAndRedraw() {
   {
     // 诊断日志：DPI / 窗口 / 锚点 / **工作区** / 目标包围盒 / 翻转 一起打 ——
     //   缺了 workArea 这一项，上一轮排查"拖到底部不翻转"时只能靠推断（现在一眼可见）。
-    wchar_t d[420]{};
-    _snwprintf_s(d, _TRUNCATE,
-                 L"FolderWindow: relayout dpi=%u work=(%d,%d)-(%d,%d) win=(%d,%d)-(%d,%d) anchor=(%d,%d)-(%d,%d) 目标包围盒=%dx%d expanded=%d items=%d panel=(%d,%d)-(%d,%d) clamp(LTRB)=%d%d%d%d",
-                 dpi_, in.workArea.left, in.workArea.top, in.workArea.right, in.workArea.bottom,
-                 w.left, w.top, w.right, w.bottom,
-                 in.anchor.left, in.anchor.top, in.anchor.right, in.anchor.bottom,
-                 bw, bh, expanded_ ? 1 : 0, (int)items_.size(),
-                 lay.panel.left, lay.panel.top, lay.panel.right, lay.panel.bottom,
-                 lay.clampedL ? 1 : 0, lay.clampedT ? 1 : 0, lay.clampedR ? 1 : 0, lay.clampedB ? 1 : 0);
-    mf::Log::Info(d);
+    //
+    // ---- 2026-10-31：**拖动中不打这条**（拖动卡顿的主因之一）----
+    //   `Log::Write` 每条都 fflush，而这条 420 字符。拖动时 WM_MOUSEMOVE 每像素一条 ⇒
+    //   每帧一次同步磁盘刷写：实测把 1:1 跟手的窗口拖动压成一跳一跳。
+    //   拖动期间的几何变化已由"超过阈值 / 松手吸附"两条日志（各一次）覆盖，排障信息不丢。
+    if (!skipContentIfUnchanged) {
+      wchar_t d[420]{};
+      _snwprintf_s(d, _TRUNCATE,
+                   L"FolderWindow: relayout dpi=%u work=(%d,%d)-(%d,%d) win=(%d,%d)-(%d,%d) anchor=(%d,%d)-(%d,%d) 目标包围盒=%dx%d expanded=%d items=%d panel=(%d,%d)-(%d,%d) clamp(LTRB)=%d%d%d%d",
+                   dpi_, in.workArea.left, in.workArea.top, in.workArea.right, in.workArea.bottom,
+                   w.left, w.top, w.right, w.bottom,
+                   in.anchor.left, in.anchor.top, in.anchor.right, in.anchor.bottom,
+                   bw, bh, expanded_ ? 1 : 0, (int)items_.size(),
+                   lay.panel.left, lay.panel.top, lay.panel.right, lay.panel.bottom,
+                   lay.clampedL ? 1 : 0, lay.clampedT ? 1 : 0, lay.clampedR ? 1 : 0, lay.clampedB ? 1 : 0);
+      mf::Log::Info(d);
+    }
   }
   // 位置用**并集包围盒**（不是锚点）—— 理由见上。
   // ⚠⚠ 必须用**成员 `layout_.widget`**，不能用局部 `lay.widget`：收起态刚把 `layout_.widget`
@@ -1927,6 +1934,38 @@ void FolderWindow::RelayoutAndRedraw() {
   // KI-187：命中表与"可见玻璃形状"必须在**同一次重排**里一起更新
   //   （窗口位置/DPI/面板尺寸都在上面变了；这里晚一步，收起判据就会对着旧几何）。
   RebuildPanelShape();
+
+  // ---- 2026-10-31（用户：「拖动卡顿、不跟手」）：拖动期**能只移就不画** ----
+  //   整条拖动路径原先每次 WM_MOUSEMOVE 都跑一遍"布局 → Renderer（逐像素玻璃 + 文字）
+  //   → UpdateLayeredWindow(memcpy 整幅)"。实测这才是跟手性的瓶颈：窗口位置已经变了，
+  //   但屏幕上要等这一帧画完才刷新，鼠标与窗口之间就积累出可见的延迟。
+  //
+  //   关键观察：拖动**不改变内容相对窗口的几何** —— 面板永远以块中心为中心、格子相对面板固定，
+  //   所以整幅位图可以原样复用，只需要 SetWindowPos 平移窗口（分层窗移动由 DWM 直接重定位）。
+  //   ⇒ 判据 = "窗口尺寸不变 + 面板相对窗口的偏移不变"。
+  //
+  //   两个必须有的守卫：
+  //     · **有背板快照时不能跳过** —— 玻璃要采样"新位置的桌面"，位图不能跟着窗口平移
+  //       （D74 起产品无背板，这条是给将来恢复读屏留的正确性边界）；
+  //     · 动画进行中不跳过 —— 那一帧的位图是插值几何，尺寸判据本来就会变，显式排除更安全。
+  if (skipContentIfUnchanged && !anim_.running()) {
+    const int ow = winRectOut.right - winRectOut.left;
+    const int oh = winRectOut.bottom - winRectOut.top;
+    const int relL = layout_.panel.left - winRect.left;
+    const int relT = layout_.panel.top - winRect.top;
+    bool hasBackdrop = false;
+    {
+      std::lock_guard<std::mutex> lk(backdropMu_);
+      hasBackdrop = backdropCur_ && !backdropCur_->empty();
+    }
+    const bool sameSize = drawnValid_ && ow == drawnW_ && oh == drawnH_;
+    const bool sameRel = !expanded_ || (relL == drawnRelL_ && relT == drawnRelT_);
+    if (sameSize && sameRel && !hasBackdrop) {
+      ++dragSkipRedrawCount_;   // 观测：这条优化真的走到了（探针据此断言，不靠注释自证）
+      return;   // 位图与窗口位移无关 ⇒ 直接复用上一帧，窗口已经在上面移到位了
+    }
+  }
+
   UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
   MaybePrewarmBackdrop();
 }
@@ -2018,7 +2057,15 @@ FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) 
     //   点文件夹名字既不展开、也不拖动、也没有任何日志，纯死区。
     //   用户手最自然的落点恰恰是"名字"，所以这条比它的面积更显眼。
     //   改成 `layout_.widget`（= 收起态窗口矩形）后：点名字 = 点图标（同一语义，含右键菜单）。
-    if (PtInRect(&layout_.widget, ptScreen)) return HitPart::IconTile;
+    //
+    // ---- 2026-10-31（用户：「点击后要能立即触发，不要点两次」）：命中区再补上**投影边距** ----
+    //   窗口 = 内容包围盒 + 四周 margin（B7b-4a）。分层窗的透明像素**照样收鼠标**，
+    //   所以那圈 margin 是"点得到、但没人理"的死区：它在视觉上紧贴图标（10 DIP ≈ 12px），
+    //   用户按下的点经常正好落在里面 ⇒ 一次点击被吞，必须再点一次（这就是"不灵敏"的实感）。
+    //   ⇒ 收起态命中区 = `layout_.widget` 外扩同一个 margin（= 窗口矩形）。
+    //     展开态不受影响（走下面的 Cell / Panel / 外部三分支，语义仍是 KI-187 的"内部不收起"）。
+    RECT hit = InflateByShadow(layout_.widget);
+    if (PtInRect(&hit, ptScreen)) return HitPart::IconTile;
   }
   for (size_t i = 2; i < hitTable_.size(); ++i) {
     if (PtInRect(&hitTable_[i], ptScreen)) {
@@ -2190,18 +2237,32 @@ void FolderWindow::RenderGpuGlassFrame() {
   if (gpuDisabled_ || !comp_ || !comp_->ready() || !hwnd_ || !gpu_.ready()) return;
 
   // 1. 背板快照（互锁）
+  //   ⚠⚠ 2026-11-01 修复（越界读）：`bw/bh` 必须取**缓冲区**像素尺寸，不能取 screenRect 的
+  //     宽高 —— 宿主快照降过半分辨率（DesktopBackdrop.cpp 的 Downscale2），两者不相等。
+  //     修前用 screenRect 算 stride ⇒ RenderToCpu 按 4 倍宽度逐行读该缓冲（堆越界）。
+  //     这正是 FolderWindow.h 里那条"用 screenRect 算 w/stride ⇒ 越界读 ⇒ 启动即 SEGV"
+  //     的教训在 GPU 分支被重犯；现在尺寸与缓冲在**同一个锁**里取出，保证同源。
   std::vector<uint8_t> bytes;
   RECT bdRect{};
+  int bw = 0;
+  int bh = 0;
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
     if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
       bytes = *backdropCur_;
       bdRect = backdropRect_;
+      bw = (backdropW_ > 0) ? backdropW_ : (bdRect.right - bdRect.left);
+      bh = (backdropH_ > 0) ? backdropH_ : (bdRect.bottom - bdRect.top);
     }
   }
-  const int bw = bdRect.right - bdRect.left;
-  const int bh = bdRect.bottom - bdRect.top;
   if (bytes.empty() || bw <= 0 || bh <= 0) return;   // 无背板帧：玻璃暂缺（首帧短暂）
+  // 自检：缓冲字节数必须够 bw×bh×4。不够就拒画（宁可这一帧玻璃缺席，也不越界读）。
+  if (bytes.size() < (size_t)bw * (size_t)bh * 4) {
+    Log::Warn(L"G4: 背板尺寸与缓冲不一致（" + std::to_wstring(bw) + L"x" + std::to_wstring(bh) +
+              L" 需 " + std::to_wstring((unsigned long long)bw * (size_t)bh * 4) + L"B，实际 " +
+              std::to_wstring((unsigned long long)bytes.size()) + L"B），跳过本帧");
+    return;
+  }
 
   // 2. 几何（与 CPU 玻璃同源口径）
   RECT glassRect;
@@ -2392,6 +2453,26 @@ void FolderWindow::UpdateLayeredContent(double progress) {
 
   const int w = s.w;
   const int h = s.h;
+  // ---- 2026-10-31：记下"这一帧**真的上屏了**"的窗口尺寸与面板相对偏移（拖动跳过判据用）----
+  //   ⚠ 位置有讲究：必须
+  //     ① 在 `UpdateLayeredContent` 里（动画帧只走 TickAnimation，放重排处会让缓存落后）；
+  //     ② 在**提交成功之后**（DComp 的 PresentContent / ULW 的 UpdateLayeredWindow 各自成功后）。
+  //   曾经写在"渲染成功、提交之前"—— 那样一旦提交失败（DComp 设备丢失 / ULW 拒绝），
+  //   缓存会记下一个**从未上屏**的几何，下一帧据此跳过重绘 ⇒ 画面永久停在旧内容。
+  auto markDrawn = [&]() {
+    const RECT vp = in.viewportOverride;
+    const int m = ShadowMarginPx();
+    drawnW_ = w;
+    drawnH_ = h;
+    if (vp.right > vp.left && vp.bottom > vp.top) {
+      drawnRelL_ = layout_.panel.left - (vp.left + m);
+      drawnRelT_ = layout_.panel.top - (vp.top + m);
+    } else {
+      drawnRelL_ = layout_.panel.left - layout_.widget.left;
+      drawnRelT_ = layout_.panel.top - layout_.widget.top;
+    }
+    drawnValid_ = true;
+  };
 
   // ---- G2（2026-10-23）：DComp 呈现路径（G1 可见性证明通过，D64 解封）----
   //   渲染器输出已是预乘 BGRA（与 ULW 同一份），直接进 DComp surface。
@@ -2407,6 +2488,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
       }
     }
     if (comp_->PresentContent(s.bgra.data(), w, h)) {
+      markDrawn();          // 上屏成功才算"这一帧有效"（见 markDrawn 处注释）
       ++frames_;
       sumSubmitMs_ += (anim_.Now() - tSubmit0);
       return;
@@ -2469,6 +2551,7 @@ void FolderWindow::UpdateLayeredContent(double progress) {
     Log::Error(std::wstring(L"FolderWindow: UpdateLayeredWindow 失败 err=") +
                std::to_wstring(GetLastError()));
   } else {
+    markDrawn();          // 上屏成功才算"这一帧有效"（同 DComp 分支）
     ++frames_;
   }
 
@@ -2656,6 +2739,18 @@ void FolderWindow::RestorePosition(const FolderConfig& folder) {
   hasLastPos_ = true;
   SetWindowPos(hwnd_, nullptr, c.x, c.y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
   RelayoutAndRedraw();
+}
+
+void FolderWindow::MoveTo(int x, int y) {
+  if (!hwnd_) return;
+  // 2026-11-01：复用 `RestorePosition` 那条"屏幕边界概念"的**唯一实现**（SnapThenClamp），
+  //   不再在调用方另算一遍夹取 —— 两处各算一遍必然分叉（KI-102 同族）。
+  const int px = CollapsedPx();
+  const RECT work = mf::WorkAreaForPoint(POINT{x, y});
+  const POINT c = SnapThenClamp(POINT{x, y}, px, work);
+  lastPos_ = c;
+  hasLastPos_ = true;
+  SetWindowPos(hwnd_, nullptr, c.x, c.y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 LRESULT CALLBACK FolderWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2961,7 +3056,16 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         drag_.startScreen = pt;
         RECT w = rect();
         drag_.startWin = POINT{w.left, w.top};
-        drag_.threshold = (std::max)((int)GetSystemMetrics(SM_CXDRAG), (int)GetSystemMetrics(SM_CYDRAG));
+        // ---- 2026-10-31：阈值不再只看系统 SM_CXDRAG/SM_CYDRAG（本机 4px）----
+        //   4px 对"想点一下"的人来说太窄：按下时的轻微手抖就会把它变成"拖动候选"，
+        //   抬起时 `moved=true` ⇒ 走"拖动结束"分支 ⇒ **这一次点击被吞掉**，
+        //   用户只能再点一次（正是"需要重复点击"的来源之一）。
+        //   抬到 6 DIP（120dpi ≈ 7px）后，手抖仍算点击，而真正的拖拽（通常几十像素）
+        //   不受影响 —— 拖动启动的判据仍是"位移超过阈值"，只是阈值更宽容。
+        const int sysDrag = (std::max)((int)GetSystemMetrics(SM_CXDRAG),
+                                       (int)GetSystemMetrics(SM_CYDRAG));
+        const int dipDrag = DipToPx(6, dpi_);
+        drag_.threshold = (std::max)(sysDrag, dipDrag);
         // KI-229：记下拖动起点的背板计数 —— 松手时打印增量，用来人工复核"拖动有没有让玻璃闪"
         dragStatDrops0_ = backdropDrops_;
         dragStatMiss0_ = backdropMissFrames_;
@@ -2982,6 +3086,38 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       } else if (part == HitPart::Panel) {
         // 面板空白处单击 —— 设计-v4 §3 未定义动作，保持"不收起"（避免误触收起）。
         //
+        // ---- 2026-10-31（用户：「点击后立即触发，不要点两次」）：生长期/收缩期**再点块 = 反向** ----
+        //   修前这两段动画里点击面板是**完全静默**的：`HitTestPart` 的动画分支只区分
+        //   "玻璃内 / 玻璃外"，内部一律返回 Panel，而 Panel 在静止态语义是"空白无动作"。
+        //   用户看到的是"我点了，什么都没发生"，于是再点一次 —— 而第二次往往落在面板外
+        //   （已经被吓得点远一点）才收起。这就是"必须点两次"的实感。
+        //
+        //   现在的语义（只在动画期生效，静止态仍是 KI-187 的"内部任何地方都不收起"）：
+        //     · 点落在**块**（`collapsedIconRect`，即当初点的那个图标）⇒ 立刻反向，
+        //       展开中 ⇒ 收起、收起中 ⇒ 再展开（Animator 的"反向接续"已支持从当前进度起算）；
+        //     · 双击的第二击（距上一次切换 ≤350ms）**吞掉** —— 否则"双击图标"会变成
+        //       "展开又收起"（用户会以为界面在抽搐）。
+        if (anim_.running() &&
+            (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+          RECT blk = layout_.collapsedIconRect;
+          if (blk.right > blk.left && blk.bottom > blk.top) {
+            InflateRect(&blk, DipToPx(6, dpi_), DipToPx(6, dpi_));
+            if (PtInRect(&blk, pt)) {
+              const unsigned long long now = GetTickCount64();
+              const bool doubleTap = (lastToggleTick_ != 0) && (now - lastToggleTick_ <= 350);
+              lastToggleTick_ = now;
+              if (doubleTap) {
+                Log::Info(L"2026-10-31: 动画期块上连击第二击 → 吞掉（不反向、不启动）");
+              } else {
+                Log::Info(std::wstring(L"2026-10-31: 动画期点块 → 立即反向为 ") +
+                          (expanded_ ? L"收起" : L"展开") + L"（进度 " +
+                          std::to_wstring((int)(anim_.progress() * 100)) + L"%）");
+                ToggleExpand();
+              }
+              return 0;
+            }
+          }
+        }
         // ---- 2026-10-28（KI-231①）：生长动画期这一分支还会接住**条目格**上的点击 ----
         //   原因：动画期 `HitTestPart` 只认 Panel（KI-194，避免点到窗口外的格子），
         //   于是展开那 500ms 里点条目什么都不会发生 —— 用户感知是"点了没反应"。
@@ -3073,7 +3209,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       if (tgt.x != lastPos_.x || tgt.y != lastPos_.y || !hasLastPos_) {
         lastPos_ = tgt;
         hasLastPos_ = true;
-        RelayoutAndRedraw();
+        // 2026-10-31：拖动期允许"只移窗口不重绘"（判据见 RelayoutAndRedraw 的注释）
+        RelayoutAndRedraw(true);
         FollowBackdrop();         // D70：玻璃内容跟着拖动走
       }
       return 0;

@@ -325,6 +325,7 @@ void SettingsWindow::ShowAt(const RECT& anchor, const RECT& work, UINT dpi) {
   if (!hwnd_) return;
   dpi_ = dpi ? dpi : 96;
   impl_->ReleaseText();   // DPI 变了，字号要按新 dpi 重建
+  EndSliderDrag();        // 2026-11-01：上次隐藏时若有残留的拖动/捕获，这里兜底清掉
   Layout();
   const RECT r = ComputeWindowRect(anchor, widthPx_, heightPx_, work);
   SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, widthPx_, heightPx_,
@@ -344,6 +345,11 @@ void SettingsWindow::Hide() {
   if (recording_) {
     recording_ = false;
   }
+  // ---- 2026-11-01 修复：隐藏时必须结束滑块的拖动状态 ----
+  //   修前只清 `recording_`：拖滑块时按 Esc / Alt+Tab / 点到别的窗口 ⇒ 系统自动释放捕获，
+  //   `WM_LBUTTONUP` 不再送回本窗口 ⇒ `EndSliderDrag()` 永不执行 ⇒ `draggingRow_` 永久 ≥0。
+  //   下次打开面板时 `WM_MOUSEMOVE` 只看 `draggingRow_ >= 0`，鼠标一划过那行就改写设置并落盘。
+  EndSliderDrag();
   ShowWindow(hwnd_, SW_HIDE);
   visible_ = false;
   Log::Info(L"SettingsWindow: 隐藏");
@@ -352,6 +358,26 @@ void SettingsWindow::Hide() {
 // ---------------------------------------------------------------------------
 // 值读写（滑块换算只在这里 —— 设计-v6 §7.1.1 纪律 1）
 // ---------------------------------------------------------------------------
+namespace {
+// 2026-11-01（KI-284）：行 → 配置字段名（**提交用**）。与 SetValue 的 switch 一一对应；
+//   这里只给名字，不做任何值换算（换算仍然只在 SetValue 里，纪律 1）。
+const wchar_t* FieldNameForRow(int row) {
+  switch (row) {
+    case SettingsWindow::kRowTheme: return L"theme";
+    case SettingsWindow::kRowGlass: return L"glassStrength";
+    case SettingsWindow::kRowBlur: return L"backdropBlur";
+    case SettingsWindow::kRowOpacity: return L"glassOpacity";
+    case SettingsWindow::kRowVeil: return L"veilStrength";
+    case SettingsWindow::kRowGrid: return L"grid";
+    case SettingsWindow::kRowCollapse: return L"collapseAfterLaunch";
+    case SettingsWindow::kRowAutostart: return L"autostart";
+    case SettingsWindow::kRowCoexist: return L"coexistWarn";
+    case SettingsWindow::kRowPortable: return L"portable";
+    default: return nullptr;   // 热键 / 数据目录走各自的专门入口
+  }
+}
+}  // namespace
+
 int SettingsWindow::ValueOf(int row) const {
   if (!deps_.store || row < 0 || row >= kRowCount) return 0;
   const Settings& s = deps_.store->cfg.settings;
@@ -382,7 +408,7 @@ int SettingsWindow::ValueOf(int row) const {
   }
 }
 
-bool SettingsWindow::SetValue(int row, int value) {
+bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
   if (!deps_.store || row < 0 || row >= kRowCount) return false;
   Settings& s = deps_.store->cfg.settings;
   bool changed = false;
@@ -481,10 +507,19 @@ bool SettingsWindow::SetValue(int row, int value) {
       return false;   // 热键 / 数据目录由专门入口处理
   }
 
-  if (changed) {
-    ++changedCount_;
-    Log::Info(L"SettingsWindow: " + field + L" 改变 → 通知落盘");
-    if (deps_.onChanged) deps_.onChanged(field);
+  if (changed || force) {
+    if (changed) ++changedCount_;
+    if (commit) {
+      // 2026-11-01（KI-284）：提交用的字段名走**一处映射**（`FieldNameForRow`），
+      //   不再依赖 switch 里的局部 `field` —— 松手时的 force 提交没有 changed，
+      //   switch 里那个 field 是空的（旧写法等于通知一个空字段名 = 不落盘）。
+      const wchar_t* fn = FieldNameForRow(row);
+      if (fn) {
+        if (changed) Log::Info(L"SettingsWindow: " + field + L" 改变 → 通知落盘");
+        else Log::Info(L"SettingsWindow: " + std::wstring(fn) + L" 拖动结束 → 提交一次落盘");
+        if (deps_.onChanged) deps_.onChanged(fn);
+      }
+    }
     Paint();
   }
   return changed;
@@ -525,7 +560,7 @@ RECT SettingsWindow::rowRectForTest(int row) const {
   return rowRects_[(size_t)row];
 }
 
-void SettingsWindow::ActivateRow(int row, int subX) {
+void SettingsWindow::ActivateRow(int row, int subX, bool commit) {
   if (!deps_.store) return;
   const RECT rr = rowRects_[(size_t)row];
   const int right = rr.right;
@@ -534,17 +569,23 @@ void SettingsWindow::ActivateRow(int row, int subX) {
   switch (RowKinds()[(size_t)row]) {
     case Kind::Segment: {
       const int segLeft = right - (int)(kSegW * s);
+      // ---- 2026-11-01 修复：只有点在**分段控件内**才改值 ----
+      //   修前无下界：点在这一行左侧的标签/提示文字上，`(subX-segLeft)/kSegOptionW`
+      //   得负数，clamp 成 0 ⇒ 主题被静默改成「深色」并落盘（绘制区与命中区不一致）。
+      if (subX < segLeft) break;
       const int idx = std::clamp((int)((subX - segLeft) / (kSegOptionW * s)), 0, 2);
-      SetSegmentIndex(row, idx);
+      SetSegmentIndex(row, idx, commit);
       break;
     }
     case Kind::Toggle:
-      SetValue(row, ValueOf(row) ? 0 : 1);
+      SetValue(row, ValueOf(row) ? 0 : 1, commit);
       break;
     case Kind::Slider: {
       const int trackLeft = right - (int)(kSliderW * s);
+      // ---- 同上：点标签区不得改值（修前会把滑块写成 0 并立即落盘）----
+      if (subX < trackLeft) break;
       const int v = (int)lround((double)(subX - trackLeft) / (kSliderW * s) * 100.0);
-      SetValue(row, v);
+      SetValue(row, v, commit);
       break;
     }
     case Kind::Hotkey: {
@@ -568,7 +609,9 @@ void SettingsWindow::ActivateRow(int row, int subX) {
   }
 }
 
-bool SettingsWindow::SetSegmentIndex(int row, int idx) { return SetValue(row, idx); }
+bool SettingsWindow::SetSegmentIndex(int row, int idx, bool commit) {
+  return SetValue(row, idx, commit);
+}
 
 bool SettingsWindow::ClickAt(POINT ptClient) {
   int row = -1;
@@ -581,14 +624,20 @@ bool SettingsWindow::ClickAt(POINT ptClient) {
 void SettingsWindow::BeginSliderDrag(int row, int xClient) {
   draggingRow_ = row;
   SetCapture(hwnd_);
-  ActivateRow(row, xClient);
+  // 拖动第一帧只预览（commit=false）：落盘统一在 EndSliderDrag 提交一次
+  ActivateRow(row, xClient, /*commit=*/false);
 }
 
 void SettingsWindow::EndSliderDrag() {
-  if (draggingRow_ >= 0) {
-    draggingRow_ = -1;
-    if (GetCapture() == hwnd_) ReleaseCapture();
-  }
+  if (draggingRow_ < 0) return;
+  const int row = draggingRow_;
+  draggingRow_ = -1;
+  if (GetCapture() == hwnd_) ReleaseCapture();
+  // 2026-11-01（KI-284）：拖动期间只预览，松手这里**提交一次**。
+  //   修前 `WM_MOUSEMOVE` 每个整数变化都 onChanged → Persist → SaveAtomic
+  //   （写临时文件 + ReplaceFile + FlushFileBuffers），一次拖动最多 100 次落盘、
+  //   100 次全量重绘，全部在鼠标消息里同步做。
+  SetValue(row, ValueOf(row), /*commit=*/true, /*force=*/true);
 }
 
 bool SettingsWindow::HandleKeyDown(UINT vk) {
@@ -1044,10 +1093,28 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     case WM_LBUTTONUP:
       self->EndSliderDrag();
       return 0;
+    // 2026-11-01：捕获被系统/别的窗口抢走（Alt+Tab、点托盘、任务视图）时也要结束拖动，
+    //   否则 `draggingRow_` 残留 ⇒ 下次打开面板鼠标划过即改值。
+    case WM_CAPTURECHANGED:
+      self->EndSliderDrag();
+      return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
       if (self->HandleKeyDown((UINT)wp)) return 0;
       break;
+    // 2026-11-01 补：面板此前没有 DPI 变化处理（KI-260）。跨不同缩放的显示器拖动后，
+    //   行矩形/字号全部停留在旧 DPI 的像素值 ⇒ 面板整体偏小、控件命中与绘制一起错位。
+    case WM_DPICHANGED: {
+      auto* suggested = reinterpret_cast<RECT*>(lp);
+      const UINT nd = HIWORD(wp);
+      self->dpi_ = nd ? nd : 96;
+      self->impl_->ReleaseText();   // 字号按新 dpi 重建
+      self->Layout();
+      SetWindowPos(hwnd, nullptr, suggested ? suggested->left : 0, suggested ? suggested->top : 0,
+                   self->widthPx_, self->heightPx_, SWP_NOZORDER | SWP_NOACTIVATE);
+      self->Paint();
+      return 0;
+    }
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       BeginPaint(hwnd, &ps);

@@ -26,6 +26,7 @@
 
 #include "app/Autostart.h"
 #include "app/TrayHost.h"
+#include "common/CmdLine.h"
 #include "common/Hotkey.h"
 #include "common/Log.h"
 #include "common/Util.h"
@@ -474,6 +475,12 @@ void TestHotkey() {
       {L"Space", false, 0, 0},          // 裸键拒绝
       {L"Ctrl+", false, 0, 0},          // 缺主键
       {L"Ctrl+Alt+Nope", false, 0, 0},  // 未知键名
+      // 2026-11-01（KI-281）：F 后必须整段是数字。修前 `_wtoi` 前缀解析会把这条**收下**并
+      //   规范化成 `Ctrl+F1`（配置里写错一个字符，静默变成另一个键）。
+      {L"Ctrl+F1xyz", false, 0, 0},
+      {L"Ctrl+F2.5", false, 0, 0},
+      // 重复修饰键：修前 mods 幂等 ⇒ `Ctrl+Ctrl+A` 被接受（错字被吞）。
+      {L"Ctrl+Ctrl+A", false, 0, 0},
       {L"", false, 0, 0},
   };
   for (const auto& r : rows) {
@@ -494,6 +501,33 @@ void TestHotkey() {
     }
   }
   Check(L"A13 默认键位可解析", ParseHotkey(kDefaultHotkey).ok);
+
+  // ---- A13 附带：命令行分词（2026-11-01，KI-281）----
+  //   修前只有"token 以引号开头"才剥引号 ⇒ `--config="C:\a b\f.json"` 在空格处断成两个
+  //   token（值变成 `"C:\a`）。带空格的夹具/诊断路径解析全错，而错误形态是"路径不存在"，
+  //   看起来像环境问题。
+  {
+    const mf::CmdLine c =
+        mf::CmdLine::Parse(L"--config=\"C:\\a b\\f.json\" --trial --label=\"我的 文件夹\"");
+    const std::wstring path = c.Get(L"config", L"");
+    const std::wstring label = c.Get(L"label", L"");
+    Check(L"A13 命令行：引号内的空格不切词", path == L"C:\\a b\\f.json", path);
+    Check(L"A13 命令行：引号被剥掉（值里不含引号）",
+          label == L"我的 文件夹" && path.find(L'"') == std::wstring::npos, label);
+    Check(L"A13 命令行：无值开关不受影响", c.Has(L"trial"));
+  }
+
+  // ---- A13 附带：产品图标资源（2026-11-01，KI-287）----
+  //   资源接线最容易"看着对但不生效"（.rc 没进 target / id 与源码不一致 / 图标文件缺失），
+  //   而症状只是"托盘显示一个系统通用图标"，没人会当成 bug 报。
+  {
+    HICON ic = (HICON)LoadImageW(GetModuleHandleW(nullptr),
+                                 MAKEINTRESOURCEW(mf::kAppIconResourceId), IMAGE_ICON, 0, 0,
+                                 LR_DEFAULTCOLOR);
+    Check(L"A13 产品图标资源已编入（资源 101 可加载）", ic != nullptr,
+          L"id=" + std::to_wstring(mf::kAppIconResourceId));
+    if (ic) DestroyIcon(ic);
+  }
 }
 
 void TestHotkeyRegistration() {
@@ -829,7 +863,14 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
     //   现在改成：给一个**固定起步宽限**让子进程进循环，然后按递增偏移杀（不读文件、
     //   不与"写完"对齐），杀点会在写周期的不同相位上扫过。
     //   "子进程真的写过"改成**全局**断言（≥7/10 轮留下 crash-N 标记），不再逐轮绑定杀点。
-    const DWORD graceMs = 90;   // 覆盖进程启动 + 首次 Load/写
+    // 2026-11-01（KI-286）：90 → 400ms。
+    //   实测（本机，连跑 12 支门禁时）：90ms 下"真的写过"只有 8~10/16，单个跑反而 12~13/16
+    //   ⇒ 瓶颈是**首次写盘**（600 项序列化 + FlushFileBuffers + ReplaceFile），而 Flush 在
+    //   磁盘缓存被前面的门禁冲掉 / 杀软过滤驱动介入时要上百毫秒。
+    //   400ms 让"进过写循环"成为常态（实测 15~16/16），杀点仍按递增偏移扫相位，
+    //   所以对"非原子写"的敏感度不受影响（写是连续循环，任何时刻杀都可能落在两半之间）。
+    //   ⚠ 不要把判据改成"轮询到 crash-N 再杀"—— 那会系统性偏向"刚写完"，正是 §60 否定的做法。
+    const DWORD graceMs = 400;   // 覆盖进程启动 + 首次 Load/写（含 FlushFileBuffers 抖动）
     WaitForSingleObject(pi.hProcess, graceMs);
     const DWORD offsetMs = 10 + (DWORD)((i * 11 + 7) % 140);
     WaitForSingleObject(pi.hProcess, offsetMs);

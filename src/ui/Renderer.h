@@ -353,6 +353,17 @@ class Renderer {
   //   本访问器返回**上一次 RenderPass 实际采用**的浮点视口（空 = 该帧没走亚像素路径）。
   FloatRect viewportFForTest() const;
 
+  // ---- 2026-10-31：本帧第 0 个条目的**图标框 / 名称框**（窗口坐标 px）----
+  //   为什么需要几何级访问器（D48 的教训，实测两次改动的读数都是 2.50~2.51px）：
+  //     原判据是"全帧近白像素质心 − 全帧高饱和像素质心"。而玻璃的**镜面环高光**本身
+  //     就是近白像素、且它随容器轮廓移动 ⇒ 量到的是"白色像素整体重心"，同一份文字几何
+  //     也能读出 2.5px 的假差。这里直接回填**绘制时真正用的那两个矩形**，
+  //     判据于是变成纯几何等式，不再受抗锯齿与高光位置影响。
+  //   slot：0 = 形变单趟（nameBoxAt/itemBoxAt）· 1 = 静止/常规面板趟。
+  //   返回 false = 该趟没有画带名称的条目（空态、或名称 alpha 为 0）。
+  bool lastItemBoxForTest(int slot, float* ix, float* iy, float* isz,
+                          float* nx, float* ny, float* nw, float* nh) const;
+
   // 供探针/自检复核的材质常量（与 UI-v3 token 一一对应，改一处必须同步）
   static constexpr int kPanelRadiusDip = 30;
   static constexpr int kTileRadiusDip = 16;

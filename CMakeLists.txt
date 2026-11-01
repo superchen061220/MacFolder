@@ -52,6 +52,18 @@ endif()
 
 add_executable(MacFolder WIN32 ${MF_SOURCES})
 
+# ---- KI-285（2026-11-01）：应用清单与版本信息 -------------------------------------
+#   为什么必须编进 exe（而不是运行时调 API）：
+#     · DPI 感知（PerMonitorV2）要在**进程启动时**生效，代码调用晚一步；
+#     · longPathAware / supportedOS 只能由清单声明；
+#     · VERSIONINFO 让"属性 → 详细信息"能读出产品名与版本（交付可核对）。
+#   `.rc` 走 MSVC 的 rc.exe，所以只在 MSVC 下加（非 MSVC 工具链不认识 .rc）。
+if(MSVC)
+  target_sources(MacFolder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/assets/MacFolder.rc)
+  # manifest 由 .rc 里的 RT_MANIFEST 嵌入；关掉链接器自动生成的默认清单，避免两份打架
+  target_link_options(MacFolder PRIVATE /MANIFEST:NO)
+endif()
+
 if(MF_WITH_PROBES)
   target_compile_definitions(MacFolder PRIVATE MF_WITH_PROBES=1)
   message(STATUS "MF_WITH_PROBES=ON：包含探针入口（默认，门禁需要）")

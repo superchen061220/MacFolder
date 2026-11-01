@@ -210,18 +210,33 @@ constexpr float kBubbleRadiusDip = 10.0f;  // 圆角
 //   ⚠ 气泡**不是玻璃**（D74 无背板口径不变）：不采样背板、不做透镜/色散。
 //     一层高不透明度底 + 1px 描边 —— 它要在**任何**壁纸/窗口上都可读，而玻璃做不到这一点。
 
-// ---- B7b-4a（2026-10-28）：外投影 = 7 层圆角描边（整条落在容器外）----
+// ---- 2026-11-01（KI-282）：图标缓存与失败冷却表的**容量上限** ----
+//   修前只在 DPI 换档 / Shutdown 清空 ⇒ 长时间浏览多个文件夹时条目无界累积：
+//   120dpi 下每张 ≈36KB（2× 绘制尺寸，见 getIcon 的说明），3000 项 ≈100MB，
+//   直接击穿 A4 的 40MB 工作集预算（同文件的 `textLayoutCache` 早有 512 上限作对照）。
+//   取舍：用"上限 + 整体清空"而不是 LRU —— 清空的实际代价只是当前可见的 9~20 张重解码
+//   （一次几十毫秒），而 LRU 要额外维护双向链表 + 迭代器，在"单文件夹几十项"的场景不划算。
+constexpr size_t kMaxIconCacheEntries = 512;
+constexpr size_t kMaxIconFailEntries = 512;
+
+// ---- B7b-4a（2026-10-28）：外投影 = 多层圆角描边（整条落在容器外）----
 //   为什么是"描边"而不是模糊位图：每层的中线 = 外沿 − 半步长，笔宽 = 步长
 //   ⇒ 覆盖区间恰好是 [i·step, (i+1)·step]（**全在容器外**）⇒ 不需要推层裁剪，
 //     也绝不可能压到玻璃边缘上。压上去的观感是"玻璃边缘发黑"，最容易被当成脏。
-//   近处浓、远处消失：a_i = baseAlpha·(1−t)^1.6。取 1.6 次方（不是线性）是因为
-//   线性剖面最外层会留一圈"看得见的灰边"，看上去像描边而不像阴影。
+//
+// ---- 2026-10-31（用户：「外部一圈阴影要更柔和自然或去掉，避免突兀」）----
+//   修前是 7 层、baseAlpha 0.26、剖面 (1−t)^1.6 ⇒ 实测观感是"一圈灰边"：
+//     · 层数太少（7 层 / 15px 带宽 ⇒ 每层 2.1px）⇒ 层与层的台阶在浅色壁纸上肉眼可见；
+//     · 近边 alpha 0.22 太高 ⇒ 紧贴玻璃那圈最浓，像描边而不像投影；
+//     · 剖面幂 1.6 让"最外层仍留 3%" ⇒ 外缘有一条能看见的边界线。
+//   ⇒ 层数 7→14（每层 ≈1px，台阶被抗锯齿吃掉）、近边 alpha 0.26→0.13、
+//     剖面幂 1.6→2.2（外缘更快归零）。**不动**"整条落在容器外"这条硬契约。
 void DrawOuterShadow(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                      const D2D1_RECT_F& base, float rx, float ry, float margin) {
   if (!rt || !brush || margin <= 0.0f || base.right <= base.left || base.bottom <= base.top) return;
-  const int kLayers = 7;
+  const int kLayers = 14;
   const float step = margin / (float)kLayers;
-  const float baseAlpha = 0.26f;
+  const float baseAlpha = 0.13f;
   for (int i = 0; i < kLayers; ++i) {
     const float out = step * (float)(i + 1);
     const float c = out - step * 0.5f;
@@ -229,7 +244,7 @@ void DrawOuterShadow(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
         D2D1::RoundedRect(RectF(base.left - c, base.top - c, base.right + c, base.bottom + c),
                           rx + c, ry + c);
     const float t = (float)(i + 1) / (float)kLayers;
-    brush->SetColor(RgbaF(0.0f, 0.0f, 0.0f, baseAlpha * std::pow(1.0f - t, 1.6f)));
+    brush->SetColor(RgbaF(0.0f, 0.0f, 0.0f, baseAlpha * std::pow(1.0f - t, 2.2f)));
     rt->DrawRoundedRectangle(rr, brush, step);
   }
 }
@@ -378,6 +393,17 @@ struct Renderer::Impl {
   float auditRect[6] = {0, 0, 0, 0, 0, 0};
   // KI-266：本帧画出的"空位"个数（见 emptySlotDrawsForTest 的口径说明）
   int emptySlotDraws = 0;
+
+  // ---- 2026-10-31：本帧第 0 个条目的**图标框 / 名称框**（窗口坐标 px）----
+  //   slot 0 = 形变单趟（nameBoxAt/itemBoxAt 那趟）· slot 1 = 静止/常规面板趟。
+  //   为什么要记"真正用的矩形"：D48 原来靠"全帧白色像素质心"，玻璃镜面环也是近白像素，
+  //   实测同一份几何能读出 2.5px 的假差。几何等式不依赖抗锯齿，也不依赖高光位置。
+  struct LastItemBox {
+    bool ok = false;
+    float ix = 0.0f, iy = 0.0f, isz = 0.0f;    // 图标框（左上 + 边长）
+    float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;   // 名称框（左上 + 宽高）
+  };
+  LastItemBox lastItem[2];
 
   // ---- D34 形变尺度审计（见 Renderer.h 的 MorphScaleAudit）----
   bool msValid = false;
@@ -588,6 +614,27 @@ void Renderer::ResetFrameAudit() {
   impl_->auditDraws = 0;
   impl_->auditRectValid = false;
   for (int i = 0; i < 6; ++i) { impl_->auditRect[i] = 0.0f; }
+  for (int s = 0; s < 2; ++s) impl_->lastItem[s] = Renderer::Impl::LastItemBox{};
+}
+
+// 2026-10-31：本帧第 slot 趟画出的**第 0 个条目的图标框与名称框**（窗口坐标 px）。
+//   为什么要有它：D48 原来用"全帧白色像素质心"判"文字相对图标有没有动"，
+//   而玻璃的镜面环高光也是近白像素 ⇒ 量到的是"白色像素整体重心"，同一份几何也能读出
+//   2.5px 的假差（实测两次改动的 dx 都落在 2.50~2.51）。改成回填绘制时**真正用的矩形**，
+//   判据就从"像素统计"变成"几何等式"，不再受抗锯齿/高光干扰。
+bool Renderer::lastItemBoxForTest(int slot, float* ix, float* iy, float* isz,
+                                  float* nx, float* ny, float* nw, float* nh) const {
+  if (!impl_ || slot < 0 || slot > 1) return false;
+  const Impl::LastItemBox& b = impl_->lastItem[slot];
+  if (!b.ok) return false;
+  if (ix) *ix = b.ix;
+  if (iy) *iy = b.iy;
+  if (isz) *isz = b.isz;
+  if (nx) *nx = b.nx;
+  if (ny) *ny = b.ny;
+  if (nw) *nw = b.nw;
+  if (nh) *nh = b.nh;
+  return true;
 }
 
 // D46：容器几何读回（见 Renderer.h 的 MorphContainerAudit 说明）
@@ -1203,6 +1250,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       // 只在**首次失败**时打一条（冷却到期后的重试失败再打一条，用于"图标一直不出现"的排障）
       Log::Warn(L"Renderer: 图标解码失败(decoder) " + HrText(h1) + L" — " + path +
                 L"（3s 内不再重试）");
+      if (impl_->iconFailRetryAt.size() >= kMaxIconFailEntries) impl_->iconFailRetryAt.clear();
       impl_->iconFailRetryAt[path] = nowTick + 3000;
       return nullptr;
     }
@@ -1246,9 +1294,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       Log::Warn(L"Renderer: 图标解码失败(frame/convert/d2dbmp) GetFrame=" + HrText(h2) +
                 L" conv=" + HrText(h3) + L" init=" + HrText(h4) + L" d2dbmp=" + HrText(h5) +
                 L" — " + path + L"（3s 内不再重试）");
+      if (impl_->iconFailRetryAt.size() >= kMaxIconFailEntries) impl_->iconFailRetryAt.clear();
       impl_->iconFailRetryAt[path] = nowTick + 3000;
       return nullptr;
     }
+    // 2026-11-01（KI-282）：上限守卫（理由见 kMaxIconCacheEntries 的注释）
+    if (impl_->iconCache.size() >= kMaxIconCacheEntries) impl_->iconCache.clear();
     impl_->iconCache.emplace(path, b);
     // 成功 ⇒ 清掉冷却记录（图标被重新生成的情况）
     impl_->iconFailRetryAt.erase(path);
@@ -2032,23 +2083,23 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       *y = apy + (bpy - apy) * (float)mt;
       *sz = asz + (bsz - asz) * (float)mt;
     };
-    // 条目 i 在形变期 t 的**终点方框**（MB 映射后，仍落在窗口内）。
-    //   ⚠ D50（2026-10-16 用户：「在右侧角落的缩放动画出现问题了」「左侧像被裁了一样」）：
-    //     名称的"终点位置"**必须相对这个映射后的终点方框**来表达，**不能**直接用
-    //     面板格坐标 `cell.left - origin.left`。原因：那个式子只在 **t=1（窗口 == 面板）** 时才在
-    //     窗口内；t<1 时窗口比面板小、且（贴边时）面板被 clamp 推到窗口左侧 ⇒ 该式会算出**负值**
-    //     ⇒ 名称被画到窗口外（被裁），并且把容器包络也拖到窗口外
-    //     （实测：p=56% 容器左右各越出窗口 **10px** ⇒ 左侧圆角被裁平，正是用户看到的"像被裁了"）。
-    auto itemEndBoxAt = [&](int i, float* bx, float* by, float* bsz) {
-      const RECT cell = in.layout.cells[i];
-      const float blx = (float)(cell.left - origin.left) + iconOffX;
-      const float bly = (float)(cell.top - origin.top) + iconOffY;
-      *bx = MB.s * blx + MB.ox;
-      *by = MB.s * bly + MB.oy;
-      *bsz = iconPx * MB.s;
-    };
     // 条目 i 在形变期 t 的**名称方框**（窗口坐标）。与绘制循环共用（单一实现）。
     //   ⚠ 名称也是"内部"，必须一起进容器包络（否则可能探出容器 —— 见 D48）。
+    //
+    // ---- 2026-10-31 修订（用户两次上报「文字偏移」）----
+    //   **修前有两处独立的错**，必须一起改，否则怎么看都"没修"：
+    //     ① 静止态名称按**格子**居中（`cellX + 4·scale`，nameW = cellW − 8·scale）
+    //        ⇒ 而图标在格内并不居中（横向偏移 = `iconOffX = cellOffsetPx` = 面板边距 M，
+    //        它是由**内容块高**推出的纵向居中量）⇒ 名称中心比图标中心**偏左 2.5px**（120dpi）。
+    //        这是"平时看着就没对准图标"的那一半 —— 上一轮只动了动画，所以用户说"还没修"。
+    //     ② 形变期把名称在"迷你图标中心"与"格中心"之间按 mt 插值
+    //        ⇒ 起亮（t≈0.55）之后还会再滑 1.1px → 0.5px。这是"过渡期间在动"的那一半。
+    //
+    //   ⇒ 现在统一为**一条**几何：名称块的水平中心 == 当前图标框的中心、顶 == 图标底 + 4 DIP。
+    //     静止态与形变态用同一个映射（图标框），端点自然重合（D48 的契约不受影响）。
+    //     这样图标与名称永远是"一个整体"——图标缩放/平移时名称跟着走，不会相对滑动。
+    //
+    //   ⚠ 这里**不再引用** `cells[i].left + 4·scale`：那条式子只在"名称按格居中"的口径下成立。
     auto nameBoxAt = [&](int i, float* x, float* y, float* bw, float* bh) {
       const float nameW = cellW - 8.0f * scale;
       const float nameLines = (float)NameLineCapacity((int)cellW, (int)iconPx, scale);
@@ -2059,30 +2110,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       if (shrink < 0.55f) shrink = 0.55f;
       float ix = 0.0f, iy = 0.0f, isz = 0.0f;
       itemBoxAt(i, &ix, &iy, &isz);
-      float bx = 0.0f, by = 0.0f, bsz = 0.0f;
-      itemEndBoxAt(i, &bx, &by, &bsz);
-      // 终点位置 = 静止路径的式子（窗口坐标写法）。
-      //   ⚠⚠ D50 试过把它换算成"映射后的 `bx`"（`bx + (4·scale − iconOffX)`），
-      //     结果：水平越窗确实消失了（左右各 10px 越出 → −9px 落在窗内、dx 0.03px），
-      //     但**纵向**"文字相对图标"的偏移由 0.42px 恶化到 **1.94px**（`by/bsz` 被 `MB.s`
-      //     缩放，而 t<1 时 `MB.s = w/275 ≠ 1`，与图标的插值不同相）。
-      //   ⇒ 本轮**保留原式**，改由"把容器夹回窗口"兜住越窗（见下方 D50 段）：
-      //     这样 D48 的文字端点保真不被破坏，而用户看到的"左侧被裁平"也消失。
-      //   ⚠ **已知残留**（登记在 known-issues）：贴边时（面板被 clamp 推到窗口左侧）
-      //     `cell.left − origin.left` 可能为负 ⇒ **文字本身**仍可能被窗口左边界裁掉。
-      //     正解是把名称终点位置整体表述在"映射后空间"里（并同时保住 D48 的纵向端点保真）——
-      //     属下一步工作，本轮不做，以免再次用"改一处、坏一处"的方式收场。
-      //   ⚠ D59：终点项补上**视口偏移** `(vl, vt)`。视口现在是浮点的，可能比位图原点
-      //     偏出零点几像素；名称若仍按"位图整数坐标"写，就会与走 MB 映射的图标差出 `|vl|`
-      //     （实测 0.987px ⇒ D48 当场报红）。这是**纯平移**，不改 D50 那条"纵向不用 MB.s
-      //     缩放"的结论 —— 实测把它改成走 MB 缩放反而更差（1.40px），已回退并留痕。
-      const float finalNameX = (float)(in.layout.cells[i].left - origin.left) + vl + 4.0f * scale;
-      const float finalNameTop = (float)(in.layout.cells[i].top - origin.top) + vt + iconOffY +
-                                 iconPx + 4.0f * scale;
-      const float centeredNameX = ix + isz * 0.5f - nameW * 0.5f;
-      const float followTop = iy + isz + 4.0f * scale;
-      *x = centeredNameX + (finalNameX - centeredNameX) * (float)mt;
-      *y = followTop + (finalNameTop - followTop) * (float)mt;
+      *x = ix + isz * 0.5f - nameW * 0.5f;
+      *y = iy + isz + 4.0f * scale;
       *bw = nameW;
       *bh = kNameLineDip * nameLines * scale * shrink;
     };
@@ -2220,6 +2249,12 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           //   绝不能在这里再写一遍（两处各写一遍必然分叉：D48/D50 两次踩的都是这个）。
           float nameX = 0.0f, nameTop = 0.0f, nameW = 0.0f, nameH = 0.0f;
           nameBoxAt(i, &nameX, &nameTop, &nameW, &nameH);
+          // 2026-10-31：审计（几何原文，见 Impl::LastItemBox 的说明）
+          if (i == 0) {
+            auto& b = impl_->lastItem[0];
+            b.ok = true; b.ix = x; b.iy = y; b.isz = sz;
+            b.nx = nameX; b.ny = nameTop; b.nw = nameW; b.nh = nameH;
+          }
           // 同常规路径：形变期的条目名也按格高定行数（方形口径下降为 1 行，不越出格底）
           const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
           const float nameAvailM = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
@@ -2369,7 +2404,19 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
         const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
         const float nameTop = iy + iconPx + 4.0f * scale;
         const float nameW = cellW - 8.0f * scale;
-        const float nameX = cellX + 4.0f * scale;
+        // ---- 2026-10-31：名称水平**居中于图标**（与形变路径 nameBoxAt 同一口径）----
+        //   旧式 `cellX + 4·scale` 等价于"居中于**格子**"，而图标在格内并不居中
+        //   （横向偏移 = cellOffsetPx = 面板边距 M，由内容块**高**推出）⇒ 静态画面上
+        //   名称中心比图标中心**偏左 2.5px**（120dpi 实测）。这就是用户一直看到的"文字偏移"。
+        //   ⚠ 必须与 nameBoxAt **同源**（都从 `ix` + 图标尺寸派生），否则 D48 的端点保真会翻。
+        const float nameX = ix + (iconPx - nameW) * 0.5f;
+        // 2026-10-31：审计（几何原文，见 Impl::LastItemBox 的说明）
+        if (i == 0) {
+          auto& b = impl_->lastItem[1];
+          b.ok = true; b.ix = ix; b.iy = iy; b.isz = iconPx;
+          b.nx = nameX; b.ny = nameTop; b.nw = nameW;
+          b.nh = kNameLineDip * (float)nameLines * scale;   // 收缩前的名义高（只用于中心 x）
+        }
         // ---- D33：名称可用高度不足时**等比收缩**（只缩名称，不动图标）----
         //   格高 85px 时可用仅 12.5px < 一行 17.5px ⇒ 不限缩就会越出格底压到下一行
         //   （探针实测：越界文字像素 328）。收缩下限 0.55 保证仍可读。
@@ -2887,7 +2934,16 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
 
   const HRESULT end = rt->EndDraw();
   if (FAILED(end)) {
-    Log::Error(L"Renderer: EndDraw 失败 " + HrText(end));    return false;
+    // 2026-11-01 修复：D2D 的契约是"EndDraw 失败后 render target 处于未定义状态，必须重建"。
+    //   修前只 log + return false，`impl_->rt` 原样保留 ⇒ 后续每帧 BeginDraw/EndDraw 继续失败，
+    //   画面永久空白/全黑，而日志只有第一条 —— 现场看起来就是"突然不画了"。
+    //   清掉 cachedW/H 让下一帧走 1180 行的重建分支（尺寸不变也会重建）。
+    Log::Error(L"Renderer: EndDraw 失败 " + HrText(end) + L" —— 已置空 render target，下一帧重建");
+    impl_->rt.Reset();
+    impl_->target.Reset();
+    impl_->cachedW = 0;
+    impl_->cachedH = 0;
+    return false;
   }
 
   // ---- 取回像素 ----

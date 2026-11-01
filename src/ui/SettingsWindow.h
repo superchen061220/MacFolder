@@ -87,7 +87,9 @@ class SettingsWindow {
 
   // ---- 值的读写（**产品与夹具同一条路径**；滑块换算只在这里）----
   int ValueOf(int row) const;              // Segment=下标 / Slider=0..100 / Toggle=0|1
-  bool SetValue(int row, int value);       // 越界收窄；返回是否真的改变
+  // 2026-11-01（KI-284）：`commit=false` 只改内存 + 重绘（拖动中的预览），
+  //   落盘/副作用由 `EndSliderDrag()` 统一提交一次；`force=true` 用于"值没变也要提交"。
+  bool SetValue(int row, int value, bool commit = true, bool force = false);  // 越界收窄；返回是否真的改变
   // 热键：产品"录制"按钮与夹具共用同一条解析/落盘路径（解析失败返回 false，原值不变）
   bool SetHotkeyText(const std::wstring& text);
   bool recordingHotkey() const { return recording_; }
@@ -109,17 +111,20 @@ class SettingsWindow {
   int windowWidthPxForTest() const { return widthPx_; }
   int windowHeightPxForTest() const { return heightPx_; }
   int changedCountForTest() const { return changedCount_; }
+  // 2026-11-01（KI-284）：滑块的"按下 / 松开"是**产品交互入口**（`WndProc` 与夹具走同一条），
+  //   提到 public 是为了让夹具能断言"拖动中不落盘、松手落一次"。
+  //   ⚠ 不给它们加 `ForTest` 后缀：那是产品逻辑，不是测试专用的假实现（KI-273 的纪律）。
+  void BeginSliderDrag(int row, int xClient);
+  void EndSliderDrag();
 
  private:
   void Layout();
   void Paint();
   void UpdateLayered();
   bool HitRow(POINT ptClient, int* row) const;
-  void BeginSliderDrag(int row, int xClient);
-  void EndSliderDrag();
-  void ActivateRow(int row, int subX);
+  void ActivateRow(int row, int subX, bool commit = true);
   std::wstring SegmentText(int row) const;
-  bool SetSegmentIndex(int row, int idx);
+  bool SetSegmentIndex(int row, int idx, bool commit = true);
 
   HWND hwnd_ = nullptr;
   HINSTANCE hInst_ = nullptr;

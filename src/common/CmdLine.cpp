@@ -6,6 +6,10 @@ namespace mf {
 namespace {
 
 // 简易分词：按空白切，支持 "带引号的 参数"
+//   ⚠ 2026-11-01 修复：修前只有"token 以引号开头"时才剥引号，于是
+//   `--config="C:\a b\f.json"` 会在空格处断成两个 token（值变成 `"C:\a`），
+//   带空格的夹具/诊断路径全部解析错。现在统一按"引号只做分组、不保留"扫描，
+//   `"a b"` 与 `--k="a b"` 都得到一个 token。
 std::vector<std::wstring> Tokenize(std::wstring_view s) {
   std::vector<std::wstring> out;
   size_t i = 0;
@@ -13,12 +17,17 @@ std::vector<std::wstring> Tokenize(std::wstring_view s) {
     while (i < s.size() && iswspace(s[i])) ++i;
     if (i >= s.size()) break;
     std::wstring tok;
-    if (s[i] == L'"') {
+    bool inQuote = false;
+    while (i < s.size()) {
+      const wchar_t c = s[i];
+      if (c == L'"') {          // 引号只切换分组状态，不进 token
+        inQuote = !inQuote;
+        ++i;
+        continue;
+      }
+      if (!inQuote && iswspace(c)) break;
+      tok.push_back(c);
       ++i;
-      while (i < s.size() && s[i] != L'"') { tok.push_back(s[i]); ++i; }
-      if (i < s.size()) ++i;  // 跳过收尾引号
-    } else {
-      while (i < s.size() && !iswspace(s[i])) { tok.push_back(s[i]); ++i; }
     }
     out.push_back(std::move(tok));
   }

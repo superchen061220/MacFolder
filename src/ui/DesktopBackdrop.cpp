@@ -105,7 +105,14 @@ bool TryCapture(const HostCand& c, std::vector<uint8_t>* bgra, int* w, int* h) {
 
 }  // namespace
 
-HWND FindDesktopHostWindow(std::wstring* kind, RECT* hostRect) {
+// 2026-11-01（KI-283）：把"找宿主"与"抓这一张"合并成一次 —— 修前这里为了判"非黑"抓一张
+//   整屏，返回后 `CaptureDesktopHost` 又对同一个 HWND/同一个 rect **再抓一遍**，一次刷新
+//   白付 40~55ms（自述单次耗时）+ 一遍 230 万像素的非黑扫描。
+//   `fullBgra/fw/fh` 非空时把选中的那一张**带出来**给调用方复用（探针路径传 nullptr，
+//   行为与旧实现逐值相同）。
+namespace {
+HWND FindHostInternal(std::wstring* kind, RECT* hostRect, std::vector<uint8_t>* fullBgra, int* fw,
+                      int* fh) {
   std::vector<HostCand> cands;
   HWND progman = FindWindowW(L"Progman", nullptr);
   if (progman) {
@@ -136,9 +143,17 @@ HWND FindDesktopHostWindow(std::wstring* kind, RECT* hostRect) {
     if (!TryCapture(c, &probe, &pw, &ph)) continue;
     if (kind) *kind = c.kind;
     if (hostRect) *hostRect = c.rect;
+    if (fullBgra) *fullBgra = std::move(probe);
+    if (fw) *fw = pw;
+    if (fh) *fh = ph;
     return c.hwnd;
   }
   return nullptr;
+}
+}  // namespace
+
+HWND FindDesktopHostWindow(std::wstring* kind, RECT* hostRect) {
+  return FindHostInternal(kind, hostRect, nullptr, nullptr, nullptr);
 }
 
 // ---- A4 / KI-198（2026-10-28）：全屏原图**降一半**再缓存 ----
@@ -181,15 +196,12 @@ bool CaptureDesktopHost(DesktopBackdropResult* out, std::wstring* err) {
 
   std::wstring kind;
   RECT hostRect{};
-  HWND host = FindDesktopHostWindow(&kind, &hostRect);
-  if (!host) return fail(L"找不到可用的桌面宿主（Progman / WorkerW 都拿不到非黑快照）");
-
-  HostCand c;
-  c.hwnd = host;
-  c.rect = hostRect;
+  // 2026-11-01（KI-283）：复用"找宿主"时抓到的那一张（修前这里对同一 HWND 再抓一遍整屏）
   std::vector<uint8_t> full;
   int fw = 0, fh = 0;
-  if (!TryCapture(c, &full, &fw, &fh)) return fail(L"宿主 PrintWindow 失败或黑帧");
+  HWND host = FindHostInternal(&kind, &hostRect, &full, &fw, &fh);
+  if (!host) return fail(L"找不到可用的桌面宿主（Progman / WorkerW 都拿不到非黑快照）");
+  if (full.empty() || fw <= 0 || fh <= 0) return fail(L"宿主 PrintWindow 返回空帧");
 
   // A4：降到一半（见 Downscale2）。`screenRect` **保持屏幕坐标不变** ——
   //   "这块缓冲区对应屏幕上的哪块矩形"与"缓冲区有多少像素"从此可以不同，

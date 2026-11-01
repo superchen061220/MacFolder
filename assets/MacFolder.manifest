@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- MacFolder 应用清单（2026-11-01）
+     为什么需要它（KI-285）：
+       1. DPI 感知必须在**进程启动时**生效。代码里 wWinMain 开头调 SetProcessDpiAwarenessContext
+          虽然也在建窗口之前，但进程已按 system-aware 起了第一帧；清单里声明 PerMonitorV2
+          才是微软推荐口径（否则首次窗口可能按 96dpi 布局一次再被纠正）。
+       2. 缺 longPathAware ⇒ >260 字符的路径（owned 目录 + 长文件名）走不到长路径 API。
+       3. 缺 supportedOS ⇒ 某些系统行为按兼容模式（Win8）走。
+     注意：**不要**在这里声明 requestedExecutionLevel（本程序按当前用户权限运行，
+       提权只通过 LaunchService 的 runas 动词针对目标程序）。 -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="MacFolder.App" version="0.1.0.0" processorArchitecture="*"/>
+
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <!-- 老系统口径（Win8.1 及以前） -->
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <!-- Win10 1703+ 口径：PerMonitorV2（含子窗口 DPI 通知） -->
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <!-- Windows 8.1 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+    </application>
+  </compatibility>
+</assembly>

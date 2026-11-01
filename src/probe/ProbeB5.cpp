@@ -437,6 +437,63 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
               w.model().size() == n2,
           L"");
 
+    // ---- 2026-11-01 修复回归：跨页拖入的插入位必须换算成**全局下标** ----
+    //   修前 `AcceptDropFiles` 把 `InsertionIndexFor` 返回的**页内**缝隙号直接当全局下标
+    //   ⇒ 第 2 页及以后拖入的文件被插到第 1 页的对应位置。
+    {
+      const std::vector<b5::Item> savedModel = w.model();
+      const int savedPage = w.page();
+      std::vector<b5::Item> many;
+      for (int i = 0; i < 12; ++i) {
+        b5::Item it;
+        it.path = ownedRoot + L"\\p" + std::to_wstring(i) + L".lnk";
+        it.sourcePath = it.path;
+        it.ownedCopy = true;
+        many.push_back(std::move(it));
+      }
+      w.SetModel(many, ownedRoot);
+      w.SetGrid(GridSpec{3, 3});
+      w.SetExpanded(true);
+      w.RelayoutAndRedraw();
+      const int perPage = (int)w.layout().perPage;   // 容量（不是 itemsOnPage：最后一页会变小）
+      Check(L"A2 跨页前置：3×3 下 12 项确实分成两页", perPage > 0 && (int)many.size() > perPage,
+            L"perPage=" + std::to_wstring(perPage));
+      if (perPage > 0 && (int)many.size() > perPage) {
+        w.SetPage(1);
+        const RECT c0 = w.layout().cells[0];
+        b5::DropTargetInfo in2 = w.QueryDropTargetInfo(POINT{c0.left + 4, c0.top + 4}, false);
+        const int ins2 = b5::InsertionIndexFor(in2, false);
+        Check(L"A2 跨页前置：第 2 页首格左半边 ⇒ 页内插入位 0", ins2 == 0,
+              L"ins=" + std::to_wstring(ins2));
+        const std::wstring crossFile = MakeFile(sandbox + L"\\src\\cross-page.txt", "X");
+        const bool acc2 = w.AcceptDropFiles({crossFile}, ins2);
+        const std::wstring atBase = ((size_t)perPage < w.model().size())
+                                        ? w.model()[(size_t)perPage].sourcePath
+                                        : std::wstring(L"<越界>");
+        const bool landed = acc2 && (int)w.model().size() == (int)many.size() + 1 &&
+                            (size_t)perPage < w.model().size() &&
+                            _wcsicmp(atBase.c_str(), crossFile.c_str()) == 0;
+        Check(L"A2 跨页拖入：插入位换算为全局下标（落在第 2 页首格，不是第 1 页）", landed,
+              L"size=" + std::to_wstring(w.model().size()) + L" perPage=" +
+                  std::to_wstring(perPage) + L" page=" + std::to_wstring(w.page()) +
+                  L" atBase=" + atBase + L" want=" + crossFile);
+        // 同一口径的另一半：**格号 → 条目下标**也必须按容量换算（修前第 2 页第 1 格
+        // 会指向 `1*itemsOnPage+0`，即第 1 页的第 4 项）。
+        w.LaunchCell(0, false);
+        Check(L"A2 跨页：第 2 页第 1 格指向全局第 perPage 项（不是第 1 页第 4 项）",
+              w.lastLaunchedItemIndex() == perPage,
+              L"lastLaunched=" + std::to_wstring(w.lastLaunchedItemIndex()) + L" 期望=" +
+                  std::to_wstring(perPage));
+        // 等后台复制收尾，避免把线程留给后面的用例
+        const double tc = NowMs();
+        while (w.pendingDropCopies() == 0 && NowMs() - tc < 3000) Sleep(10);
+        w.PumpDropCompletions();
+      }
+      w.SetPage(savedPage);
+      w.SetModel(savedModel, ownedRoot);
+      w.RelayoutAndRedraw();
+    }
+
     w.UnregisterDropTarget();
   }
 

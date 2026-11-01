@@ -168,7 +168,9 @@ bool AnyVisible(AppState* app) {
 void ShowAbout(HWND owner) {
   const std::wstring text =
       L"MacFolder 程序文件夹\n"
-      L"版本 0.1.0（B6 构建）\n\n"
+      // 2026-11-01：原先写死「版本 0.1.0（B6 构建）」—— 项目早已过 B6，文案长期失真。
+      //   现在版本号的权威来源是 exe 的 VERSIONINFO（assets/MacFolder.rc），这里只给简版。
+      L"版本 0.1.0\n\n"
       L"许可证：MIT（全文见安装目录 LICENSE）\n"
       L"第三方依赖：产品端零依赖；third_party/liquid-glass 仅用于设计样板，\n"
       L"不参与编译、不随产品分发。\n\n"
@@ -295,7 +297,17 @@ bool PromptText(HWND owner, const std::wstring& title, const std::wstring& hint,
   UpdateWindow(hwnd);
 
   MSG msg{};
-  while (!st.done && GetMessageW(&msg, nullptr, 0, 0)) {
+  bool gotQuit = false;
+  while (!st.done) {
+    const BOOL gm = GetMessageW(&msg, nullptr, 0, 0);
+    if (gm == 0) {
+      // 2026-11-01 修复：模态循环取到 WM_QUIT 时必须**转发**给主循环 ——
+      //   修前循环直接退出，这条消息被吃掉，主消息循环永远收不到 ⇒ 程序退不掉
+      //   （例如重命名对话框打开期间收到托盘/管道的退出指令）。
+      gotQuit = true;
+      break;
+    }
+    if (gm == -1) break;   // 取消息失败：不要死循环
     if (!IsDialogMessageW(hwnd, &msg)) {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
@@ -304,6 +316,8 @@ bool PromptText(HWND owner, const std::wstring& title, const std::wstring& hint,
   EnableWindow(owner, TRUE);
   DestroyWindow(hwnd);
   SetForegroundWindow(owner);
+
+  if (gotQuit) PostQuitMessage((int)msg.wParam);
 
   if (st.ok && out) *out = st.text;
   return st.ok;
@@ -333,7 +347,15 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   // 2026-10-25（D74）：任何窗口都不设 WDA；D74 同时停用产品读屏背板，
   //   因此不存在“抓帧把自己拍进去”的自反馈。若将来恢复读屏，不能只加回 WDA ——
   //   那会再次让窗口从用户截图/录屏里消失，必须先找到不依赖 WDA 的方案。
-  if (!fc->positions.empty()) widget->RestorePosition(*fc);
+  if (!fc->positions.empty()) {
+    widget->RestorePosition(*fc);
+  } else {
+    // 2026-11-01 修复：新文件夹必须落在**工作区内**。
+    //   修前直接把调用方给的 x/y 当窗口左上角 —— 挂件贴右下角时，新文件夹窗口会落在
+    //   屏幕外，用户看到的是"点了新建但什么都没出现"。
+    //   走 `MoveTo`（内部 = 拖动/载入共用的 SnapThenClamp），顺带吸附到格点。
+    widget->MoveTo(x, y);
+  }
 
   // 图标解析（全部文件夹共用一个 IconService）
   UINT dpi = mf::DpiForWindow(widget->hwnd());
@@ -476,7 +498,12 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   //     （Windows 没有逐像素 alpha 穿透）—— 见 FolderWindow::shadowMarginDip_ 的说明。
   //   ⚠ 产品在这里开启（而不是类里默认 12）：探针大量断言"窗口矩形 == 内容包围盒"，
   //     那条契约在 margin=0 时逐值成立；探针里另有专门一节显式开启它来验接线。
-  widget->SetShadowMarginDip(12);
+  //
+  // ---- 2026-10-31：12 → 10 DIP（用户「外面一圈阴影要更柔和」）----
+  //   带宽同时决定"窗口多吃的鼠标"与"影子能散多远"。柔和化交给渲染侧的层数/剖面
+  //   （见 Renderer.cpp 的 DrawOuterShadow），这里只把外扩量收回 2 DIP，
+  //   顺带把那圈死区的面积缩小约 17%。
+  widget->SetShadowMarginDip(10);
 
   widget->SetLabel(fc->label);
   widget->RelayoutAndRedraw();
@@ -856,7 +883,21 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
   RegisterClassExW(&wc);
   app.trayWnd = CreateWindowExW(0, L"MacFolder.TrayHost", L"MacFolder", 0, 0, 0, 0, 0, nullptr,
                                 nullptr, hInst, nullptr);
-  app.tray.Create(app.trayWnd, WM_TRAY, nullptr, L"MacFolder 程序文件夹");
+  // 2026-11-01（KI-287）：托盘用**产品图标**（资源 101），不再回落到系统通用图标。
+  //   LoadIconW 失败（资源没编进去）时保持 nullptr ⇒ TrayHost 内部回落 IDI_APPLICATION，
+  //   不会因此丢掉托盘功能；但 --test-app 有一条断言会先发现这种"资源没接上"。
+  HICON appIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(mf::kAppIconResourceId), IMAGE_ICON,
+                                    GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                    LR_DEFAULTCOLOR);
+  if (!appIcon) {
+    mf::Log::Warn(L"产品图标资源缺失（LoadImage 101 失败）→ 托盘回落系统通用图标");
+  }
+  // 2026-11-01：托盘创建失败必须**显式记下来**。它是用户唯一的图形入口
+  //   （没有托盘就只剩热键/管道/面板菜单），静默失败会让用户以为程序没启动。
+  if (!app.tray.Create(app.trayWnd, WM_TRAY, appIcon, L"MacFolder 程序文件夹")) {
+    mf::Log::Error(L"托盘创建失败（NIM_ADD 被拒）：本次运行没有托盘图标；"
+                   L"仍可用热键 / 面板菜单 / 命名管道 quit 退出");
+  }
 
   // KI-269：配置损坏时**必须让用户知道**（否则"改了不保存"看起来就是程序有 bug）。
   //   气泡是最轻的告知手段：不阻塞、不打断、失败也不影响启动（ShowBalloon 自己吞错误）。

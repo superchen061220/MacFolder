@@ -119,7 +119,13 @@ void FolderWindow::ApplyModelAndPersist(const std::wstring& why) {
 
 int FolderWindow::CellToItemIndex(int cell) const {
   if (cell < 0) return -1;
-  const int perPage = (int)layout_.itemsOnPage;
+  // ⚠⚠ 2026-11-01 修复（第 2 页起整体错位）：`layout_.itemsOnPage` 是**本页实际条目数**
+  //   （最后一页会小于容量，例如 12 项 / 3×3 ⇒ 第 2 页只有 3），不是"每页容量"。
+  //   修前用它算 pageBase ⇒ 第 2 页的格号被映射到 `1*3+cell`（应为 `1*9+cell`），
+  //   于是"点第 2 页第 1 格"启动的是第 1 页的第 4 项、菜单/拖动也作用在错误条目上。
+  //   第 1 页时两者相等（itemsOnPage == perPage），所以 9 宫格"一页装得下"的用例全绿 ——
+  //   bug 就这样活过了所有既有断言。容量只认 `layout_.perPage`（= cols*rows）。
+  const int perPage = (int)layout_.perPage;
   if (perPage <= 0) return -1;
   const int idx = currentPage_ * perPage + cell;
   // ⚠ 边界用**两边的较大者**（实测踩到）：B4 的探针走 `SetItems()`，只填 items_ 而不碰 model_；
@@ -202,7 +208,23 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
 
   // ---- A2：**先出占位条目**（≤300ms），复制在后台完成后替换 ----
   //   为什么不能同步复制完再建条目：几百 MB 的文档复制要数秒，那几秒里用户看不到任何反馈。
-  int at = insertionIndex;
+  //
+  // ---- 2026-11-01 修复（跨页错位）：插入位是**页内缝隙号**，必须先换成全局下标 ----
+  //   `QueryDropTargetInfo` 的 `cell` 来自当前页的 HitTestPart，`InsertionIndexFor` 因此
+  //   返回 0..itemsOnPage；而 `model_` 是整表。修前在第 2 页及以后拖入，文件会被插到
+  //   **第 1 页的对应位置**（用户看到"拖到这一格，条目跑到别处"）。
+  //   换算口径与 `CellToItemIndex` / `CommitInternalDrag`**完全一致**：容量只认
+  //   `layout_.perPage`（= cols×rows）。`itemsOnPage` 是**本页实际条目数**，最后一页会变小，
+  //   拿它当容量会让 pageBase 落在错误位置（这正是本条修复前的形态）。
+  const int perPage = (int)layout_.perPage;
+  const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
+  int at = (insertionIndex < 0) ? (int)model_.size() : pageBase + insertionIndex;
+  if (at > (int)model_.size()) at = (int)model_.size();
+  if (at < 0) at = (int)model_.size();
+  // 观测量：插入位的换算必须可核对（跨页错位是"看起来插进去了、位置不对"的静默缺陷）
+  Log::Info(L"B5 拖入插入位: 页内=" + std::to_wstring(insertionIndex) + L" perPage=" +
+            std::to_wstring(perPage) + L" page=" + std::to_wstring(currentPage_) +
+            L" → 全局=" + std::to_wstring(at) + L"（表长 " + std::to_wstring(model_.size()) + L"）");
   std::vector<uint64_t> placeholderIds;
   for (const auto& p : accepted) {
     b5::Item ph;
@@ -211,7 +233,7 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
     ph.missing = true;     // 占位：复制完成前不解锁"移除引用"的删文件逻辑
     ph.placeholderId = nextPlaceholderId_++;
     const uint64_t id = ph.placeholderId;
-    int dest = (at < 0) ? (int)model_.size() : at;
+    int dest = at;
     if (dest > (int)model_.size()) dest = (int)model_.size();
     model_.insert(model_.begin() + dest, std::move(ph));
     placeholderIds.push_back(id);
@@ -599,6 +621,13 @@ bool FolderWindow::Undo() {
 bool FolderWindow::StartDragOut(int cell) {
   const int idx = CellToItemIndex(cell);
   if (idx < 0) return false;
+  // ⚠ 2026-11-01：CellToItemIndex 按 `max(model_.size(), items_.size())` 放宽（为了 B4 的
+  //   SetItems 路径），所以这里**必须**再查 model_ 上界 —— 否则只走 SetItems 的窗口
+  //   （全部 widget 探针）按到条目就会越界读 model_。同一文件 InvokeMenuItem 早就这么做了。
+  if ((size_t)idx >= model_.size()) {
+    Log::Warn(L"B5 拖出：该窗口没有 B5 条目模型（下标 " + std::to_wstring(idx) + L"）");
+    return false;
+  }
   const b5::Item it = model_[(size_t)idx];
   // ⚠ 设计-v6 §7.9.1 第 3 条：非 owned 条目（如 System32 里的程序）**只允许复制**，
   //   绝不能把系统文件从原处搬走。
@@ -632,20 +661,20 @@ bool FolderWindow::StartDragOut(int cell) {
     undo_.Push(std::move(ur));
     ApplyModelAndPersist(L"拖出移动 → 条目同步移除");
   } else {
-    // copy/link：什么都不改（条目保留、owned 副本保留），但**仍记一条撤销**以便用户"取消刚才的复制"
-    b5::DragOutRecord rec;
-    rec.itemPath = it.path;
-    rec.ownedCopyPath = it.ownedCopy ? it.path : std::wstring();
-    rec.destPath.clear();
-    rec.effect = eff;
-    rec.itemRemoved = false;
-    b5::UndoRecord ur;
-    ur.kind = b5::UndoKind::DragOut;
-    ur.dragOut = std::move(rec);
-    ur.label = L"拖出（复制）";
-    undo_.Push(std::move(ur));
-    Log::Info(L"B5 拖出完成（复制语义）：条目与副本都保留；提示= " +
-              b5::DragOutToast(eff, L"目标位置"));
+    // copy/link：什么都不改（条目保留、owned 副本保留）。
+    //
+    // ---- 2026-11-01 修复：落点未知时**不再压栈** ----
+    //   `DoDragDrop` 不回报落点 ⇒ `rec.destPath` 恒空。压栈后撤销会走
+    //   `PlanDragOutUndo(destExists=false)` 的 DestGone 分支，提示
+    //   "原目标已不在，只恢复了面板引用（文件需重新拖入）"—— 而在 copy 语义下
+    //   文件根本没动过、条目也一直在：这句提示与事实相反，且记录被弹掉、无法再试
+    //   （违反 `UndoStack.h` 的"失败就不弹栈"契约）。
+    //   既然这条记录**没有任何可执行动作**（删不掉副本、也搬不回来），就不该进栈 ——
+    //   撤销链上不留假动作。真正的"取消复制"需要落点路径，属另一项能力（DoDragDrop
+    //   不提供），不在本轮伪造。
+    Log::Info(L"B5 拖出完成（复制/链接语义）：条目与 owned 副本都保留；"
+              L"落点未知 ⇒ 不记撤销（无任何可反做的动作）");
+    Log::Info(L"B5 拖出提示: " + b5::DragOutToast(eff, L"目标位置"));
   }
   if (dragOutFinished_) dragOutFinished_(cell, eff);
   return true;
@@ -704,7 +733,9 @@ bool FolderWindow::CommitInternalDrag(POINT ptScreen) {
     return false;
   }
   // 插入位是"缝隙编号"，而条目是全局下标 —— 必须把当前页内的缝隙换成全局下标
-  const int perPage = (int)layout_.itemsOnPage;
+  //   2026-11-01：容量用 `layout_.perPage`（cols×rows），**不是** `itemsOnPage`
+  //   （后者是"本页实际条目数"，最后一页会变小 ⇒ 第 2 页排序会算到错误位置）。
+  const int perPage = (int)layout_.perPage;
   const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
   const int toGlobal = pageBase + to;
   if (toGlobal == from || toGlobal == from + 1) {
@@ -763,11 +794,16 @@ int FolderWindow::ShowItemMenu(int cell) {
   HMENU menu = CreatePopupMenu();
   if (!menu) return kMenuNone;
   const auto& labels = MenuLabels();
+  // 2026-11-01：格号 → 条目下标只算一次，并且**必须**带 model_ 上界检查：
+  //   CellToItemIndex 会按 items_.size() 放宽（见其注释），只判 `idx >= 0` 就索引 model_
+  //   在"只走 SetItems 的窗口"上是越界读。
+  const int menuIdx = CellToItemIndex(cell);
+  const bool hasModelItem = (menuIdx >= 0 && (size_t)menuIdx < model_.size());
+  const bool itemMissing = hasModelItem && model_[(size_t)menuIdx].missing;
   for (size_t i = 0; i < labels.size(); ++i) {
     // 失效条目：只留"移除引用"与"属性"可用（灰显其余，而不是让用户点了没反应）
     bool enabled = true;
-    const int idx = CellToItemIndex(cell);
-    if (cell >= 0 && idx >= 0 && model_[(size_t)idx].missing) {
+    if (itemMissing) {
       enabled = (idForIndex((int)i) == kMenuRemoveRef) || (idForIndex((int)i) == kMenuProperties);
     }
     AppendMenuW(menu, MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), (UINT_PTR)idForIndex((int)i),
@@ -888,6 +924,7 @@ bool FolderWindow::InvokeMenuItem(int cell, int id) {
 void FolderWindow::simulateDragOutMoveForTest(int cell, const std::wstring& destPath) {
   const int idx = CellToItemIndex(cell);
   if (idx < 0) return;
+  if ((size_t)idx >= model_.size()) return;   // 2026-11-01：同 StartDragOut 的上界检查
   const b5::Item it = model_[(size_t)idx];
   b5::DragOutRecord rec;
   rec.itemPath = it.path;
@@ -909,6 +946,7 @@ void FolderWindow::simulateDragOutMoveForTest(int cell, const std::wstring& dest
 void FolderWindow::simulateDragOutCopyForTest(int cell, const std::wstring& destPath) {
   const int idx = CellToItemIndex(cell);
   if (idx < 0) return;
+  if ((size_t)idx >= model_.size()) return;   // 2026-11-01：同 StartDragOut 的上界检查
   const b5::Item it = model_[(size_t)idx];
   b5::DragOutRecord rec;
   rec.itemPath = it.path;

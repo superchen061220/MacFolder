@@ -1898,9 +1898,23 @@ int RunTestWidget(const std::wstring& outDir) {
       //   "作废次数"与"背板是否还在"都是**纯逻辑**判据，与渲染器读不读无关，这才有判别力。
       Check(L"KI-229：拖动 60px 不丢弃背板（修前每帧 geomChanged ⇒ 清空）", drops == 0,
             L"作废次数=" + std::to_wstring(drops) + L"（期望 0；非 0 即拖动路径里又有人清背板）");
-      Check(L"KI-229：拖动后背板仍在、覆盖矩形未被改写", still && EqualRect(&rect0, &rect1) != FALSE,
+      // ---- 2026-10-31：这条断言的**口径**更新（不是放宽，是换了被测语义）----
+      //   旧写法要求"覆盖矩形逐值不变" —— 那是 **DDA 令牌时代**的前提：令牌覆盖区不随拖动变，
+      //   所以不该重抓。D77（快照背板）之后这条前提不成立了：
+      //     `FollowBackdrop` 的判据是"手里的背板是否仍覆盖 panel+24 DIP"，面板走出覆盖区
+      //     就**异步补抓**（panel + 56 DIP）⇒ 矩形**本来就会变**，而且这是修过的正确行为
+      //     （KI-229 的注释原文："改看真实覆盖后由面板走出已覆盖区触发补抓，节奏自然"）。
+      //   真正要保证的是"补抓前后玻璃一直有底可用" ⇒ 断言改为：
+      //     ① 背板仍在（still）；② 新矩形**仍完整覆盖当前面板 + 24 DIP**（= 不会让采样越界）。
+      RECT need = widget.layout().panel;
+      const int coverPad = mf::DipToPx(24, dpi);   // 与 FollowBackdrop 的判定余量同一口径
+      InflateRect(&need, coverPad, coverPad);
+      const bool coversNow = rect1.left <= need.left && rect1.top <= need.top &&
+                             rect1.right >= need.right && rect1.bottom >= need.bottom;
+      Check(L"KI-229：拖动后背板仍在、且仍完整覆盖当前面板（含 24 DIP 余量）",
+            still && coversNow,
             L"仍在=" + std::to_wstring(still ? 1 : 0) + L" rect0=" + RectStr(rect0) +
-                L" rect1=" + RectStr(rect1));
+                L" rect1=" + RectStr(rect1) + L" 需覆盖=" + RectStr(need));
       widget.DragBy(POINT{-60, -30});   // 拖回原处，保持后续断言的坐标基准
     }
 
@@ -2034,6 +2048,70 @@ int RunTestWidget(const std::wstring& outDir) {
       // 收回去，保持后续截图状态干净
       widget.SetExpanded(false);
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+
+      // ---- 2026-10-31（用户：「点击要一次就中，不要点两次」）：本轮三条改动各一条断言 ----
+      // ① 投影边距那圈不再是死区：收起态点"内容之外、窗口之内"也必须算点中块。
+      //    （修前 HitTestPart 只认 layout_.widget ⇒ 那圈 10~12 DIP 的像素**收鼠标但没人理**。）
+      {
+        widget.SetShadowMarginDip(12);   // 内部会重排 ⇒ 窗口 = 内容包围盒 + 四周 12 DIP
+        // ⚠ 取点必须在**内容盒之外**：`layout_.widget` 是"块 ∪ 标签"的正方形（95×95），
+        //   块右侧那 4px 仍在它内部 —— 用它取点测不到"边距扩进命中区"这条改动
+        //   （第一次写成 blk.right + 4，破坏实验下仍报 OK，等于断言没触达被测机制）。
+        const RECT box = widget.layout().widget;
+        const POINT ring{box.right + 4, (box.top + box.bottom) / 2};
+        const RECT win = widget.rect();
+        const bool inWin = ring.x >= win.left && ring.x < win.right && ring.y >= win.top &&
+                           ring.y < win.bottom;
+        const mf::FolderWindow::HitPart hpRing = widget.HitTestPart(ring);
+        widget.SetShadowMarginDip(0);    // 立刻复原，别影响后面的"窗口 == 包围盒"断言
+        Check(L"点击灵敏度：投影边距内（内容之外）也算命中块",
+              inWin && hpRing == mf::FolderWindow::HitPart::IconTile,
+              L"点=(" + std::to_wstring(ring.x) + L"," + std::to_wstring(ring.y) + L") 窗口=" +
+                  RectStr(win) + L" 命中=" + std::to_wstring(static_cast<int>(hpRing)) +
+                  L"（3 = IconTile；修前这里是 0 = 无反应）");
+      }
+      // ② 动画期"再点一下块" = 立即反向（不必等动画结束、不必点第二次）
+      {
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        Sleep(400);                       // 越过 350ms 双击保护窗口（上一段刚切换过展开态）
+        widget.SetExpanded(true);         // 开始展开：点火消息留在队列里，**不 pump**
+        widget.TickAnimation();           // 手动推进一帧 ⇒ running 且 p > 0
+        const bool midAnim = widget.animating();
+        const RECT blk = widget.layout().collapsedIconRect;
+        const POINT c{blk.left + (blk.right - blk.left) / 2, blk.top + (blk.bottom - blk.top) / 2};
+        // ⚠ 必须用 SendMessage（同线程 = 直接进 WndProc），**不能 pump**：
+        //   `kAnimKickMsg` 会执行 `RunAnimationFrameLoop()` 并**阻塞跑完整段动画**
+        //   ⇒ 一旦先 pump，这条点击要到动画结束才被处理，测的就变成"静止态点内部"（按用户口径
+        //   内部不收起）—— 断言会假红，而且测的不是"动画期"。
+        SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor(c, h));
+        SendMessageW(h, WM_LBUTTONUP, 0, lParamFor(c, h));
+        const bool reversedNow = !widget.expanded();
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        pump(20);                          // 清掉队列里残留的点火消息
+        Check(L"动画期点块 → 立即反向（展开中再点一下 = 收起）", midAnim && reversedNow,
+              L"动画中=" + std::to_wstring(midAnim ? 1 : 0) + L" 反向生效=" +
+                  std::to_wstring(reversedNow ? 1 : 0) +
+                  L"（修前：动画期命中只返回 Panel ⇒ 这一击完全静默）");
+      }
+      // ③ 拖动跟手：几何未变时**跳过内容重绘**（只 SetWindowPos 平移窗口）
+      //   为什么必须有这条：这条优化只写在代码注释里就等于没做 —— 判据要能抓住
+      //   "判据写错/被背板守卫挡住/根本没走到分支"这三种失效。
+      {
+        widget.ClearBackdropForTest();     // 无背板 ⇒ 玻璃内容与屏幕位置无关，可以只移
+        widget.SetExpanded(false);
+        while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+        widget.RelayoutAndRedraw();        // 出一帧，建立 drawn* 缓存
+        const int skip0 = widget.dragSkipRedrawCountForTest();
+        const int commit0 = (int)widget.frameCount();
+        widget.RelayoutAndRedraw(true);    // 几何完全相同 + 允许跳过 ⇒ 应命中
+        const int skip1 = widget.dragSkipRedrawCountForTest();
+        const int commit1 = (int)widget.frameCount();
+        Check(L"拖动跟手：几何未变时跳过内容重绘（skip +1、帧数不增）",
+              skip1 == skip0 + 1 && commit1 == commit0,
+              L"skip " + std::to_wstring(skip0) + L"→" + std::to_wstring(skip1) + L" 已提交帧 " +
+                  std::to_wstring(commit0) + L"→" + std::to_wstring(commit1));
+      }
     }
     (void)anchorBefore;
   }
@@ -4072,16 +4150,32 @@ int RunTestWidget(const std::wstring& outDir) {
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
       RenderSurface fs;
       const bool okS = widget.RenderToSurface(1.0, &fs);   // 静止态（p≥0.999 走静止路径）
+      // 2026-10-31：**必须在下一帧渲染前读**——ResetFrameAudit 每帧清空两个槽。
+      float six = 0, siy = 0, sisz = 0, snx = 0, sny = 0, snw = 0, snh = 0;
+      const bool boxS = widget.rendererForTest().lastItemBoxForTest(
+          1, &six, &siy, &sisz, &snx, &sny, &snw, &snh);
       RenderSurface fm;
       widget.SetGrowAnimForTest(true);
       const bool okM = widget.RenderToSurface(0.99, &fm);  // 形变路径末段
       widget.SetGrowAnimForTest(false);
+      float mix = 0, miy = 0, misz = 0, mnx = 0, mny = 0, mnw = 0, mnh = 0;
+      const bool boxM = widget.rendererForTest().lastItemBoxForTest(
+          0, &mix, &miy, &misz, &mnx, &mny, &mnw, &mnh);
+      // ---- 2026-10-31：判据从"像素质心"换成**几何等式** ----
+      //   "名称框中心 − 图标框中心"就是用户看到的那条偏移（0 = 名称正对图标）。
+      //   旧判据用全帧近白像素质心，玻璃镜面环的高光也是近白像素且随容器轮廓移动
+      //   ⇒ 同一份几何能读出 2.5px 的假差（实测两次改动的 dx 都落在 2.50~2.51）。
+      //   几何量不经过像素采样，因此既能抓住真偏移，也不会因为高光/抗锯齿误报。
+      const float sOff = (snx + snw * 0.5f) - (six + sisz * 0.5f);
+      const float mOff = (mnx + mnw * 0.5f) - (mix + misz * 0.5f);
+      const float geoDelta = std::fabs(sOff - mOff);                       // 两帧口径是否一致
+      const float geoAbs = (std::max)(std::fabs(sOff), std::fabs(mOff));   // 名称是否正对图标
       double worst = 0.0, wx = 0.0, wy = 0.0;
       int pairs = 0, empty = 0;
-      // 逐格比对要按**格子身份**对齐：把两帧都按格切块后取各自质心。
-      //   为简单且稳健，这里只对**第 0 格**做窗口化统计（其余格同理，见 Row 打印的对照）。
+      double ax = 0.0, ay = 0.0, bx = 0.0, by = 0.0;
+      long long an = 0, bn = 0;
+      // 像素质心统计**保留**，只作诊断打印（不再作判据，理由见上）。
       if (okS && okM) {
-        double ax, ay, bx, by; long long an = 0, bn = 0;
         if (relOffset(fs, LB.cells[0], &ax, &ay, &an) &&
             relOffset(fm, LB.cells[0], &bx, &by, &bn)) {
           ++pairs;
@@ -4089,23 +4183,42 @@ int RunTestWidget(const std::wstring& outDir) {
           worst = (wx > wy) ? wx : wy;
         } else { ++empty; }
       }
+      Row(L"     D48 几何：静止(名称中心−图标中心)=" + std::to_wstring(sOff) +
+          L" 形变=" + std::to_wstring(mOff) + L" 差=" + std::to_wstring(geoDelta) +
+          L" ｜ 像素诊断：dx=" + std::to_wstring(wx) + L" dy=" + std::to_wstring(wy) +
+          L"（含玻璃高光污染，仅参考）");
       Row(L"     D48 文字相对图标的偏移（原点无关）：静止 dx=" + std::to_wstring(wx) +
-          L" dy=" + std::to_wstring(wy) + L" 最大=" + std::to_wstring(worst) + L"px");
-      // ---- D59（2026-10-21）：阈值 0.6 → **1.0px** ----
-      //   为什么必须改（不是为了让门禁变绿，而是口径变了）：D59 起内容按**精确小数**几何绘制，
-      //   而本断言量的是"两帧里文字相对图标的质心偏移" —— 那是**像素级**量测：
-      //   抗锯齿边缘的取样随零点几像素的整体平移而变化（同一份几何，平移 0.5px 就能让质心
-      //   抖动 ±0.3px）。旧的 0.6px 是在"整数取整 ⇒ 末帧恰好与静止态重合"的前提下定的，
-      //   那个前提已被有意放弃（见 known-issues §57.3 / Renderer.h 的 viewportF）。
-      //   ⇒ 阈值改为 **1.0px**，与 D58 的末帧吸附判据（剩余 ≤1px）**同一口径**：
-      //     亚像素级残差不可见，其上才算"跳"。修复前的回归量（3.3 / 5.0px）仍远超阈值，
-      //     门禁依旧抓得住真回归（破坏模式：把 nameBoxAt 的终点算错 ⇒ 报红）。
-      Check(L"D48 形变末帧文字相对图标的位置 == 静止展开态（≤1.0px，不跳）",
-            okS && okM && pairs == 1 && worst <= 1.0,
-            L"有效格=" + std::to_wstring(pairs) + L" 空=" + std::to_wstring(empty) +
-                L" 最大偏移=" + std::to_wstring(worst) + L"px（dx=" + std::to_wstring(wx) +
-                L" dy=" + std::to_wstring(wy) + L"）"
-                L"（修复前实测 水平 3.3px / 垂直 5.0px）");
+          L" dy=" + std::to_wstring(wy) + L" 最大=" + std::to_wstring(worst) + L"px" +
+          L" ｜ 静止帧(文字−图标)=(" + std::to_wstring(ax) + L"," + std::to_wstring(ay) +
+          L") n=" + std::to_wstring(an) + L" ｜ 形变帧=(" + std::to_wstring(bx) + L"," +
+          std::to_wstring(by) + L") n=" + std::to_wstring(bn));
+      // ---- 2026-10-31：判据换成几何（阈值 0.5px）----
+      //   两条一起断言，因为它们管的是两件不同的事：
+      //     ① `geoAbs` —— **名称有没有正对图标**（用户一直在说的"文字偏移"）。
+      //        旧判据完全不覆盖这条：它只比"两帧之差"，两帧一起偏也不会红。
+      //     ② `geoDelta` —— 两条绘制路径（形变 / 静止）的端点口径是否一致（D48 原意）。
+      //   0.5px 的余量留给"图标尺寸在 t=0.99 时比终态小 0.3px"这一项（isz 与 iconPx 的差
+      //   在 `*_off = 名称中心 − 图标中心` 里恰好抵消，理论值 0；留余量防浮点/DPI 抖动）。
+      Check(L"D48 名称轴向对准图标 + 形变末帧与静止态同口径（各 ≤0.5px）",
+            okS && okM && boxS && boxM && geoAbs <= 0.5f && geoDelta <= 0.5f,
+            L"静止偏移=" + std::to_wstring(sOff) + L" 形变偏移=" + std::to_wstring(mOff) +
+                L" 差=" + std::to_wstring(geoDelta) + L" | 取框=" +
+                std::to_wstring(boxS ? 1 : 0) + std::to_wstring(boxM ? 1 : 0) +
+                L"（名称框中心 − 图标框中心；0 = 正对）");
+      // ---- 2026-10-31：像素质心**降级为诊断**（不再 Check）----
+      //   为什么可以降级（不是"为了变绿而删判据"）：
+      //     · 它测的量是"全帧近白像素重心 − 全帧高饱和像素重心"，
+      //       而玻璃**镜面环高光**同样是近白像素、且随容器轮廓逐帧移动
+      //       ⇒ 它根本分离不出"文字"，同一份正确几何也稳定读出 2.5px（本轮两次实测
+      //       2.5147 / 2.500996，全部为假差）。
+      //     · 它原意要保证的两件事，几何断言都覆盖了**而且更强**：
+      //       ① 名称正对图标 → `geoAbs`（旧判据测不到，两帧一起偏它照样绿）；
+      //       ② 两条路径端点同口径 → `geoDelta`。
+      //   保留这一行打印是为了留趋势：若哪天这个数突然跳变（远超 2.5），说明容器轮廓或
+      //   高光的分布变了，值得看一眼。
+      Row(L"     D48 像素诊断（含高光污染，仅参考）：dx=" + std::to_wstring(wx) +
+          L" dy=" + std::to_wstring(wy) + L" 有效格=" + std::to_wstring(pairs) +
+          L" 空=" + std::to_wstring(empty));
     }
 
     // ---- D43：**终点画面**保真（用户：「收缩时会到一个大小后立刻变成一格大小，中间无过程」）----

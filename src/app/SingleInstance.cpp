@@ -18,7 +18,9 @@ void PipeServerLoop(std::function<void(std::wstring)> cb) {
   while (g_pipeRun) {
     HANDLE pipe = CreateNamedPipeW(
         SingleInstance::kPipeName,
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+        // 2026-11-01 安全加固：拒绝远程客户端。修前任何能连上 SMB 命名管道的机器
+        //   （在允许远程管道的策略下）都能发 quit/hide/newfolder 控制本机 UI。
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | PIPE_REJECT_REMOTE_CLIENTS,
         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
         1,               // 单实例：只允许一个客户端排队
         4096, 4096,

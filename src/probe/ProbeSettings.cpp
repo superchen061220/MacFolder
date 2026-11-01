@@ -293,6 +293,44 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     win.SetValue(SettingsWindow::kRowBlur, 60);      // 复位默认档
   }
 
+  // ---- ③ 后半：命中区必须与绘制区一致（2026-11-01 回归）----
+  //   修前 `ActivateRow` 对滑块/分段**没有控件左界**：点在这一行左侧的标签文字上
+  //   （视觉上不是控件）也会走换算，负值被 clamp 成 0 ⇒ 玻璃强度被静默写成 0 并**立即落盘**。
+  {
+    const double beforeValue = store.cfg.settings.glassStrength;
+    const int beforeChanged = changed;
+    const RECT rr = win.rowRectForTest(SettingsWindow::kRowGlass);
+    const bool hit = win.ClickAt(POINT{rr.left + 2, (rr.top + rr.bottom) / 2});
+    Check(L"A24 命中区前置：标签区点击确实落在该行内", hit);
+    Check(L"A24 点滑块行标签区不改值（命中区 == 绘制区）",
+          beforeValue > 0.01 &&
+              std::fabs(store.cfg.settings.glassStrength - beforeValue) < 1e-9 &&
+              changed == beforeChanged,
+          L"before=" + std::to_wstring(beforeValue) + L" after=" +
+              std::to_wstring(store.cfg.settings.glassStrength));
+  }
+
+  // ---- ③ 后半之二：滑块拖动只在松手时落盘（2026-11-01，KI-284）----
+  //   修前 `WM_MOUSEMOVE` 每变 1 个整数就 onChanged → SaveAtomic（一次拖动最多 100 次写盘）。
+  {
+    const RECT rr = win.rowRectForTest(SettingsWindow::kRowGlass);
+    const int before = changed;
+    win.BeginSliderDrag(SettingsWindow::kRowGlass, rr.right - 6);
+    const int afterBegin = changed;
+    win.SetValue(SettingsWindow::kRowGlass, 23, /*commit=*/false);   // 模拟拖动中
+    const int afterMove = changed;
+    win.EndSliderDrag();
+    const int afterEnd = changed;
+    Check(L"A24 拖动中不落盘（逐帧只预览）", afterBegin == before && afterMove == before,
+          L"begin=" + std::to_wstring(afterBegin - before) + L" move=" +
+              std::to_wstring(afterMove - before));
+    Check(L"A24 松手时落盘一次，且最终值生效",
+          afterEnd == before + 1 && std::fabs(store.cfg.settings.glassStrength - 0.23) < 1e-9,
+          L"callback=" + std::to_wstring(afterEnd - before) + L" value=" +
+              std::to_wstring(store.cfg.settings.glassStrength));
+    win.SetValue(SettingsWindow::kRowGlass, 50);   // 复位默认档
+  }
+
   // ---- ② 后半：重启保持（重新 Load 同一份文件）----
   {
     ConfigStore re;

@@ -281,6 +281,16 @@ bool Animator::AdvanceTo(double nowMs) {
   //     既保住"单子步不超过 MAX_DELTA_TIME_MS"（数值稳定 / 不跳变），
   //     又**不丢失**真实流逝的时间（总量守恒）。这与 wobble 的差别只在"丢不丢时间"，
   //     在正常的逐帧驱动下两者**行为一致**（每帧 dt 本来就在上限内）。
+  // 2026-11-01 修复：休眠/断点恢复后 dt 可能是几小时。下面的子步循环会按 66.7ms 切分，
+  //   8 小时 ≈ 43 万次迭代，全部在 UI 线程同步跑完（表现为"唤醒后卡一下"）。
+  //   超过 10s 视为**一次性大跳**：直接把时间轴推到 now，不再逐子步追赶。
+  //   ⚠ 不丢时间（springTimeMs_ 加上整段 dt）⇒ 后续 atRest 判据自然成立；
+  //     探针的虚拟时钟跳转是 `x*dur`（<10s），行为逐值不变。
+  constexpr double kMaxCatchUpTotalMs = 10000.0;
+  if (dt > kMaxCatchUpTotalMs) {
+    springTimeMs_ += dt;
+    dt = 0.0;
+  }
   while (dt > 0.0) {
     const double step = (dt > kMaxDeltaTimeMs) ? kMaxDeltaTimeMs : dt;
     springTimeMs_ += step;

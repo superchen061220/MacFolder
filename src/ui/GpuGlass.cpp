@@ -440,6 +440,12 @@ void GpuGlass::Shutdown() {
 bool GpuGlass::RenderToCpu(const GpuGlassParams& p, const uint8_t* backdrop, int bw, int bh,
                            int bstride, std::vector<uint8_t>* outBgra, std::wstring* err) {
   if (!outBgra || !backdrop || bw <= 0 || bh <= 0 || p.w <= 0 || p.h <= 0) return false;
+  // 2026-11-01：行距必须容得下一行 —— 否则下面的逐行 memcpy 会越界读调用方缓冲。
+  //   同功能的 Material.cpp / BackdropView::valid() 都有这条校验，只有这里漏了。
+  if (bstride < bw * 4) {
+    if (err) *err = L"背板行距小于一行的字节数（bstride < bw*4）";
+    return false;
+  }
   if (!Init(err)) return false;
   Impl* m = impl_;
   if (!m->EnsureBackdrop(bw, bh) || !m->EnsureRT(p.w, p.h)) {

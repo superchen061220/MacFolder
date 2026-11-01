@@ -1,0 +1,46 @@
+// MacFolder 资源脚本（2026-11-01，KI-285 / KI-287）
+//   三件事：把应用清单**嵌入** exe、给出 VERSIONINFO（"属性 → 详细信息"可读）、产品图标。
+//   ⚠ 图标 id = 101，与 `src/app/TrayHost.h` 的 `kAppIconResourceId` **必须一致**
+//     （两处各一份是刻意的：.rc 不吃 C++ 头，C++ 不吃 .rc 的 #define）。
+//     `--test-app` 有一条断言直接 `LoadIconW(101)` 非空 —— 忘把 .rc 编进构建时它会红。
+//   图标是 6 档 32bpp DIB（16/20/24/32/48/64），生成脚本口径见 known-issues §98.10。
+
+#include <windows.h>
+
+// ⚠ 本文件是 UTF-8；rc.exe 默认按 ANSI 读，中文会触发 RC2133。这行必须紧跟 include。
+#pragma code_page(65001)
+
+// 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID
+1 RT_MANIFEST "MacFolder.manifest"
+
+// 产品图标（托盘 + 窗口/快捷方式）。exe 的**第一个** ICON 资源还会被系统当作任务栏/文件图标。
+101 ICON "app.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION     0,1,0,0
+ PRODUCTVERSION  0,1,0,0
+ FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+ FILEFLAGS       0
+ FILEOS          VOS_NT_WINDOWS32
+ FILETYPE        VFT_APP
+ FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"          // 简体中文 / Unicode
+        BEGIN
+            VALUE "CompanyName",      "MacFolder"
+            VALUE "FileDescription",  "MacFolder —— Windows 桌面「程序文件夹」"
+            VALUE "FileVersion",      "0.1.0.0"
+            VALUE "InternalName",     "MacFolder"
+            VALUE "OriginalFilename", "MacFolder.exe"
+            VALUE "ProductName",      "MacFolder"
+            VALUE "ProductVersion",   "0.1.0.0"
+            VALUE "LegalCopyright",   "MIT License"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END
