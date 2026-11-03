@@ -278,6 +278,9 @@ class FolderWindow {
     paintDuringAnim_ = false;
     paintProgressDuringAnim_ = -1.0;
     lastPaintProgress_ = -1.0;
+    paintDuringAnimCount_ = 0;    // KI-288：两半同源清零（否则上一段的数会被算进本段）
+    paintSkippedDuringAnim_ = 0;
+    animCanvasResizes_ = 0;       // KI-290：画布 resize 计数同源清零
   }
   long long framesInWindow() const { return framesInWindow_; }
   long long overBudgetFrames() const { return overBudgetFrames_; }
@@ -413,6 +416,20 @@ class FolderWindow {
   //   与"当时是否在跑"同源，不依赖派发粒度。
   bool paintDuringAnimForTest() const { return paintDuringAnim_; }
   double paintProgressDuringAnimForTest() const { return paintProgressDuringAnim_; }
+  // ---- 2026-11-03（KI-288）：动画期 WM_PAINT **不再重绘** ----
+  // 为什么必须改（本轮读码 + 用户上报"打开动画强烈抖动"）：
+  //   `TickAnimation` 的 `SetWindowPos` 不带 `SWP_NOREDRAW` ⇒ 每帧让窗口失效；自走循环又逐帧
+  //   泵消息 ⇒ `WM_PAINT` 被派发 ⇒ 再跑一遍 `UpdateLayeredContent`（整帧渲染 + 一次 ULW 提交）。
+  //   这一遍的内容与 Tick 刚提交的那帧**完全相同**（progress 只在 Advance 里变），纯浪费；
+  //   更糟的是它发生在 `DwmFlush()` 之后、下一次 `Advance()` 采样之前 ⇒ **把采样相位往后推**
+  //   ⇒ 提交越过合成边界 ⇒ 该帧被显示两个刷新周期（这正是用户看到的抖动）。
+  //   ⇒ 分层窗 / DComp 窗的内容完全由我们提交，`WM_PAINT` 本来就不该出图：动画期只 `ValidateRect`。
+  // 判据（两个计数**必须相等**，且 ≥1）：动画期收到的 WM_PAINT 次数 == 被跳过（未重绘）的次数。
+  //   为什么用这对计数而不是一个"重绘次数"：单个计数写在跳过分支里**永远是 0**（死代码 = 假绿）；
+  //   写成"收到 / 跳过"两半，谁把 `UpdateLayeredContent` 挪回跳过之前、或删掉那个 return，
+  //   两半就对不上（收到 > 跳过）⇒ 断言必红。这是 KI-102 的纪律：记账点必须在被测行为的同一侧。
+  int paintDuringAnimCountForTest() const { return paintDuringAnimCount_; }
+  int paintSkippedDuringAnimForTest() const { return paintSkippedDuringAnim_; }
   // 投递一条 WM_PAINT（只投递、不注入系统输入；供探针在动画中途触发重绘路径）。
   bool PostPaintForTest() { return hwnd_ != nullptr && PostMessageW(hwnd_, WM_PAINT, 0, 0) != FALSE; }
 
@@ -708,6 +725,13 @@ class FolderWindow {
   // D57：其中"处理时动画确实仍在跑"的那一次（值 + 是否发生过）。见 paintDuringAnimForTest。
   bool paintDuringAnim_ = false;
   double paintProgressDuringAnim_ = -1.0;
+  // KI-288：动画期 WM_PAINT 的"收到 / 跳过"两半（必须相等，见 paintDuringAnimCountForTest）
+  int paintDuringAnimCount_ = 0;
+  int paintSkippedDuringAnim_ = 0;
+  // KI-290：动画期真正发生的"画布 resize"次数。正常 = **0** —— 画布在 Start 那一帧
+  //   由 `RelayoutAndRedraw` 一次铺开，之后 `TickAnimation` 的幂等守卫不该再动手；
+  //   非 0 说明有别的路径在改窗口（例如外部 relayout），是要查的信号。
+  int animCanvasResizes_ = 0;
   // D54：自走帧循环的防重入标志。循环内会泵消息 ⇒ 可能再次派发 WM_TIMER、
   //   或派发"动画期间又点了一下图标"的消息（后者会让 Animator 改方向，**不**需要递归）。
   bool animFrameLoopActive_ = false;
@@ -918,6 +942,22 @@ class FolderWindow {
   //   那圈只承载投影。产品入口显式开 12 DIP（见 main.cpp）。
   int ShadowMarginPx() const;
   RECT InflateByShadow(RECT r) const;
+
+  // ---- 2026-11-03（KI-290）：动画期的**固定画布**（屏幕坐标，未加 margin）----
+  // 为什么（用户：「有没有可能是你代码太复杂了」——是，而且复杂在**每帧改窗口尺寸**这一条）：
+  //   窗口逐帧改尺寸会连带 4 项每帧重做：
+  //     ① `Renderer` 的 WIC 位图 + D2D RT（`cachedW/H` 变 ⇒ 新建 + 清零 ~0.9MB）
+  //     ② 提交侧的 DIB section（`dibW/H` 变 ⇒ CreateDIBSection/DeleteObject）
+  //     ③ `UpdateLayeredWindow` 的表面（尺寸变 ⇒ DWM 重新分配）
+  //     ④ `SetWindowPos` 本身（DWM 重定位/重排）
+  //   ⇒ 4.4ms 的工作时间里有一大块是**为了改尺寸而付的固定税**，单帧尖峰一撞就掉帧。
+  //   做法：动画期窗口恒为"两端矩形的**并集** + margin"（内容整个行程都在里面），
+  //     每帧只改 `viewportF`（内容几何，浮点）。窗口边是 **alpha=0 的透明区**
+  //     （分层窗按 alpha 命中 ⇒ 不吃鼠标、不遮挡），所以画布大一圈**看不出来**。
+  //   ⇒ 位图/RT/DIB/ULW 表面在整段动画里**尺寸不变**，四项税一次付清；动画结束那一帧
+  //     再由 `justFinished` 收回终态矩形（一次收尾 resize）。
+  //   返回空矩形 = 当前不是生长动画（翻页不动几何，也不该换画布）。
+  RECT AnimCanvas() const;
   int shadowMarginDip() const { return shadowMarginDip_; }
   void SetShadowMarginDip(int dip);   // 改值会重排（窗口矩形随之变化）
 

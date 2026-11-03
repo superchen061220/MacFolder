@@ -262,6 +262,17 @@ class Renderer {
   // 失败返回 false 并写 log（不抛、不静默返回空图）。
   bool Render(const RenderInput& in, RenderSurface* surface);
 
+  // ---- 2026-11-03（KI-289）：图标**预热** ----
+  // 为什么需要（用户上报「打开动画强烈抖动」的一条实测通路）：
+  //   `getIcon` 是**同步 WIC 解码**（开文件 + 解码 + Fant 缩放 + 建 D2D 位图），单张 3~20ms。
+  //   收起态的 3×3 微预览只用到 9 张，其余条目在**展开的第一帧**才第一次被画到
+  //   ⇒ 那几帧里塞进 10~20 次解码 ⇒ 单帧 20~40ms ⇒ 一帧被显示 2~3 个刷新周期。
+  //   预热把这段成本挪到"点击之后、动画开始之前"（窗口还停在收起态，用户看到的是块本身）。
+  // 返回**本次新解码**的条数（已缓存的跳过）；`rt` 未就绪时返回 0（首帧会照常解码）。
+  int PrewarmIcons(const std::vector<std::wstring>& paths, float dpiScale);
+  // 供探针：当前图标缓存条数（判"预热真的发生在动画开始之前"，而不是动画里现解）。
+  int iconCacheSizeForTest() const;
+
   // 交叉淡变的权重曲线（2026-10-15，供探针逐点断言；纯静态函数）。
   //   块（微预览）在前段淡出、面板内容在后段淡入，中间重叠区形成溶解。
   static float BlockAlphaFor(double progress);   // 1 → 0

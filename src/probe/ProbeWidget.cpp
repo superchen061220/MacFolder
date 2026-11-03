@@ -4418,15 +4418,21 @@ int RunTestWidget(const std::wstring& outDir) {
     //   证据留档：历史对照帧 `morphsingle-{on,off}-p*.png` 与 D55 复检的判定见
     //   known-issues §49 KI-177 与 docs/evidence/D55-recheck-report-20261016.md。
 
-    // ---- (i) KI-179（D56 · D55 复检整改）：动画中途 WM_PAINT 必须按**当前进度**重绘 ----
-    //   为什么必须补（D55 独立复检实测）：D54 顺带修的"WM_PAINT 按当前进度重绘"**没有任何断言** ——
-    //     把该处改回恒按终态 `1.0`，三支门禁 237/90/68 **全绿**（known-issues §49 KI-179）。
-    //   判据取自**产品真正传给内容更新的那个值**：在 WM_PAINT 分支里**同一个变量**既传下去又记账
-    //     （照 KI-102 的纪律 —— 记账与使用必须同源，否则"改回恒 1.0"不会改变记账值 ⇒ 假绿）。
-    //   驱动方式 = **真实消息路径**（`SetExpanded` → `WM_TIMER` → 自走循环泵消息），与用户点击同一条；
-    //     只投递 WM_PAINT 消息，**不注入任何系统级输入**（桌面注入安全约束）。
-    //   ⚠ 必须在**动画仍在跑**时读那个值：动画结束后系统可能补发一条 WM_PAINT（那时正确值就是 1.0），
-    //     读晚了会**假红**。故循环里以 `widget.animating()` 为读值前提。
+    // ---- (i) KI-179 / KI-288：动画中途 WM_PAINT 的**契约**（2026-11-03 反过来了）----
+    //   旧判据（D54/KI-179）要求"WM_PAINT 必须按**当前进度**重绘，不得画终态 1.0"。
+    //   ⚠ 2026-11-03 修订：那条判据把"每帧渲染两遍"固化成了正确行为 —— 用户上报的
+    //     "打开动画强烈抖动"根因就在这儿：自走循环的 Tick 刚提交过同一帧，WM_PAINT 又整帧
+    //     渲染 + 再提交一遍，而且卡在 `DwmFlush()` 之后 / 下一次采样之前 ⇒ 采样相位后移
+    //     ⇒ 该帧显示两个刷新周期。
+    //   ⇒ 现契约：**动画期 WM_PAINT 只 ValidateRect，一次内容渲染都不做**（分层窗/DComp 窗的
+    //     画面完全由我们提交的位图提供，WM_PAINT 不承担出图职责）。
+    //   判别力（照 KI-102 纪律：记账点必须与被测行为同源）：
+    //     用"动画期收到 / 跳过"这对计数（`paintDuringAnimCount_` / `paintSkippedDuringAnim_`），
+    //     断言两者**相等且 ≥1**。单个数写在跳过分支里会恒为 0（死代码 = 假绿）——本轮
+    //     第一版就这么写过，被本断言当场抓出；成对之后，谁把 `UpdateLayeredContent` 挪回
+    //     return 之前、或删掉那个 return，两半就对不上 ⇒ 必红。
+    //   驱动方式仍是**真实消息路径**（`SetExpanded` → 自走循环泵消息），只投递 WM_PAINT，
+    //     不注入系统级输入（桌面注入安全约束）。
     {
       // 先回到"完全展开"的稳定态（与 D44/D54 段落同一纪律：不带着上一段的动画跑）
       widget.SetExpanded(true);
@@ -4465,11 +4471,15 @@ int RunTestWidget(const std::wstring& outDir) {
         }
         if (posted != 0 && !widget.animating()) break;
       }
-      Check(L"KI-179 动画中途 WM_PAINT 按**当前进度**重绘（不得画终态 1.0）",
-            got && pp >= 0.0 && pp < 1.0,
+      Check(L"KI-288 动画期 WM_PAINT 只 ValidateRect、不重绘内容（否则每帧渲染两遍 ⇒ 抖动）",
+            got && widget.paintDuringAnimCountForTest() > 0 &&
+                widget.paintDuringAnimCountForTest() == widget.paintSkippedDuringAnimForTest(),
             L"动画已启动=" + std::to_wstring(started ? 1 : 0) + L" 投递=" + std::to_wstring(posted) +
-                L" 动画中锁存=" + std::to_wstring(got ? 1 : 0) + L" WM_PAINT 处理次数=" +
-                std::to_wstring(widget.paintHandledForTest()) + L" 本次用的进度=" + std::to_wstring(pp));
+                L" 动画中收到=" + std::to_wstring(got ? 1 : 0) + L" WM_PAINT 处理次数=" +
+                std::to_wstring(widget.paintHandledForTest()) + L" 动画期收到=" +
+                std::to_wstring(widget.paintDuringAnimCountForTest()) + L" 跳过重绘=" +
+                std::to_wstring(widget.paintSkippedDuringAnimForTest()) + L"（必须相等且 ≥1）收到时的进度=" +
+                std::to_wstring(pp));
       while (widget.animating()) { widget.TickAnimation(); Sleep(1); }   // 收尾：别把动画留给下一段
     }
   }
@@ -4697,7 +4707,7 @@ int RunTestWidget(const std::wstring& outDir) {
   //   修复靠"缓存展开态包围盒 + 收起时反向插值"；本断言把该修复钉死。
   //   破坏方式（门禁 0）：把 AnimatedWidgetRect 的 `collapsing ? 1-progress : progress`
   //     改回 `progress` ⇒ 本条必须报红。
-  Row(L"\n## 收起动画（窗口逐帧缩回，非一帧跳完）");
+  Row(L"\n## 收起动画（内容逐帧缩回，非一帧跳完）");
   {
     widget.SetGrowAnimForTest(false);
     widget.SetExpanded(true);
@@ -4714,10 +4724,13 @@ int RunTestWidget(const std::wstring& outDir) {
     int earlyW = -1, earlyH = -1;
     if (widget.animating()) {
       widget.TickAnimation();
-      const RECT m = widget.rect();
+      // ---- 2026-11-03（KI-290）：量**内容矩形**，不再量窗口 ----
+      //   动画期窗口已改为"固定画布（两端并集）"，整段不变 ⇒ 量窗口会得到"恒等于并集"，
+      //   这条断言就变成**恒真**（假绿）。用户看到的尺寸是内容矩形，量它才对。
+      const RECT m = widget.AnimatedRectForTest(widget.animatorForTest().progress());
       earlyW = m.right - m.left; earlyH = m.bottom - m.top;
     }
-    Check(L"收起动画：**开头**窗口仍在展开态附近（不是第一帧缩到最小）",
+    Check(L"收起动画：**开头**内容仍在展开态附近（不是第一帧缩到最小）",
           earlyW * 10 >= ew * 7 && earlyH * 10 >= eh * 7,
           L"开头=" + std::to_wstring(earlyW) + L"x" + std::to_wstring(earlyH) + L" 展开=" +
               std::to_wstring(ew) + L"x" + std::to_wstring(eh) + L"（要求 ≥70%）");
@@ -4729,11 +4742,11 @@ int RunTestWidget(const std::wstring& outDir) {
       Sleep(1);
     }
     if (widget.animating()) {
-      const RECT m = widget.rect();
+      const RECT m = widget.AnimatedRectForTest(widget.animatorForTest().progress());
       midW = m.right - m.left; midH = m.bottom - m.top;
     }
     while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
-    Check(L"收起动画：中途窗口尺寸**严格介于**展开与收起之间（不是一帧跳完）",
+    Check(L"收起动画：中途内容尺寸**严格介于**展开与收起之间（不是一帧跳完）",
           midW > cw && midW < ew && midH > ch && midH < eh,
           L"收起=" + std::to_wstring(cw) + L"x" + std::to_wstring(ch) + L" 中途=" +
               std::to_wstring(midW) + L"x" + std::to_wstring(midH) + L" 展开=" +
@@ -4760,7 +4773,8 @@ int RunTestWidget(const std::wstring& outDir) {
       long long jump = 0;
       while (widget.animating() && fr < 300) {
         if (widget.TickAnimation()) {
-          const RECT r = widget.rect();
+          // KI-290：轨迹要画**内容**（窗口已恒定），否则整段轨迹是一串相同值、诊断失效
+          const RECT r = widget.AnimatedRectForTest(widget.animatorForTest().progress());
           const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
           if (fr > 0) {
             const long long d = llabs((long long)cx - ((long long)prev.left + prev.right) / 2) +

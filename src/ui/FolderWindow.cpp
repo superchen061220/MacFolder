@@ -1162,6 +1162,27 @@ bool FolderWindow::SetExpanded(bool on) {
   // D58：判停要按"视觉行程（px）"，但**行程只能等重排之后才知道**（展开态包围盒是重排算出来的；
   //   Start 必须在前 —— 否则 RelayoutAndRedraw 会按 p=1 画终态、用户看到"先跳一下"）。
   //   ⇒ Start 用标称时长起步，重排完立刻补设行程（首次 Advance 之前，判停还没用过它）。
+  // ---- 2026-11-03（KI-289）：**动画开始前**把本页图标解码完 ----
+  //   为什么必须在这里（而不是让渲染器在帧里解）：`getIcon` 是同步 WIC 解码，单张 3~20ms；
+  //   收起态 3×3 微预览只用得到 9 张，剩下的条目**第一次**被画到就是展开动画的第一帧
+  //   ⇒ 那几帧一次性塞进 10~20 次解码 ⇒ 单帧 20~40ms ⇒ 一帧占 2~3 个刷新周期（用户看到"打开一抖"）。
+  //   放这里的好处：窗口还停在收起态，用户看到的是块本身；这段耗时被"按下到开始动"吸收掉。
+  //   ⚠ 只预热**本页**（`itemsOnPage`）：翻页另有 SetPage 路径，预热整本会是几十张解码。
+  //   ⚠ 必须早于 `anim_.Start`：否则第一帧就可能已经先画了（预热就白做）。
+  if (on) {
+    std::vector<std::wstring> iconPaths;
+    iconPaths.reserve((size_t)layout_.itemsOnPage);
+    const int pageBase = currentPage_ * (layout_.perPage > 0 ? layout_.perPage : 0);
+    for (int i = 0; i < layout_.itemsOnPage; ++i) {
+      const int idx = pageBase + i;
+      if (idx >= 0 && idx < (int)renderItems_.size()) iconPaths.push_back(renderItems_[(size_t)idx].iconPng);
+    }
+    const int n = renderer_.PrewarmIcons(iconPaths, (float)dpi_ / 96.0f);
+    if (n > 0) {
+      Log::Info(L"KI-289: 展开前预热图标 " + std::to_wstring(n) + L" 张（缓存共 " +
+                std::to_wstring(renderer_.iconCacheSizeForTest()) + L" 张）");
+    }
+  }
   anim_.Start(on ? AnimKind::Expand : AnimKind::Collapse);
   if (desktopSvc_) {
     desktopSvc_->SetAnimating(true);                  // D77b：动画期间禁止真抓
@@ -1622,14 +1643,24 @@ bool FolderWindow::TickAnimation() {
   if (!justFinished) {
     const AnimKind k = anim_.kind();
     if (k == AnimKind::Expand || k == AnimKind::Collapse) {
-      // B7b-4a：窗口 = 内容矩形 **+ 外投影边距**（margin=0 时逐值等于内容矩形）
-      const RECT r = InflateByShadow(AnimatedWidgetRect(anim_.progress()));
-      const int rw = (int)(r.right - r.left);
-      const int rh = (int)(r.bottom - r.top);
-      if (rw > 0 && rh > 0) {
-        selfMoving_ = true;   // 屏蔽 WM_WINDOWPOSCHANGED 把"生长"误记成"用户拖动"
-        SetWindowPos(hwnd_, nullptr, r.left, r.top, rw, rh, SWP_NOZORDER | SWP_NOACTIVATE);
-        selfMoving_ = false;
+      // ---- KI-290：窗口 = **固定画布**（两端并集 + margin），整段动画只设一次 ----
+      //   旧写法每帧 `SetWindowPos(AnimatedWidgetRect(p) + margin)`，代价见 AnimCanvas() 的说明：
+      //   WIC 位图 / D2D RT / DIB / ULW 表面 / 窗口重排 五项每帧重做。
+      //   现在窗口在 Start 那一帧就到位（`RelayoutAndRedraw` 负责），这里只做**幂等守卫**：
+      //   尺寸或位置不符才设 —— 正常情况下整段动画一次都不会进 if。
+      const RECT c = InflateByShadow(AnimCanvas());
+      const int cw = (int)(c.right - c.left);
+      const int ch = (int)(c.bottom - c.top);
+      if (cw > 0 && ch > 0) {
+        const RECT cur = rect();
+        if (cur.left != c.left || cur.top != c.top || cur.right != c.right ||
+            cur.bottom != c.bottom) {
+          selfMoving_ = true;   // 屏蔽 WM_WINDOWPOSCHANGED 把"生长"误记成"用户拖动"
+          SetWindowPos(hwnd_, nullptr, c.left, c.top, cw, ch,
+                       SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+          selfMoving_ = false;
+          ++animCanvasResizes_;   // 实测口径：正常应恒为 1（Start 帧），>1 = 有东西在改画布
+        }
       }
     }
   }
@@ -1721,11 +1752,13 @@ bool FolderWindow::TickAnimation() {
     //   · `样本=M`：逐帧样本条数（探针判据的数据源；产品侧只作可观测性留痕）。
     swprintf_s(buf, L"FolderWindow: 动画结束 kind=%d 时长=%dms frames=%lld 平均帧耗时=%.1fms 最大=%.1fms "
                      L"平均间隔=%.1fms 最大=%.1fms 其中工作=%.1fms 等vsync=%.1fms 超预算=%lld "
-                     L"节拍源=WM_TIMER×%d 样本=%d 渲染=%.2fms 提交=%.2fms 泵消息=%.2fms 迭代=%.2fms",
+                     L"节拍源=WM_TIMER×%d 样本=%d 渲染=%.2fms 提交=%.2fms 泵消息=%.2fms 迭代=%.2fms "
+                     L"动画期WM_PAINT(收到=%d/跳过=%d) 画布resize=%d",
                (int)anim_.kind(), anim_.effectiveDurationMs(), framesInWindow_, avgFrameMs(), maxFrameMs_,
                avgFrameIntervalMs(), maxFrameIntervalMs_, sumWorkMs_ / n, sumFlushMs_ / n,
                overBudgetFrames_, timerWakeDrives_, frameSampleCount_,
-               sumRenderMs_ / n, sumSubmitMs_ / n, sumPumpMs_ / n, sumIterMs_ / n);
+               sumRenderMs_ / n, sumSubmitMs_ / n, sumPumpMs_ / n, sumIterMs_ / n,
+               paintDuringAnimCount_, paintSkippedDuringAnim_, animCanvasResizes_);
     Log::Info(buf);
     // ---- D77：落定后补抓背板（在统计行之后调 ⇒ 不污染本段的时长/帧数实测）----
     if (desktopSvc_) desktopSvc_->SetAnimating(false);
@@ -1778,6 +1811,27 @@ RECT FolderWindow::InflateByShadow(RECT r) const {
   const int m = ShadowMarginPx();
   if (m > 0) InflateRect(&r, m, m);
   return r;
+}
+
+// ---- KI-290：动画期固定画布 = 两端矩形的并集（见头文件说明）----
+//   ⚠ 必须是**并集**而不是"终点"：`GrowRectF` 连**中心**一起插值，内容会横向/纵向划过屏幕；
+//     只取一端会把另一端的中间帧裁掉（收起时尤其明显：t=0 的内容是整块面板）。
+//   ⚠ 本函数是"画布"的唯一真源：TickAnimation / RelayoutAndRedraw / UpdateLayeredContent
+//     三处都必须问它，各自算一份必然分叉（KI-102 家族）。
+RECT FolderWindow::AnimCanvas() const {
+  if (!anim_.running()) return RECT{};
+  const AnimKind k = anim_.kind();
+  if (k != AnimKind::Expand && k != AnimKind::Collapse) return RECT{};
+  RECT from{}, to{};
+  WidgetEndpoints(&from, &to);
+  if (from.right <= from.left || from.bottom <= from.top) return RECT{};
+  if (to.right <= to.left || to.bottom <= to.top) return RECT{};
+  RECT u{};
+  u.left = (std::min)(from.left, to.left);
+  u.top = (std::min)(from.top, to.top);
+  u.right = (std::max)(from.right, to.right);
+  u.bottom = (std::max)(from.bottom, to.bottom);
+  return u;
 }
 
 void FolderWindow::SetShadowMarginDip(int dip) {
@@ -1917,8 +1971,11 @@ void FolderWindow::RelayoutAndRedraw(bool skipContentIfUnchanged) {
                layout_.widget.top + bh};
   if (anim_.running() &&
       (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
-    const RECT r = AnimatedWidgetRect(anim_.progress());
-    if (r.right > r.left && r.bottom > r.top) winRect = r;
+    // ---- KI-290：动画期窗口 = 固定画布（两端并集）----
+    //   与 TickAnimation 走**同一个函数**（AnimCanvas），两端一致；这里负责"Start 那一帧就把
+    //   画布铺开"，之后整段动画 TickAnimation 的幂等守卫不会再有动作。
+    const RECT c = AnimCanvas();
+    if (c.right > c.left && c.bottom > c.top) winRect = c;
   }
   selfMoving_ = true;
   // B7b-4a：窗口比内容大一圈（四周各 shadowMarginPx），那圈只承载外投影
@@ -2418,17 +2475,16 @@ void FolderWindow::UpdateLayeredContent(double progress) {
     hadBackdropLastFrame_ = has;
   }
 
-  // ---- 2026-10-15：窗口生长 —— 渲染原点 = **当前窗口矩形**，并告知形变起点 ----
-  // 位图尺寸必须与当帧窗口尺寸一致，否则 ULW 会把它拉伸/裁切（观感是"内容跳变"）。
+  // ---- 2026-10-15：窗口生长 —— 渲染原点 = **当前画布**，并告知形变起点 ----
+  // 位图尺寸必须与窗口尺寸一致，否则 ULW 会把它拉伸/裁切（观感是"内容跳变"）。
+  // ---- 2026-11-03（KI-290）：画布 = **两端并集**（整段动画不变），内容按 `viewportF` 动 ----
+  //   这是本轮"减复杂度"的核心：动画期位图/RT/DIB/ULW 表面尺寸**恒定** ⇒ 不再每帧重建。
+  //   内容几何仍逐帧变（`AnimatedFloatRect`），窗口边界对用户不可见（alpha=0 透明区）。
   if (anim_.running() &&
       (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
-    const RECT r = AnimatedWidgetRect(progress);
-    if (r.right > r.left && r.bottom > r.top) {
-      // B7b-4a：位图尺寸 = **窗口**矩形（含外投影边距）；内容几何仍由 viewportF 给（不含边距）
-      in.viewportOverride = InflateByShadow(r);
-      // ---- D59：**亚像素内容几何**（与 RenderToSurface 同一行，探针不许分叉）----
-      //   窗口仍逐帧改整数尺寸（承载位图），但内容按精确小数缩放/平移地画进去
-      //   ⇒ 后段每帧 0.2~0.4px 的位移能如实上屏，不再是"隔 1~3 帧跳 1px"。
+    const RECT canvas = AnimCanvas();
+    if (canvas.right > canvas.left && canvas.bottom > canvas.top) {
+      in.viewportOverride = InflateByShadow(canvas);
       in.viewportF = AnimatedFloatRect(progress);
       in.morphBlockRect = layout_.collapsedWidgetRect;
       // 收起时内容交接必须**反向**（见 Renderer::morphReversed 说明）
@@ -2848,6 +2904,14 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       //   —— 一帧错位闪动，正是"每一帧都要平滑"要消灭的东西。
       //   （这不是 D54 新引入的：旧代码同样恒用 1.0，只是旧节拍下更难撞上。）
       //   静止时 `anim_.running()` 为假 ⇒ 仍是 1.0，与旧行为逐字节一致。
+      // ---- 2026-11-03（KI-288）**契约再改一层**：动画期干脆不出图 ----
+      //   用户上报"打开动画强烈抖动"，逐层追下去发现根因是**每帧渲染两遍**：
+      //   本分支在动画期调 `UpdateLayeredContent`，而自走循环的 Tick 刚刚提交过同一帧内容
+      //   （progress 只在 `Advance()` 里变，两次调用拿到的是同一个值）⇒ 纯浪费一次
+      //   整帧渲染 + 一次 ULW 提交；且它紧跟在 `DwmFlush()` 之后、下一次采样之前 ⇒
+      //   采样相位被推后 ⇒ 提交错过合成边界 ⇒ 该帧显示两个周期（= 抖动）。
+      //   ⇒ 动画期只 `ValidateRect`（下面的分支）。KI-179 的旧断言"必须按当前进度重绘"
+      //     恰好把这个缺陷固化成了契约，已随之改写为"动画期重绘次数 = 0"（见 --test-widget）。
       // ---- KI-179（D56 · D55 复检整改）：把"本处真正用于重绘的进度"记下来供探针断言 ----
       //   为什么必须**同一个变量**既传下去又记账（照 KI-102 的纪律）：若记账另算一份，
       //   那么"这里改回恒 1.0"的回归**不会改变记账值** ⇒ 断言变成假绿。实测双向证明见
@@ -2868,6 +2932,17 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       if (wasRunning) {
         paintDuringAnim_ = true;
         paintProgressDuringAnim_ = paintProgress;
+        ++paintDuringAnimCount_;
+        // ---- 2026-11-03（KI-288）：动画期 **不重绘**，只把窗口标为有效 ----
+        //   这一条是"打开动画强烈抖动"的主修：原来的 `UpdateLayeredContent(paintProgress)`
+        //   每帧把整幅画面**再渲染一遍 + 再提交一遍**（内容与 Tick 刚提交的那帧逐值相同），
+        //   而且发生在 `DwmFlush()` 之后、下一次采样之前 ⇒ 采样相位被推走 ⇒ 该帧多显示一个
+        //   刷新周期（锯齿式顿挫）。分层窗（ULW）与 DComp 窗的画面都来自我们主动提交的位图，
+        //   WM_PAINT 不承担任何出图职责 ⇒ 动画期跳过是**语义正确**的，不只是省时间。
+        //   ⚠ 不要把它改成"按当前进度重绘"—— 那正是这里原来做的事，也是抖动来源。
+        ++paintSkippedDuringAnim_;
+        ValidateRect(hwnd_, nullptr);
+        return 0;
       }
       UpdateLayeredContent(paintProgress);
       ValidateRect(hwnd_, nullptr);
