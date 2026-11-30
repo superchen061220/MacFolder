@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "app/Autostart.h"
+#include "app/SingleInstance.h"
 #include "app/TrayHost.h"
 #include "common/CmdLine.h"
 #include "common/Hotkey.h"
@@ -717,6 +718,19 @@ void TestMultiFolderWiring(bool injectBreak) {
 
 }  // namespace
 
+// ---- KI-291（2026-11-30）：单实例服务管道真的能建出来 ----
+//   实测：`PIPE_REJECT_REMOTE_CLIENTS` 在本机被 `CreateNamedPipeW` 直接拒绝(ERROR_INVALID_PARAMETER)
+//   ⇒ 服务线程第一轮就 return ⇒ 指令通道（show/hide/newfolder/settings/quit）**全程不存在**，
+//   而没有任何门禁看得见（第二个实例只在日志里留一句"转发并退出"）。
+//   这条断言走产品**同一条** create 实现，只把名字换成一次性的 —— 避免与"用户正开着的实例"抢名字。
+void TestSingleInstancePipe() {
+  std::wstring err;
+  const std::wstring name = L"\\\\.\\pipe\\MacFolder.SelfTest-" +
+                            std::to_wstring(GetCurrentProcessId());
+  Check(L"KI-291 单实例服务管道可创建（含远程拒绝被拒后的回落）",
+        SingleInstance::CreateServerPipeForTest(name, &err), err);
+}
+
 int RunTestApp(const std::wstring& outDir, bool injectBreak) {
   g_bad = 0;
   g_checks = 0;
@@ -741,6 +755,7 @@ int RunTestApp(const std::wstring& outDir, bool injectBreak) {
   }
   TestFolderNaming();
   TestGridText();
+  TestSingleInstancePipe();
   TestMultiFolderWiring(injectBreak);
 
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +

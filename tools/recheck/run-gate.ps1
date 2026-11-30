@@ -69,7 +69,8 @@ $gates = @(
   #   注：test-crash 测的是 A5「强杀 10 次后配置零丢失」，**不是**崩溃转储（那条仍缺）。
   @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 68 },
   #   2026-11-01（§98.7/§98.10）：app 57 → 64（热键严格解析 3 + 命令行分词 3 + 图标资源 1，A13 段）
-  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 64 },
+  #   2026-11-30（§101 / KI-291）：app 64 → 65（单实例服务管道可创建）
+  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 65 },
   @{ Name = 'test-crash';    Arg = { param($d) @(('--test-crash=' + $d)) };    Report = 'B6-test-crash.md';     Expect = 19 },
   # KI-263（2026-10-30）：崩溃**可观测性** —— 与上面那支无关（`--test-crash` 测强杀后配置不丢，
   #   被 TerminateProcess 杀的进程不走 UnhandledExceptionFilter，结构上测不到 dump）。

@@ -3,6 +3,18 @@
 把一个「程序文件夹」放到 Windows 桌面上：常态是一个文件夹图标（像原生桌面图标一样**沉在窗口之下**），
 **单击展开**成圆角网格，网格里**单击即启动**；支持**拖入 / 拖出 / 拖动排序**，位置与内容重启后保持不变。
 
+> **🧭 2026-11-30 状态快照（B7b-4b 收口 + 单实例通道修复）**：门禁 **946 项 ALL GREEN**
+> —— `widget 319 / render 179 / layout 80 / config 68 / app **65** / settings 75 / drop 42 / undo 23 /
+> capture 34 / material 39 / crash 19 / crashdump 3`。
+> **B7b-4b 证据已出**：`docs/evidence/B7b4-matrix-20261130/` 六张图（浅/深 × 3 网格，125% 档）
+> + 规格对照表；复现脚本 `tools/b7b4-matrix.py`。结论 = **字号/行高不改**（11/14 DIP 与 UI-v8 一致；
+> 内边距/格距/行数与文档的差异全部来自 D32/D33/D36）。**150%/200% 两档未拍**（单屏固定 125%）。
+> 顺带修掉 **KI-291**（P1，2026-11-01 引入）：`CreateNamedPipeW` 带 `PIPE_REJECT_REMOTE_CLIENTS`
+> 在本机返回 `ERROR_INVALID_PARAMETER(87)` ⇒ **单实例指令通道从未建立**（第二个实例的
+> show/hide/newfolder/settings/quit 全部静默丢失）。现改为"只在 87 时去掉该标志重试"，并新增
+> `--test-app` 断言（64→65，含门禁 0：删回落 ⇒ exit=2）。详见 [known-issues §101](docs/known-issues.md)。
+> **下面 11-01 及更早的快照块是历史记录，数字不再代表当前状态。**
+
 > **🧭 2026-11-01 状态快照（审查轮：跨页错位 · 设置面板误改写 · 默认路径健壮性）**：门禁 **945 项 ALL GREEN**
 > —— `render 179 / widget 319 / layout 80 / config 68 / app 64 / crash 19 / crashdump 3 / settings 75 /
 > drop 42 / undo 23 / material 39 / capture 34`。本轮修复（详见 [known-issues §98](docs/known-issues.md)）：

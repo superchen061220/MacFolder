@@ -32,6 +32,12 @@ class SingleInstance {
 
   // secondary：发送一条指令，返回是否送达
   static bool SendToPrimary(const std::wstring& cmd);
+
+  // 门禁用（KI-291）：用**自定义名字**跑一遍"建服务管道"的同一条实现（含
+  //   PIPE_REJECT_REMOTE_CLIENTS 被系统拒绝时的回落）。返回 true = 拿到了有效句柄（已关闭）。
+  //   为什么不直接测 kPipeName：产品已在运行时该名字必然被占（maxInstances=1），
+  //   门禁不能因为"用户正开着挂件"就红。
+  static bool CreateServerPipeForTest(const std::wstring& name, std::wstring* err);
 };
 
 }  // namespace mf

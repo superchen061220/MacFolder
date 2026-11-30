@@ -3651,3 +3651,37 @@ KI-286 已登记的**夹具概率性**（连跑多支门禁把磁盘缓存冲掉
 
 `widget 319 / render 179 / layout 80 / config 68 / app 64 / settings 75 / drop 42 / undo 23 /
 capture 34 / material 39 / crash 19 / crashdump 3` = **945 项 ALL GREEN**（`run-gate.ps1` 的 Expect 无需改）。
+
+---
+
+## §101 B7b-4b 截图矩阵 + KI-291（单实例管道从未建立，2026-11-30）
+
+> **来源**：B7b 收尾的最后一段（4b）要求"浅/深 × 3 网格 × DPI 截图对照表"。
+> 拍图需要先**优雅退出**正在跑的挂件，于是发现：`quit` 指令根本送不进去 —— 顺着查到一条
+> 从 2026-11-01 起就静默失效的通道。
+
+| 编号 | 级别 | 位置 | 问题 | 状态 |
+|---|---|---|---|---|
+| **KI-291** | **P1（功能静默失效 · 2026-11-01 引入）→ 已修** | `src/app/SingleInstance.cpp` `PipeServerLoop` | 2026-11-01 的安全加固把 `PIPE_REJECT_REMOTE_CLIENTS` 加进了 `CreateNamedPipeW` 的 `dwOpenMode`。**本机（Win11 26100）实测这个组合直接返回 `ERROR_INVALID_PARAMETER(87)`** ⇒ 服务线程第一轮就 `return` ⇒ **整条单实例指令通道从未存在**：第二个实例的 `show / hide / newfolder / settings / quit` 全部静默丢失，优雅退出也不可用（只剩强杀）。**为什么四周没人发现**：失败只写一行 Error 日志；用户侧表现是"点了没反应"；而门禁里没有任何一条断言看得见这条通道（`--test-app` 只测菜单/热键/命名）。 | **已修**。① 把建管道抽成 `CreateServerPipeNamed(name)`：先按原意带标志建，**只在 87** 时去掉该标志重试一次并记 Warn（远程面仍由 SMB/命名管道策略兜底，等价于 11-01 之前）；② 新增 `SingleInstance::CreateServerPipeForTest(name)`（用一次性名字，避免与用户正开着的实例抢 `maxInstances=1`）；③ `--test-app` 新增断言（64→**65**），并做**门禁 0**：删掉回落分支重编 ⇒ `FAIL … 0x80070057 (win32 87)`、`exit=2`；还原 ⇒ 65/0。 |
+
+### 101.1 B7b-4b 交付物
+
+- `docs/evidence/B7b4-matrix-20261130/`：`B7b4-{dark,light}-{3x3,4x4,5x4}.png` 六张 + `manifest.txt` + `README.md`（规格对照表）。
+- `tools/b7b4-matrix.py`：**可复现**（`python tools/b7b4-matrix.py` 一次生成 6 份夹具配置与 6 张图）；
+  6 次"启动 → 管道 quit → 退出"干净收尾。两个踩过的坑已写进脚本注释：
+  ① 不声明 Per-Monitor-V2 ⇒ `GetWindowRect` 报虚拟化坐标（301px 的窗口报成 241px），裁图会切掉面板右侧；
+  ② 管道的 `quit` 必须写 **UTF-16LE**（产品按 `wchar_t` 读），写 ASCII 会变成乱码指令。
+
+### 101.2 结论：字号/行高本轮不改
+
+- 名称 11 DIP / 行高 14 DIP（`kNameFontDip` / `kNameLineDip`）与 UI-v8 一致；
+  浅色主题内容色走 `theme::ContentFor(false)`（D73），截图两档都清晰。
+- 与文档不一致的三处数值**都是已定稿决策**，不是漂移：内边距 16→**8 DIP**（D36）、
+  格边长 92→**68 DIP**（D32→D33）、名称 2 行→**1 行省略**（D32）。
+- 未覆盖：**150% / 200% DPI**（本机单屏固定 125%，改缩放要动系统设置并重启会话）；
+  脚本本身无 DPI 假设，换机器直接可跑。
+
+### 101.3 本轮门禁
+
+`widget 319 / render 179 / layout 80 / config 68 / app **65** / settings 75 / drop 42 / undo 23 /
+capture 34 / material 39 / crash 19 / crashdump 3` = **946 项 ALL GREEN**（`run-gate.ps1` 的 Expect 已同步 64→65）。

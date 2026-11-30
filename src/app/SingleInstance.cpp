@@ -14,18 +14,42 @@ std::thread g_pipeThread;
 std::atomic<bool> g_pipeRun{false};
 HANDLE g_pipeWake = nullptr;   // 用来打断 ConnectNamedPipe 的阻塞
 
+// 2026-11-30 · KI-291：本机（Win11 26100）实测 `CreateNamedPipeW` 一旦带
+//   `PIPE_REJECT_REMOTE_CLIENTS` 就直接返回 ERROR_INVALID_PARAMETER(87)
+//   ⇒ 服务线程立刻 return ⇒ **整条单实例指令通道根本不存在**。
+//   症状不是崩溃而是静默：第二个实例的 show / hide / newfolder / settings / quit 全部丢失
+//   （16:39 的日志里就是这一行；同时它也让"优雅退出"只能靠 TerminateProcess）。
+//   处置：先按原意带标志建；**只在 87** 时去掉该标志重试一次，并记一条 Warn。
+//   远程面仍由 SMB / 命名管道策略兜底；这里不新增任何监听。（不带标志时与 2026-11-01 前一致）
+HANDLE CreateServerPipeNamed(const wchar_t* name) {
+  const DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | PIPE_REJECT_REMOTE_CLIENTS;
+  HANDLE pipe = CreateNamedPipeW(
+      name, openMode,
+      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+      1,               // 单实例：只允许一个客户端排队
+      4096, 4096,
+      0,              // 默认超时
+      nullptr);
+  if (pipe != INVALID_HANDLE_VALUE) return pipe;
+
+  const DWORD err = GetLastError();
+  if (err != ERROR_INVALID_PARAMETER) return pipe;
+
+  static bool warned = false;
+  if (!warned) {
+    warned = true;
+    mf::Log::Warn(L"SingleInstance: PIPE_REJECT_REMOTE_CLIENTS 被系统拒绝(87) → 去掉该标志重建"
+                  L"（KI-291）；单实例指令通道恢复正常，远程访问改由系统策略兜底");
+  }
+  return CreateNamedPipeW(
+      name, openMode & ~PIPE_REJECT_REMOTE_CLIENTS,
+      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+      1, 4096, 4096, 0, nullptr);
+}
+
 void PipeServerLoop(std::function<void(std::wstring)> cb) {
   while (g_pipeRun) {
-    HANDLE pipe = CreateNamedPipeW(
-        SingleInstance::kPipeName,
-        // 2026-11-01 安全加固：拒绝远程客户端。修前任何能连上 SMB 命名管道的机器
-        //   （在允许远程管道的策略下）都能发 quit/hide/newfolder 控制本机 UI。
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-        1,               // 单实例：只允许一个客户端排队
-        4096, 4096,
-        0,              // 默认超时
-        nullptr);
+    HANDLE pipe = CreateServerPipeNamed(SingleInstance::kPipeName);
     if (pipe == INVALID_HANDLE_VALUE) {
       mf::Log::Error(std::wstring(L"SingleInstance: CreateNamedPipeW 失败 ") + mf::LastErrorText());
       return;
@@ -143,6 +167,16 @@ bool SingleInstance::SendToPrimary(const std::wstring& cmd) {
     else WaitNamedPipeW(kPipeName, 100);
   }
   return false;
+}
+
+bool SingleInstance::CreateServerPipeForTest(const std::wstring& name, std::wstring* err) {
+  HANDLE h = CreateServerPipeNamed(name.c_str());
+  if (h == INVALID_HANDLE_VALUE) {
+    if (err) *err = L"CreateNamedPipeW 失败 " + mf::LastErrorText();
+    return false;
+  }
+  CloseHandle(h);
+  return true;
 }
 
 }  // namespace mf
