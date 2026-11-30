@@ -13,6 +13,10 @@
 > 在本机返回 `ERROR_INVALID_PARAMETER(87)` ⇒ **单实例指令通道从未建立**（第二个实例的
 > show/hide/newfolder/settings/quit 全部静默丢失）。现改为"只在 87 时去掉该标志重试"，并新增
 > `--test-app` 断言（64→65，含门禁 0：删回落 ⇒ exit=2）。详见 [known-issues §101](docs/known-issues.md)。
+> **同日 B8 第一刀**：`tools/package.ps1` / `install.ps1` / `uninstall.ps1` 交付并实跑 ——
+> 产出 `dist\MacFolder-0.1.0.0-win64.zip`（740 KB，SHA256 `502DABF0…5199F`），卸载支持
+> `-RemoveData`（默认保留数据）、删自启、只删含 `MacFolder.exe` 的目录；A10 从"无法验收"变为可执行。
+> 18 条生效验收的逐条状态见 [B8-验收清单](docs/B8-验收清单-20261130.md)（自动 10 / 部分 2 / 待人工-环境 4）。
 > **下面 11-01 及更早的快照块是历史记录，数字不再代表当前状态。**
 
 > **🧭 2026-11-01 状态快照（审查轮：跨页错位 · 设置面板误改写 · 默认路径健壮性）**：门禁 **945 项 ALL GREEN**

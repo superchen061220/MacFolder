@@ -3685,3 +3685,30 @@ capture 34 / material 39 / crash 19 / crashdump 3` = **945 项 ALL GREEN**（`ru
 
 `widget 319 / render 179 / layout 80 / config 68 / app **65** / settings 75 / drop 42 / undo 23 /
 capture 34 / material 39 / crash 19 / crashdump 3` = **946 项 ALL GREEN**（`run-gate.ps1` 的 Expect 已同步 64→65）。
+
+---
+
+## §102 B8 第一刀：打包 / 安装 / 卸载（2026-11-30）
+
+> **来源**：B8「收尾与全量验收」的第一项（打包与卸载清理）。此前仓库里**一个打包/卸载脚本都没有**，
+> A10 无法验收。本轮补齐并实跑。
+
+| 项 | 结论 |
+|---|---|
+| **产物** | `dist\MacFolder-0.1.0.0-win64.zip`（740 KB；exe 1,627 KB；SHA256 `502DABF0…5199F`）；`.gitignore` 新增 `/dist/` |
+| **脚本** | `tools/package.ps1`（打包）· `tools/install.ps1`（可选安装，复制到 `%LOCALAPPDATA%\Programs` + 开始菜单）· `tools/uninstall.ps1`（卸载） |
+| **三条纪律** | ① 版本号**只读 exe 的 VERSIONINFO**（`.rc` 唯一真源）；② 源码比 exe 新就**拒绝打包**（同门禁的新鲜度闸门）；③ **不打包用户数据** |
+| **卸载语义** | 停进程（管道 quit → 超时才强杀）→ 删 `HKCU\...\Run` 的 `MacFolder` → 删程序目录（**只认含 MacFolder.exe 的目录**）→ 脚本自删；**数据默认保留**，`-RemoveData` 才删 `%APPDATA%\MacFolder` 与 `%LOCALAPPDATA%\MacFolder` |
+
+### 102.1 两个实现坑（都实测过）
+
+1. **PS 5.1 按 ANSI 读 `.ps1`**：中文注释存成无 BOM 的 UTF-8 会被当成 GBK ⇒ 引号被吞、`ParserError`。
+   必须 **UTF-8 with BOM**（本轮首版就这么炸的）。二次转换时还要用 `utf-8-sig` 读，否则会写出**双 BOM**（`﻿#` 被当成命令）。
+2. **不用 `Remove-Item` 管道删目录**：改为 `[IO.File]::Delete` / `[IO.Directory]::Delete` —— 路径逐条显式、
+   失败可逐条报；某些受限环境会直接拦截 `Remove-Item`（本轮实测报 `missing path operand`）。
+
+### 102.2 验收进度
+
+见 [B8-验收清单-20261130.md](B8-验收清单-20261130.md)：18 条生效验收里，**自动覆盖 10 条**、
+部分 2 条（A6/A18 缺 150/200% 与四边截图）、待人工/环境 4 条（A1/A4/A9/A12）、脚本覆盖 1 条（A10）。
+**B8 未收尾**，剩余项已在该清单 §3 逐条列出。
