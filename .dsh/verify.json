@@ -1,0 +1,4 @@
+{
+  "quick": ["pwsh", "-NoProfile", "-File", "tools/agent/check.ps1"],
+  "full": ["pwsh", "-NoProfile", "-File", "tools/agent/check.ps1"]
+}

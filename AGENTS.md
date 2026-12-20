@@ -7,6 +7,7 @@ Win32 桌面文件夹（C++20 / MSVC / CMake+Ninja）。真相文档在 `README.
 - 增量构建：`tools\build-b1.cmd Release` → 产物 `build\bin\MacFolder.exe`
 - 瘦身构建（发布用，不含探针）：`tools\build-b1.cmd slim` → `build-slim\bin\MacFolder.exe`
 - 一键检查：`pwsh -NoProfile -File tools\agent\check.ps1`（增量构建 + 冒烟门禁 `--test-config`、`--test-layout`；`-SkipBuild` 只跑门禁；`-Tests '--test-x'` 自定义）
+- DSH 内等价入口：`verify_project` 工具（`repoRoot=C:\Users\19155\Desktop\MacFolder`，`mode=quick|full`，命令定义在 `.dsh/verify.json`）——改完代码、说“完成”之前调用它
 - 基线回归（每批开工前）：`pwsh -NoProfile -File tools\regression.ps1 -Batch B1`
 - 打包：`powershell -ExecutionPolicy Bypass -File tools\package.ps1`（只打 `build-slim\`，不要拿带探针的构建发布）
 
