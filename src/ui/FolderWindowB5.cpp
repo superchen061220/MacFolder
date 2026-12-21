@@ -580,6 +580,7 @@ bool FolderWindow::Undo() {
 
   // 先做文件动作（失败就不弹栈，用户还能再试 —— 见 UndoStack::Peek 的注释）
   bool fileOk = true;
+  bool copyRestoreFailed = false;   // P2-C：备份恢复失败 ⇒ 降级为"只还原条目"
   if (plan.deleteDestFile && !rec.dragOut.destPath.empty()) {
     // 目标那一份是我们拖出去的副本/链接：删掉它。删不掉（被占用）就**不弹栈**。
     fileOk = DeleteFileW(rec.dragOut.destPath.c_str()) != FALSE;
@@ -593,9 +594,17 @@ bool FolderWindow::Undo() {
   if (fileOk && plan.restoreOwnedCopy && !plan.restoreCopyFrom.empty()) {
     // §7.3：撤销"移除引用"要**同时**把 owned 副本恢复回来（从删除前建的备份）
     fileOk = RestoreFromBackup(plan.restoreCopyFrom, plan.restoreCopyTo);
-    if (!fileOk) Log::Warn(L"B5 撤销：owned 副本恢复失败（条目仍会还原，但文件需要重新拖入）");
+    if (!fileOk) {
+      // 2026-11-30（P2-C）：备份恢复失败**不等于**整条撤销失败。旧写法有两个毛病：
+      //   ① 日志写着"条目仍会还原"，实际却在这里 return 掉、条目也没回来 —— 最坏情况
+      //      是「条目消失 + 文件没回来」，与日志承诺正好相反；
+      //   ② 与 PlanRemoveUndo 的 NeedFile 分支（"条目回来、文件需重新拖入"）语义冲突。
+      //   现在降级为 NeedFile 语义：条目照常还原，只是文件要用户重新拖入。
+      copyRestoreFailed = true;
+      Log::Warn(L"B5 撤销：owned 副本恢复失败 —— 降级为只还原条目引用（文件需重新拖入）");
+    }
   }
-  if (!fileOk) {
+  if (!fileOk && !copyRestoreFailed) {
     Log::Error(L"B5 撤销：文件动作失败，本轮不弹栈（可重试）");
     return false;
   }
@@ -610,8 +619,12 @@ bool FolderWindow::Undo() {
   b5::RefreshMissing(&model_);
   undo_.CommitPop();
   ApplyModelAndPersist(std::wstring(L"撤销") + b5::UndoKindName(rec.kind));
-  Log::Info(L"B5 撤销完成: " + plan.message);
-  lastUndoMessage_ = plan.message;
+  // P2-C：提示文案必须与真实结果一致（旧写法在这里仍然报"恢复条目与 owned 副本"）
+  const std::wstring undoMsg =
+      copyRestoreFailed ? L"已撤销：条目已恢复，但 owned 副本恢复失败，请重新拖入该文件"
+                        : plan.message;
+  Log::Info(L"B5 撤销完成: " + undoMsg);
+  lastUndoMessage_ = undoMsg;
   return true;
 }
 

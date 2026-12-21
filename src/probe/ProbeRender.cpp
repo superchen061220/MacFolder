@@ -447,24 +447,45 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       }
     }
 
-    if (c.empty) {
-      // 空态虚线：**必须比面板内部更亮**（虚线是 .34 白叠在面板上）。
-      // 不用"该区域有不透明像素"——那连面板底色一起算，等于恒真（弱断言）。
-      const int dx = want.left + ((want.right - want.left) - 192 * (int)c.dpi / 96) / 2;
-      const int dy = want.top + 16 * (int)c.dpi / 96;
-      const int dw = 192 * (int)c.dpi / 96;
-      const int dh = 92 * (int)c.dpi / 96;
-      const double innerMean = MeanLuma(s, dx + 30, dy + 30, dx + dw - 30, dy + dh - 30);
-      // ⚠ 只在**顶边 3 行**里数（那里只有虚线、没有文字）：
-      //   首版把整个虚线框都算进去，结果文字自己就能凑够亮像素数 ——
-      //   "看起来通过"但根本没证明虚线存在（弱断言，已实测识别并收紧）。
-      const int ringMean = (int)MeanLuma(s, dx, dy, dx + dw, dy + 3);
-      const int bright = CountBrighterThan(s, dx, dy, dx + dw, dy + 3, innerMean + 8.0);
-      Check(L"空态虚线比面板内部更亮（真画出虚线，且只在顶边计数）", bright > 30,
-            L"顶边更亮像素=" + std::to_wstring(bright) + L" 顶边带均值=" +
-                std::to_wstring(ringMean) + L" 内部均值=" + std::to_wstring((int)innerMean));
-      const int text = CountOpaque(s, dx, dy + 8 * (int)c.dpi / 96, dx + dw, dy + 80 * (int)c.dpi / 96);
-      Check(L"空态两行文案已画", text > 100, L"不透明像素=" + std::to_wstring(text));
+    if (c.empty && !c.collapsed) {
+      // ---- A-1（2026-12-10）：空态虚线框 = **面板四边内缩 kEmptyDashInsetDip** ----
+      //   ⚠ 修前这里按 UI-v3 的 192×92 硬编码算"期望框"，而产品早就不画那个尺寸了
+      //     ⇒ 断言量的是一个**产品里不存在的矩形**（假绿）。现在按现行契约算。
+      //   ⚠ 必须限定 `!c.collapsed`：收起态的空文件夹走的是"9 个空位"分支（KI-266），
+      //     根本没有虚线框 —— 修前这条断言对收起态也跑，靠 0.22 的空位方块凑够亮像素，
+      //     是彻底的假绿。
+      const int inset = Renderer::kEmptyDashInsetDip * (int)c.dpi / 96;
+      const int dl = want.left + inset, dt = want.top + inset;
+      const int dr = want.right - inset, db = want.bottom - inset;
+      // ① 几何：虚线框必须完整落在画布内（这条是 10-22 P1-2 的直接判据，修前必红）
+      Check(L"A-1 空态虚线框完整落在画布内（四边都不被硬裁）",
+            dl >= 0 && dt >= 0 && dr <= s.w && db <= s.h && dr > dl && db > dt,
+            L"框=" + RectStr(RECT{dl, dt, dr, db}) + L" 画布=" + std::to_wstring(s.w) + L"x" +
+                std::to_wstring(s.h));
+      // ② 四条边**各自**都真的画出了虚线（只数 3px 边带，避开圆角与文字）。
+      //    为什么逐边判而不是只看顶边：修前左右边在 x=−25 / x=177、底边在 y=114，
+      //    全部在画布外 ⇒ 逐边判会当场报红，而"只看顶边"那条修前就是绿的。
+      const double innerMean = MeanLuma(s, dl + 8, dt + 8, dr - 8, db - 8);
+      const double thr = innerMean + 8.0;
+      const int topN = CountBrighterThan(s, dl, dt, dr, dt + 3, thr);
+      const int botN = CountBrighterThan(s, dl, db - 3, dr, db, thr);
+      const int lefN = CountBrighterThan(s, dl, dt, dl + 3, db, thr);
+      const int rigN = CountBrighterThan(s, dr - 3, dt, dr, db, thr);
+      Check(L"A-1 虚线四条边都画出（顶/底/左/右逐边计数）",
+            topN > 10 && botN > 10 && lefN > 10 && rigN > 10,
+            L"顶=" + std::to_wstring(topN) + L" 底=" + std::to_wstring(botN) + L" 左=" +
+                std::to_wstring(lefN) + L" 右=" + std::to_wstring(rigN) + L" 内部均值=" +
+                std::to_wstring((int)innerMean));
+      // ③ 两行文案已画，且**全部落在虚线框内**（修前第二行像素行 y=78..89 = 面板下缘，零边距）
+      const int text = CountOpaque(s, dl, dt, dr, db);
+      Check(L"A-1 空态两行文案已画（且都在虚线框内）", text > 100,
+            L"框内不透明像素=" + std::to_wstring(text));
+      // ④ 面板下缘 3 行内**不得**有文字像素：内缩 12 DIP 后虚线底边在 want.bottom−12，
+      //    这条带子里只应该有玻璃本身。文字一旦漏到底边外（修前的实况）这里就会报红。
+      const int spill = CountBrighterThan(s, want.left + 4, want.bottom - 3, want.right - 4,
+                                          want.bottom, innerMean + 30.0);
+      Check(L"A-1 文字不贴面板下缘（下缘 3px 带内无文字）", spill == 0,
+            L"下缘带亮像素=" + std::to_wstring(spill));
     }
 
     // ---- KI-266（2026-10-30）：空文件夹的收起态必须有 9 个空位 ------------------
@@ -1003,6 +1024,58 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
       const std::wstring pf1 = dir + L"\\B7b3-f7-running-idle.png";
       const std::wstring pf2 = dir + L"\\B7b3-f7-running-on.png";
       Check(L"F7 对照图已写出", Renderer::SavePng(pf1, si) && Renderer::SavePng(pf2, sr), pf2);
+    }
+
+    // ---- 2026-11-30（P1-B）：形变帧**不许**画空态占位 ----
+    //   判据不依赖容器几何：同一形变帧只翻 `layout.empty` 一个输入，两帧必须**逐字节相同**。
+    //   根因：形变单趟把交给 RenderPass 的 `expandProgress` 硬写成 1.0，而空态闸门原先只看
+    //   `layout.empty`（**终态**属性，形变全程恒真）⇒ 虚线框 + 两行文案按终态面板坐标
+    //   （还叠了一层 `vt` 视口偏移）画在还没长大的容器外面，等玻璃长过来才被盖住。
+    //   ⚠ 同一个坑对分页圆点也成立，但圆点加 `vt` 后必然越过画布下沿、被位图裁掉 —— 本夹具
+    //     量不出差别（实测差异恒 0），所以**不写成断言**（否则是假绿）。圆点的 `!morphHere`
+    //     仍照加：同一口径，且避免"以后画布一改大就浮出来"。
+    {
+      const RECT blk = lay0.collapsedWidgetRect;
+      const RECT pnl = lay0.panel;
+      // 夹具与产品口径一致（KI-290 固定画布）：`viewportOverride` = 两端并集 + 留边距，
+      //   `viewportF` = 本帧动画矩形（这里取两端中点）。若两者都取中点矩形，画布只有半个
+      //   面板大 ⇒ 面板坐标上的装饰全落在位图外被裁掉，判据恒绿。
+      RECT canvas{pnl.left, pnl.top, pnl.right, pnl.bottom};
+      canvas.left = (std::min)(canvas.left, blk.left);
+      canvas.top = (std::min)(canvas.top, blk.top);
+      canvas.right = (std::max)(canvas.right, blk.right);
+      canvas.bottom = (std::max)(canvas.bottom, blk.bottom);
+      InflateRect(&canvas, 40, 40);   // 模拟外投影留边距（InflateByShadow）
+      RECT vp{blk.left + (pnl.left - blk.left) / 2, blk.top + (pnl.top - blk.top) / 2,
+              blk.right + (pnl.right - blk.right) / 2, blk.bottom + (pnl.bottom - blk.bottom) / 2};
+      if (vp.right <= vp.left || vp.bottom <= vp.top) vp = pnl;
+      auto morphInput = [&](bool empty) {
+        RenderInput m = build(lay0);
+        m.expandProgress = 0.5;          // 落在形变单趟区间 (0.02, 0.999)
+        m.viewportOverride = canvas;
+        m.viewportF = mf::FloatRect{(float)vp.left, (float)vp.top, (float)vp.right,
+                                    (float)vp.bottom};
+        m.morphBlockRect = blk;
+        m.layout.empty = empty;
+        return m;
+      };
+      RenderSurface sA, sB;
+      const bool okA2 = renderer.Render(morphInput(false), &sA);
+      const bool okB2 = okA2 && renderer.Render(morphInput(true), &sB);
+      Check(L"形变帧：两张对照图均已出图", okB2, L"");
+      auto sameBytes = [](const RenderSurface& x, const RenderSurface& y) -> long long {
+        if (x.w != y.w || x.h != y.h || x.bgra.size() != y.bgra.size()) return -1;
+        long long d = 0;
+        for (size_t i = 0; i + 3 < x.bgra.size(); i += 4) {
+          if (x.bgra[i] != y.bgra[i] || x.bgra[i + 1] != y.bgra[i + 1] ||
+              x.bgra[i + 2] != y.bgra[i + 2] || x.bgra[i + 3] != y.bgra[i + 3]) ++d;
+        }
+        return d;
+      };
+      const long long dEmpty = okB2 ? sameBytes(sA, sB) : -1;
+      Row(L"     形变帧：翻 empty 差异=" + std::to_wstring(dEmpty));
+      Check(L"形变期不画空态占位（翻 empty 后逐字节相同）", dEmpty == 0,
+            L"差异=" + std::to_wstring(dEmpty) + L"（>0 ⇒ 虚线框/文案浮在还没长大的容器外）");
     }
 
     const std::wstring pv = dir + L"\\B7b2-dots-page0.png";

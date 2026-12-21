@@ -74,6 +74,10 @@ struct SettingsWindow::Impl {
   ComPtr<ID2D1SolidColorBrush> brush;
   ComPtr<IDWriteTextFormat> fTitle, fGroup, fLabel, fHint, fValue, fValueRight, fSeg, fSegSel;
   ComPtr<IDWriteInlineObject> ellipsis;
+  // P2-B：`ellipsis` 已经设到**哪一个**文本格式上（IDWriteTextFormat 没有 trimming 的
+  //   getter，只能自己记）。判据用指针相等而不是 bool：DPI 变化会重建 fValueRight，
+  //   指针不同 ⇒ 必须重设。漏了这一步，长路径就从"…"退化成硬截断。
+  IDWriteTextFormat* trimmedFormat = nullptr;
 
   // 逐帧位图（layered window）
   HDC memDC = nullptr;
@@ -107,6 +111,14 @@ struct SettingsWindow::Impl {
     fValueRight.Reset();
     fSeg.Reset();
     fSegSel.Reset();
+    // ⚠ 2026-11-30（P2-B）：ellipsis 必须跟着一起重置。它由 `fValueRight` 创建、
+    //   生命周期受 `fValueRight` 约束；而绘制端只在 `if (!ellipsis)` 里创建并
+    //   SetTrimming（Paint 的 778 行）—— 旧的还活着就整块跳过 ⇒ DPI 变化重建
+    //   `fValueRight` 后，新格式**永远拿不到 trimming**，长路径从"…"退化成硬截断。
+    ellipsis.Reset();
+    // ① ellipsis 由 fValueRight 创建、会持有它的引用 ⇒ 不重置就留着一份旧格式不释放；
+    // ② trimmedFormat 必须清空：旧格式释放后地址可能被新对象复用，指针比较会假相等。
+    trimmedFormat = nullptr;
   }
 };
 
@@ -175,6 +187,9 @@ std::wstring SettingsWindow::RowHints(int row) {
     case kRowCoexist: return L"写而不读 · F20 缓议";
     case kRowPortable: return L"写而不读 · F13 缓议";
     case kRowGrid: return L"仅作新建文件夹的默认值";
+    // C-1（2026-12-10）：修前无 `case kRowCollapse` ⇒ 落到 `default` 返回空串，
+    //   「启动后收起」是唯一有行为语义却无提示的开关行。
+    case kRowCollapse: return L"启动后自动收起为桌面块，不留在屏幕上";
     case kRowAutostart: return L"默认关，开启需单独同意";
     case kRowHotkey: return L"点击「录制」后按一次组合键";
     default: return L"";
@@ -410,6 +425,14 @@ int SettingsWindow::ValueOf(int row) const {
 
 bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
   if (!deps_.store || row < 0 || row >= kRowCount) return false;
+  // ---- 2026-11-30（P2-C）：拖动中一律**只预览**，落盘由 `EndSliderDrag` 提交一次 ----
+  //   KI-284 修了 `BeginSliderDrag`/`EndSliderDrag`，但真正高频的 `WM_MOUSEMOVE` 走的是
+  //   `ActivateRow(row, x)`（默认 `commit = true`）⇒ 拖动时每个整数变化都 onChanged →
+  //   `ApplySettingsChange` → `Persist()`（临时文件 + ReplaceFileW + FlushFileBuffers），
+  //   还会对每个 widget 重订阅抓帧/重建位移场。一次拖动最多 100 次同步落盘。
+  //   ⇒ 把不变量收到唯一实现里，调用方不必"自觉"。
+  //   `EndSliderDrag` 先把 `draggingRow_` 置 -1 再调本函数，语义不受影响。
+  if (draggingRow_ >= 0) commit = false;
   Settings& s = deps_.store->cfg.settings;
   bool changed = false;
   std::wstring field;
@@ -546,7 +569,10 @@ bool SettingsWindow::SetHotkeyText(const std::wstring& text) {
 // 命中与交互
 // ---------------------------------------------------------------------------
 bool SettingsWindow::HitRow(POINT pt, int* row) const {
-  for (int i = 0; i < kRowCount; ++i) {
+  // 2026-11-30：`rowRects_` 由 `Layout()` `assign(kRowCount)`；未布局时为空 ⇒ 必须夹住，
+  //   否则 `WM_LBUTTONDOWN` 一进来就下标越界（空 vector 的 operator[] 是 UB，不是断言）。
+  const int n = (std::min)((int)kRowCount, (int)rowRects_.size());
+  for (int i = 0; i < n; ++i) {
     if (PtInRect(&rowRects_[(size_t)i], pt)) {
       if (row) *row = i;
       return true;
@@ -562,6 +588,7 @@ RECT SettingsWindow::rowRectForTest(int row) const {
 
 void SettingsWindow::ActivateRow(int row, int subX, bool commit) {
   if (!deps_.store) return;
+  if (row < 0 || row >= (int)rowRects_.size()) return;   // 未布局/越界防御（同上）
   const RECT rr = rowRects_[(size_t)row];
   const int right = rr.right;
   const float s = ScaleOf(dpi_);
@@ -577,9 +604,16 @@ void SettingsWindow::ActivateRow(int row, int subX, bool commit) {
       SetSegmentIndex(row, idx, commit);
       break;
     }
-    case Kind::Toggle:
+    case Kind::Toggle: {
+      // ---- 2026-12-10（B-2）：只有点在**开关控件内**才翻转 ----
+      //   修前无下界：点这一行左侧的标签/提示文字也会翻转并**立即落盘**（绘制区只有
+      //   40×23 DIP，命中区却是整行 38 DIP × 全宽）。Segment / Slider 已于 2026-11-01 补过
+      //   同一条下界，Toggle 是漏修的第三类 —— 三者现在同一口径。
+      const int toggleLeft = right - (int)(kToggleW * s);
+      if (subX < toggleLeft) break;
       SetValue(row, ValueOf(row) ? 0 : 1, commit);
       break;
+    }
     case Kind::Slider: {
       const int trackLeft = right - (int)(kSliderW * s);
       // ---- 同上：点标签区不得改值（修前会把滑块写成 0 并立即落盘）----
@@ -775,11 +809,16 @@ void SettingsWindow::Paint() {
     impl_->rt->EndDraw();
     return;
   }
-  if (!impl_->ellipsis) {
-    impl_->dw->CreateEllipsisTrimmingSign(impl_->fValueRight.Get(), impl_->ellipsis.GetAddressOf());
+  // P2-B：判据是"**当前** fValueRight 有没有 trimming"，不是"ellipsis 对象在不在"。
+  //   旧写法只看后者 —— DPI 变化重建格式后 ellipsis 仍在，整块被跳过，省略号就没了。
+  if (!impl_->ellipsis || impl_->trimmedFormat != impl_->fValueRight.Get()) {
+    if (!impl_->ellipsis) {
+      impl_->dw->CreateEllipsisTrimmingSign(impl_->fValueRight.Get(), impl_->ellipsis.GetAddressOf());
+    }
     if (impl_->ellipsis) {
       DWRITE_TRIMMING tr{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-      impl_->fValueRight->SetTrimming(&tr, impl_->ellipsis.Get());
+      if (SUCCEEDED(impl_->fValueRight->SetTrimming(&tr, impl_->ellipsis.Get())))
+        impl_->trimmedFormat = impl_->fValueRight.Get();
     }
   }
 
@@ -972,7 +1011,13 @@ void SettingsWindow::Paint() {
   const HRESULT endHr = impl_->rt->EndDraw();
   if (FAILED(endHr)) {
     // 2026-10-25（P3）：设备丢失/绘制失败不能静默 UpdateLayered 旧内容。
-    Log::Warn(L"SettingsWindow: EndDraw 失败 " + HrText(endHr));
+    // ⚠ 2026-11-30（P2-A）：只记日志就 return **不够**。D2D 的契约是 EndDraw 失败后
+    //   RT 状态未定义，不丢弃重建的话之后每次 BeginDraw 都失败 ⇒ 面板永久停在最后
+    //   一帧，而点击仍按旧布局生效（看不见的界面还在吃点击）。Renderer 在 11-01 已
+    //   按同一方式修过（失败即 Reset、下一帧重建），这里补齐。
+    Log::Warn(L"SettingsWindow: EndDraw 失败 " + HrText(endHr) + L"，丢弃渲染目标待下一帧重建");
+    impl_->brush.Reset();
+    impl_->rt.Reset();
     return;
   }
   if (hwnd_) UpdateLayered();
@@ -995,6 +1040,12 @@ int SettingsWindow::cornerAlphaForTest() const {
   if (!impl_ || !impl_->bits || impl_->bmpW <= 0 || impl_->bmpH <= 0) return -1;
   const uint8_t* px = reinterpret_cast<const uint8_t*>(impl_->bits);
   return (int)px[3];   // BGRA，第 4 字节 = alpha（(0,0) 在圆角外侧）
+}
+
+bool SettingsWindow::valueRightTrimmedForTest() const {
+  // 指针相等 = "当前这块格式确实被设过 trimming"，不是复述某个自维护的布尔
+  return impl_ && impl_->fValueRight && impl_->ellipsis &&
+         impl_->trimmedFormat == impl_->fValueRight.Get();
 }
 
 bool SettingsWindow::SavePngForTest(const std::wstring& path) {

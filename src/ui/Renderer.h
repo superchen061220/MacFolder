@@ -410,9 +410,21 @@ class Renderer {
   static float ExpandedInsetTopPx(int marginPx, float cellH, float scale);
   static float ExpandedInsetBottomPx(int marginPx, float cellH, float scale);
   static constexpr int kIconDip = 48;
-  static constexpr int kEmptyDashWDip = 192;
-  static constexpr int kEmptyDashHDip = 92;
+  // ---- A-1（2026-12-10）：空态虚线框 = **面板四边内缩 kEmptyDashInsetDip** ----
+  //   ⚠ 旧常量 `kEmptyDashWDip=192 / kEmptyDashHDip=92` 是 **UI-v3 版式**（面板底留 28 DIP
+  //     的时代）。`LayoutEngine` 把空态改成 2 列 × 1 行、按 D33 的 68 DIP 方形格计算后
+  //     **没有任何一方同步** ⇒ 空态面板只有 152×84 DIP，虚线框横向溢出 50px、纵向溢出 30px，
+  //     必然被画布硬裁；第二行文字像素行贴死面板下缘（零边距）。10-22 审计的 P1-2 至今未修。
+  //   现改为**从面板矩形推导**（不再有独立的宽高常量）⇒ 面板怎么变都不会再溢出。
+  //   12 DIP 的取值：面板圆角 kPanelRadiusDip=30，虚线圆角 18，内缩 12 后两者同心（30−12=18）
+  //   ⇒ 虚线圆角与面板圆角同圆心，视觉上是"面板往里收一圈"，不会在四角切出面板外。
+  static constexpr int kEmptyDashInsetDip = 12;
   static constexpr int kEmptyDashRadiusDip = 18;
+  //   文案距虚线框左右各留的空白（DIP）：超宽时按比例缩字号（见 Renderer.cpp 空态段），
+  //   缩放下限 kEmptyTextMinShrink —— 低于它宁可折行也不把字缩到看不清。
+  static constexpr int kEmptyTextPadDip = 6;
+  static constexpr float kEmptyTextMinShrink = 0.72f;
+  static constexpr int kEmptyFontDip = 11;
   // B4k：收起态标签字号（LayoutEngine::kLabelFontDip 同步，改一处必须两处）
   static constexpr int kLabelFontDip = 12;
 

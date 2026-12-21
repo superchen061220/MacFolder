@@ -386,6 +386,17 @@ std::wstring NextFolderName(const AppConfig& app) {
   return candidate;
 }
 
+FolderConfig* FindFolderById(AppConfig& app, const std::wstring& id) {
+  // KI-299：id 由 NormalizeAppConfig 保证唯一；线性扫描足够（文件夹是个位数）。
+  //   ⚠ 刻意**不**按 index 回落：扩容/顺序变化后 index 不再是可信标识，
+  //     而按索引写错的表现是"名字改到了另一个文件夹上"，比崩溃更难查。
+  if (id.empty()) return nullptr;
+  for (auto& f : app.folders) {
+    if (f.id == id) return &f;
+  }
+  return nullptr;
+}
+
 void NormalizeAppConfig(AppConfig* app) {
   if (!app) return;
   if (app->folders.empty()) {

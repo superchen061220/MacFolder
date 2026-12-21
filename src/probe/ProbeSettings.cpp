@@ -213,7 +213,12 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
           win.windowWidthPxForTest() == (injectBreak ? 600 : 594),
           std::to_wstring(win.windowWidthPxForTest()));
     Check(L"B6b 面板 PNG 导出（144dpi）", win.SavePngForTest(dir + L"\\B6b-settings-144dpi.png"));
+    // P2-B：DPI 变化会 ReleaseText 重建整套文本格式 ⇒ "…" 截断必须重设到**新的**
+    //   fValueRight。旧实现只判 `ellipsis` 对象在不在，重建后被整块跳过，长路径退化成
+    //   硬截断。142dpi→96dpi 两次重建都验一遍。
+    Check(L"P2-B 144dpi 重建后右侧格式仍带省略号", win.valueRightTrimmedForTest());
     win.ShowAt(anchor, work, 96);   // 回到 96dpi，后续断言按 96 口径
+    Check(L"P2-B 回到 96dpi 后右侧格式仍带省略号", win.valueRightTrimmedForTest());
   }
 
   // ---- ② 逐字段读写往返（改即落盘）----
@@ -310,6 +315,47 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
               std::to_wstring(store.cfg.settings.glassStrength));
   }
 
+  // ---- ③ 后半之三：Toggle 命中区必须与绘制区一致（2026-12-10，B-2）----
+  //   修前 `ActivateRow` 的 Toggle 分支**没有控件左界**：点这一行左侧的标签/提示文字也会
+  //   翻转开关并立即落盘（绘制区只有 40×23 DIP，命中区是整行 38 DIP × 全宽）。
+  //   Segment / Slider 已于 2026-11-01 补过下界，Toggle 是漏修的第三类。
+  //   ⚠ 断言必须**先证明"点在行内"**（`hit`），否则"没改值"可能只是因为点到了行外。
+  {
+    // 四个 Toggle 行全查（启动后收起 / 开机自启 / 共存提示 / 便携模式），不只是抽样一个。
+    const int toggleRows[] = {SettingsWindow::kRowCollapse, SettingsWindow::kRowAutostart,
+                              SettingsWindow::kRowCoexist, SettingsWindow::kRowPortable};
+    bool allHit = true, noneChanged = true;
+    std::wstring detail;
+    for (int row : toggleRows) {
+      const RECT rr = win.rowRectForTest(row);
+      const int before = changed;
+      const bool hit = win.ClickAt(POINT{rr.left + 2, (rr.top + rr.bottom) / 2});
+      allHit = allHit && hit;
+      if (changed != before) {
+        noneChanged = false;
+        detail += L" row" + std::to_wstring(row) + L" 落盘=" + std::to_wstring(changed - before);
+      }
+    }
+    Check(L"B-2 前置：四个 Toggle 行的标签区点击都确实落在行内", allHit);
+    Check(L"B-2 点 Toggle 行标签区不改值、不落盘（命中区 == 绘制区）", noneChanged, detail);
+    // 反向：点**开关本体**必须仍然能翻转（否则上面那条是"把功能关掉了"的假绿）。
+    const RECT rr = win.rowRectForTest(SettingsWindow::kRowCollapse);
+    const bool before = store.cfg.settings.collapseAfterLaunch;
+    win.ClickAt(POINT{rr.right - 6, (rr.top + rr.bottom) / 2});
+    Check(L"B-2 反向：点开关本体仍能翻转（不是把功能关掉换来的绿）",
+          store.cfg.settings.collapseAfterLaunch != before,
+          L"before=" + std::to_wstring(before ? 1 : 0) + L" after=" +
+              std::to_wstring(store.cfg.settings.collapseAfterLaunch ? 1 : 0));
+  }
+
+  // ---- ③ 后半之四：C-1「启动后收起」必须有提示文案（2026-12-10）----
+  //   修前 `RowHints` 无 `case kRowCollapse` ⇒ 落到 `default` 返回空串，
+  //   它是唯一有行为语义却无提示的开关行。
+  {
+    const std::wstring hint = SettingsWindow::RowHints(SettingsWindow::kRowCollapse);
+    Check(L"C-1 「启动后收起」有提示文案（非空）", !hint.empty(), hint);
+  }
+
   // ---- ③ 后半之二：滑块拖动只在松手时落盘（2026-11-01，KI-284）----
   //   修前 `WM_MOUSEMOVE` 每变 1 个整数就 onChanged → SaveAtomic（一次拖动最多 100 次写盘）。
   {
@@ -317,7 +363,11 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     const int before = changed;
     win.BeginSliderDrag(SettingsWindow::kRowGlass, rr.right - 6);
     const int afterBegin = changed;
-    win.SetValue(SettingsWindow::kRowGlass, 23, /*commit=*/false);   // 模拟拖动中
+    // ⚠ 2026-11-30（P2-C）：这里**必须走默认 `commit = true`**。
+    //   旧写法显式传 `commit=false`，测的是"调用方自觉传 false"——而产品真正的拖动路径
+    //   （`WM_MOUSEMOVE` → `ActivateRow`）用的正是默认值 ⇒ 缺陷完美绕过这条断言。
+    //   不变量已收进 `SetValue`（`draggingRow_ >= 0` 时强制 commit=false），这里才测得到。
+    win.SetValue(SettingsWindow::kRowGlass, 23);   // 模拟拖动中（默认 commit=true）
     const int afterMove = changed;
     win.EndSliderDrag();
     const int afterEnd = changed;

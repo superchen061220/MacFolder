@@ -3716,3 +3716,140 @@ capture 34 / material 39 / crash 19 / crashdump 3` = **946 项 ALL GREEN**（`ru
 见 [B8-验收清单-20261130.md](B8-验收清单-20261130.md)：18 条生效验收里，**自动覆盖 10 条**、
 部分 2 条（A6/A18 缺 150/200% 与四边截图）、待人工/环境 4 条（A1/A4/A9/A12）、脚本覆盖 1 条（A10）。
 **B8 未收尾**，剩余项已在该清单 §3 逐条列出。
+
+## §103 按模块审查的三条 P2：设备丢失冻结 · 省略号丢失 · 撤销降级（2026-11-30）
+
+> **来源**：按模块读产品代码（common / config / app / shell / b5 / capture / ui）找**运行期**缺陷。
+> 三条都不是既有 known-issues 的登记项，均补了门禁断言，并做过"把条件退回旧写法 ⇒ 断言必须报红"的验证。
+
+| # | 位置 | 缺陷 | 修法 |
+|---|---|---|---|
+| **KI-292** | `ui/SettingsWindow.cpp` `Paint()` | `EndDraw` 失败只记日志就 `return`，RT 既不复位也不重建。D2D 的契约是"`EndDraw` 失败后 RT 状态未定义"，于是之后每次 `BeginDraw` 都失败 ⇒ 面板**永久停在最后一帧**，而点击仍按旧布局生效（看不见的界面还在吃点击）。`Renderer` 早在 11-01 就按"失败即 Reset、下一帧重建"修过，设置面板漏改。 | 失败分支 `brush.Reset(); rt.Reset();`，下一帧走既有的 `if (!rt)` 重建分支 |
+| **KI-293** | 同上 `ReleaseText()` / 绘制端 | `ReleaseText` 重置了 8 个文本格式，**唯独没重置 `ellipsis`**；绘制端又只在 `if (!ellipsis)` 里创建并 `SetTrimming` ⇒ DPI 变化重建 `fValueRight` 后新格式**永远拿不到 trimming** ⇒ `%APPDATA%\MacFolder` 与长文件夹名从"…"退化成硬截断。 | ① `ReleaseText` 同时 `ellipsis.Reset()`（它还持有旧格式的引用 ⇒ 顺带修掉一份格式泄漏）并清绑定记录；② 判据改为**"当前格式指针是否已设过 trimming"**（`trimmedFormat != fValueRight.Get()`），不再依赖"`ellipsis` 在不在" |
+| **KI-294** | `ui/FolderWindowB5.cpp` `Undo()` | `RestoreFromBackup` 失败时直接 `return false`：条目**不还原**、文件也没回来，而日志写着"条目仍会还原"——与行为相反；也与 `PlanRemoveUndo` 的 `NeedFile` 语义（条目回来、文件需重拖）冲突。 | 备份恢复失败降级为 `NeedFile` 语义：只跳过"文件失败即中止"这一步，条目照常应用，`RefreshMissing` 如实标 missing，提示改为"请重新拖入" |
+
+### 103.1 断言与验证
+
+- `--test-settings`：`ShowAt(144)` 后与回到 96dpi 后各断言一次 `valueRightTrimmedForTest()`。
+  **破坏验证**：把条件退回 `if (!ellipsis)` ⇒ `FAIL P2-B 144dpi 重建后右侧格式仍带省略号`、`exit=2`。
+- `--test-undo` 用例 5：移除引用 → 手工删掉 owned 备份 → `Undo()` 必须返回 `true`、条目数回到移除前、
+  提示含"重新拖入"。
+- 门禁合计 **946 → 954**（`run-gate.ps1` 的 `Expect` 同步 settings 75→77、undo 23→29）。
+- 未修（本轮范围外）：`Ki-230` 渲染闸仍用 `if (capture_)`；改它会让 widget 两条像素断言翻红，需重定基线。
+
+## §104 UI/动画专项审查：形变期误画空态 · 拖动逐帧落盘 · 重组缓存跨 RT（2026-11-30）
+
+> **来源**：专门审查 `src/ui/` 与动画链路（`Animator` / `FolderWindow` 帧循环与消息 / `Renderer` 形变分派
+> 与两套缓存 / `SettingsWindow` / `LayoutEngine` 圆点 / `BubbleWindow` / `Material`），逐条比对门禁覆盖范围。
+> 四条均非既有登记项；前三条已修并补断言，第四条只登记。
+
+| # | 位置 | 缺陷 | 修法 |
+|---|---|---|---|
+| **KI-295** | `ui/Renderer.cpp` 空态块 / 分页圆点块 | 形变单趟把交给 `RenderPass` 的 `expandProgress` **硬写成 1.0**（"不在 RenderPass 里再施加旧的缩放/淡变"），而空态闸门只看 `layout.empty`（**终态**属性，形变全程恒真）⇒ **空文件夹展开/收起时**，虚线框 + 「空文件夹 / 把桌面上的快捷方式拖进来」按终态面板坐标、**再叠一层 `(vl, vt)` 视口偏移**画出来，等玻璃长过来才被盖住。探针实测：同一形变帧只把 `empty` 翻成 false，像素差 **1576**，且位置整体下移 `vt`。圆点同理（`>= 0.999` 恒真），但它的 y 加 `vt` 后必然越过画布下沿被位图裁掉 ⇒ 当前**看不见**（实测差异恒 0），属"死绘制 + 位置空间错"的隐患（画布口径一变就浮出来）。 | 两处各加 `!morphHere`（与紧邻的插入位指示条同一口径；该条注释早就写明"形变期 layout 是终态、画了会飘"） |
+| **KI-296** | `ui/SettingsWindow.cpp` `SetValue` | KI-284 只修了 `BeginSliderDrag` / `EndSliderDrag`；真正高频的 `WM_MOUSEMOVE` 走 `ActivateRow(row, x)`，用的是形参默认 `commit = true` ⇒ 拖动中每个整数变化都 `onChanged` → `ApplySettingsChange` → `Persist()`（临时文件 + `ReplaceFileW` + `FlushFileBuffers`），还会对每个 widget 重订阅抓帧、重建位移场。一次拖动最多 100 次同步落盘。**门禁假绿**：原断言显式传 `commit=false`，测的正是"调用方自觉"，缺陷完美绕过。 | 不变量收进唯一实现：`SetValue` 开头 `if (draggingRow_ >= 0) commit = false;`（`EndSliderDrag` 先置 `-1` 再提交，语义不变）；探针该断言改成**默认 `commit`** |
+| **KI-297** | `ui/Renderer.cpp` RT 重建分支 | D72 重组缓存位图 `morphBmp` 由 `rt->CreateBitmap` 创建，资源域绑定**旧 RT**；尺寸/DPI 变化在此重建 RT 却没清它 ⇒ 命中判据只看 `morphW/H(±8)/radius/strength/...` ⇒ `cacheHit` 持续为真且 `morphGlassDrawn` 被置真，`DrawBitmap` 每帧 `D2DERR_WRONG_RESOURCE_DOMAIN` ⇒ **整段动画一路画不出玻璃**（尺寸或 DPI 变化后展开可见）。 | 重建分支里 `morphBmp.Reset(); morphW = morphH = 0;`（静止态零成本） |
+| **KI-298**（观察） | `FolderWindow::UpdateLayeredContent` / `HitTestPart` | KI-290 固定画布后，整块画布从第一帧起就是实窗口（分层窗无 alpha 穿透）。**收起动画期间**点在"画布内、玻璃外"会被 `None` 分支吞掉且无任何反馈（展开态本来就持有捕获，行为不变）。属已知代价，不改。 | 仅登记 |
+
+### 104.1 断言与验证
+
+- `--test-render` 新增：同一形变帧只翻 `layout.empty`，两帧必须**逐字节相同**。
+  夹具按 KI-290 口径（`viewportOverride` = 两端并集 + 40px 留边距，`viewportF` = 本帧动画矩形）。
+  **为什么不写成"圆点"断言**：圆点加 `vt` 后必然越出画布被裁，差异恒 0 ⇒ 会变成假绿。
+- **破坏验证**：把 `!morphHere` 去掉 ⇒ `FAIL 形变期不画空态占位 … 差异=1576`、`exit=2`；恢复 ⇒ 差异=0。
+- `--test-settings`：`A24 拖动中不落盘` 改用默认 `commit`。**破坏验证**：`if (false && draggingRow_ >= 0)`
+  ⇒ `FAIL A24 拖动中不落盘（逐帧只预览） begin=0 move=1`、`exit=2`；恢复 ⇒ `77/0`。
+- 门禁 **954 → 956**（`render 179 → 181`；其余十一支条数不变）。
+- 发布包已重打（`build-slim`，无探针）：exe 720 KB / zip 348 KB / SHA256 `DD94C6F9…0DD1B`
+  （`dist\MacFolder-0.1.0.0-win64.zip`；打前 `--test-crashdump` 行为闸门 exit=2 通过）。
+
+---
+
+## §105 UI 观感审计（2026-12-07）低风险三项收口（2026-12-10）
+
+> 依据 `docs/MacFolder-UI观感审计-20261207.md`（12 条，3 高 4 中 5 低）。本轮按用户拍板
+> 只做**低风险三项**（A-1 路线 A / B-2 / C-1）；A-2/A-3 文字投影（路线 A）与 B-1「9+ 角标
+> 替换第 9 格」**已拍板但本轮未做**，见 §105.3。
+
+| # | 位置 | 缺陷 | 修法 |
+|---|---|---|---|
+| **KI-299** | `ui/Renderer.h` 空态常量 + `ui/Renderer.cpp` 空态块 | 空态虚线框用 UI-v3 时代的固定 `192×92 DIP`，而 `LayoutEngine` 早已把空态改成 2 列 × 1 行、按 D33 的 68 DIP 方形格计算（面板仅 152×84 DIP）⇒ **无一方同步**：虚线左右边在 x=−25 / x=177、底边在 y=114，全部在画布外被硬裁；第二行文字像素行 y=78..89 = 面板下缘（零边距）。**10-22 审计的 P1-2 至今未修**；且探针按同一个 192×92 硬编码算"期望框"，量的是产品里不存在的矩形（假绿）。 | 删掉两个绝对常量，改为**面板四边内缩 `kEmptyDashInsetDip = 12`**（= 面板圆角 30 − 虚线圆角 18 ⇒ 同圆心）；文案改为**从框的实际尺寸推**（先量自然宽高，再按可用宽高等比缩字号，下限 0.72），不再用 `dy + 8/44/80` 那套框高 92 时代的绝对偏移 |
+| **KI-300** | `ui/SettingsWindow.cpp` `ActivateRow` | Toggle 分支**无 subX 下界**：点这一行左侧的标签/提示文字也会翻转开关并**立即落盘**（绘制区只有 40×23 DIP，命中区是整行 38 DIP × 全宽）。Segment / Slider 已于 2026-11-01 补过同一条下界，**Toggle 是漏修的第三类**。 | 补 `const int toggleLeft = right - (int)(kToggleW * s); if (subX < toggleLeft) break;`，与另两类同一口径 |
+| **KI-301** | `ui/SettingsWindow.cpp` `RowHints` | 无 `case kRowCollapse` ⇒ 落到 `default` 返回空串，「启动后收起」是唯一有行为语义却无提示的开关行。 | 补 `case kRowCollapse: return L"启动后自动收起为桌面块，不留在屏幕上";` |
+
+### 105.1 断言
+
+- `--test-render` 空态块**重写**（原两条按 192×92 硬编码 ⇒ 假绿；且**必须限定 `!c.collapsed`** ——
+  收起态的空文件夹走的是"9 个空位"分支、根本没有虚线框，原断言靠 0.22 的空位方块凑够亮像素）：
+  1. `A-1 空态虚线框完整落在画布内`（几何，10-22 P1-2 的直接判据）；
+  2. `A-1 虚线四条边都画出`（**逐边**计数 —— 只看顶边的话修前就是绿的）；
+  3. `A-1 空态两行文案已画（且都在虚线框内）`；
+  4. `A-1 文字不贴面板下缘`（下缘 3px 带内不得有文字）。
+- `--test-settings` 新增：`B-2 前置`（四个 Toggle 行的标签区点击都确实落在行内）、
+  `B-2 点 Toggle 行标签区不改值、不落盘`（四行全查，不是抽样）、
+  `B-2 反向：点开关本体仍能翻转`（防"把功能关掉换来的绿"）、`C-1 提示非空`。
+
+### 105.2 验证
+
+- 门禁（`MF_BUILD_DIR=build-verify`，不动 `build/`、不动用户实例）：**render 181/0 · settings 81/0 ·
+  layout 80/0 · widget 319/0**（settings 77 → 81）。其余 8 支本轮未跑，**不声称全绿**。
+- **变异验证**（只污染绘制侧 `const float inset = -20.0f * scale`，不动常量 ——
+  探针与绘制共用 `kEmptyDashInsetDip`，直接改常量是同义反复、测不出东西）：
+  ⇒ `FAIL A-1 虚线四条边都画出 … 顶=0 底=0 左=22 右=14`、`exit=2`；恢复 ⇒ 181/0。
+- 逐像素复核（`tools/audit-pixels.py` 同口径）：修前文字亮行 y=43..52 / **78..89（贴面板下缘 89）**；
+  修后 y=37..46 / **49..59**，面板下缘 89 ⇒ 下方留白 **30px**。虚线框实测 (12,18)-(140,78) 128×60，
+  画布 152×96 ⇒ 四边全在画布内。
+- 证据：`docs/evidence/UI-fix-20261210/{render,settings,layout,widget}/`。
+
+### 105.3 已拍板但未做
+
+| 项 | 拍板结论 | 状态 |
+|---|---|---|
+| **A-2 / A-3** 文字对比度（白字 1.78:1、浅色主题深字 2.18:1） | 路线 A：展开态名称 + 空态文案补 1px 深色投影（与收起态标签同口径）；浅色主题深字需**反向**处理 | 未做 |
+| **B-1**「9+」角标遮挡第 9 个微预览 | **替换第 9 格**（第 9 格不再画微预览，直接画角标） | 未做 |
+
+> ⚠ A-2 走路线 A 会给文字边缘加一圈暗边，属观感改动；做之前需先确认收起态标签那套
+> `rgba(0,0,0,0.85)` 偏移 (−1,−1) 的观感可以接受。
+
+## §106 排查报告 P1 收口：自启副作用 · 落盘如实反馈 · 首启演示项 · 门禁计数（2026-12-20）
+
+> 依据 `docs/MacFolder-排查与清理报告-20261220.md`（30 条，P1×7）。本轮按用户拍板做
+> **行为缺陷三条（P1-5 / P1-6 / P1-4）+ P1-7 计数对齐**；P1-1（探针默认 ON）、P1-2（退役双轨代码）、
+> P1-3（被跟踪证据 31 MB）**未做**，见 §106.3。
+
+| # | 位置 | 缺陷 | 修法 |
+|---|---|---|---|
+| **KI-302**（P1-5） | `main.cpp` `RunApp` 自启分支 | `RunApp` 在**非** `--autostart=` 启动时无条件 `ApplyAutostart(store)`。`--config=<路径>` 是夹具/诊断入口（bench 要 3 文件夹 × 30 项），它的 `settings.autostart` 与用户真实 HKCU Run 无关；配置损坏（`configBroken`/`allowSave=false`）时用的更是默认 `autostart=false`。两种情况下 `want=false / have=true` ⇒ **直接删掉用户已启用的开机自启项**，全程无感（只写一行 Info 日志）。 | 分支化：`--autostart=`（用户显式同意）保持原行为并如实报告落盘结果；`--config` 与 `configBroken` 两条路**一律不触碰 HKCU Run**，各记一行日志说明原因 |
+| **KI-303**（P1-6） | `main.cpp` `ApplySettingsChange` | 丢弃 `Persist()` 返回值，末尾无条件 `Log::Info("已生效并落盘")`。只读降级态（配置损坏）或磁盘满/只读时，用户以为改好了，下次启动被配置里的旧值覆盖；自启更糟 —— 注册表写了、配置没写，下次启动 `ApplyAutostart` 又把注册表抹回去。 | 用 `saved` 决定：① 外部副作用（`ReRegisterHotkey` / `Autostart::SetEnabled`）**只在落盘成功后做**；② 纯内存项（主题/玻璃参数）照常生效，与面板显示一致；③ 失败时记 Error + 托盘气泡「设置未能保存（重启后恢复原值）」 |
+| **KI-304**（P1-4） | `main.cpp` `CreateWidget` + `AppState` | 主文件夹 `hasItems=false`（配置里没写过 items）时注入 9 条内置演示项，第 9 条是**故意失效**的 `C:\no\such\target.exe` ⇒ 用户首次启动看到的是一个含"坏条目"的假文件夹。 | 产品默认**空文件夹**（走既有空态：虚线框 +「把桌面上的快捷方式拖进来」）；演示项收进 `--demo` 开关（`AppState::demoItems`，`RunApp` 多一个入参），只在主文件夹生效 |
+| **KI-305**（P1-7） | `tools/recheck/run-gate.ps1` + `README.md` | 计数漂移比报告写的更严重：报告只列了「README 956 vs 脚本 960」，实际是**三处** —— 12-10（§105 / KI-299~301）给 `--test-settings` 加了 4 条断言（77 → 81）却没同步 `Expect`，脚本每次都把 settings 判成 `COUNT-MISMATCH` 报红，而 README 仍写 `settings 77 / app 65 / 956`。 | `Expect = 81`；README 状态行改 **964 项**（`app 65 → 69`、`settings 77 → 81`），并写明漂移来源 |
+| **KI-306**（工具链阻塞） | `ui/FolderWindow.{h,cpp}` | VS 更新到 **MSVC 14.52** 后，`FolderWindow.cpp:148` 在匿名命名空间的自由函数 `RegisterClassOnce` 里直接取 **private** 静态成员 `FolderWindow::WndProc` 的地址（标准 C++ 本就是非法访问，旧工具链 14.51 放过了它）⇒ **整个工程编不过**，P1-7 的验证被卡住。 | `WndProc` 保持 private，新增类内窄口 `static WNDPROC WndProcForRegister() { return &WndProc; }`，`.cpp` 改调它。语义逐字节等价 |
+
+### 106.1 验证
+
+- **门禁（`build/`，带探针）12 支正例 + 3 支破坏对照组：964 项 ALL GREEN**
+  （`widget 319 / render 181 / layout 80 / config 68 / app 69 / settings 81 / drop 42 / undo 29 /
+  capture 34 / material 39 / crash 19 / crashdump 3`；drop-break / undo-break / glass-snapshot-break 均 RED-AS-EXPECTED）。
+  日志 `docs/evidence/ANIM-scale-gate-p1-20261220b-20261220-1321.log`。
+  ⚠ 第一次全量跑时 `test-crash` 红过一次（见 KI-307），第二次全量跑全绿。
+- **产品路径实机验证**（探针进不去 `RunApp`，必须真跑）：
+  - P1-5：先向 `HKCU\...\Run` 写一个假的 `MacFolder` 值模拟"用户已启用自启"，再以
+    `--config=<临时夹具>` 启动产品 5 秒 ⇒ **值仍在**（旧代码会删掉它）；随后把注册表还原成原状（原本无此值）。
+    日志：`自启: --config 夹具运行 → 不触碰 HKCU Run`。
+  - P1-4：同一夹具下日志为 `文件夹 g-01 没有 items → 空文件夹`；加 `--demo` 后变为
+    `--demo：主文件夹没有 items → 使用内置演示条目（含 1 条故意失效项）`。
+  - P1-6：落盘失败分支无自动化覆盖（需构造只读配置/磁盘满），本轮只做了代码路径核对 —— **未实机验证**。
+
+### 106.2 已知抖动（未修）
+
+| # | 位置 | 现象 | 现状 |
+|---|---|---|---|
+| **KI-307** | `probe/ProbeB6.cpp` A5（`--test-crash`） | 「A5 多数轮次子进程真的写过」要求 ≥12/16（`roundsWithWrite*10 >= rounds*7`）。**连跑 12 支门禁**时首次全量跑掉到 **9/16** 报红；单独跑三次为 **14 / 13 / 15** 全绿。根因是首次写盘（600 项序列化 + `FlushFileBuffers`）在负载/杀软过滤驱动介入时超过 400ms 宽限（KI-286 已把宽限从 90ms 提到 400ms）。 | **与本轮改动无关**（该子进程走 `--save-loop`，不经过 `RunApp`）。是否再放宽宽限 / 改成"轮询到首次写完再开始计偏移"**待拍板** —— ⚠ 不能改成"轮询到 crash-N 再杀"，那会系统性偏向"刚写完"，正是 §60 否定的做法 |
+
+### 106.3 未做
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| **P1-1** | `MF_WITH_PROBES` 默认 ON（`src/probe/` 约 1.6 万行与产品同 exe；发布只靠 `package.ps1` 事后探测拒绝） | 未做。改默认会打断 12 支门禁的开发流程，须先有 dev/release 预设（`CMakePresets.json`）与独立门禁 target |
+| **P1-2** | 退役/实验双轨代码仍编进产品（`CaptureService` 启动线程无订阅、`StartBackdropCapture` early-return、`--dcomp` 整套休眠） | 未做。属拆代码批次，须与 §1「恢复模糊 = 删一个 return」的裁定一起复核 |
+| **P1-3** | 仓库与文档膨胀（被跟踪 `docs/evidence` 1,296 文件 ≈ 31 MB、`.git` ≈ 60 MB、README 61 KB 堆叠快照） | 部分缓解（12-20 清理已释放 378.19 MiB 未跟踪垃圾），被跟踪证据未动 |
+

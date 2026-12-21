@@ -782,6 +782,41 @@ int RunTestUndo(const std::wstring& outDir, bool injectBreak) {
     Check(L"A14 排序撤销后落盘正确", diskOk);
   }
 
+  // ---- 用例 5：备份也丢了（P2-C）----
+  //   "移除引用"会先建同目录备份再删副本。若备份后来被外部清掉（清理工具、用户手删），
+  //   恢复必然失败。旧写法在这里整体 return：条目消失、文件也没回来，而日志写着
+  //   "条目仍会还原"—— 承诺与行为相反。期望：降级为 PlanRemoveUndo 的 NeedFile 语义，
+  //   条目照常回到面板，提示如实说"请重新拖入"。
+  {
+    std::vector<b5::Item> init;
+    b5::Item it;
+    it.path = ownedRoot + L"\\backup-gone.lnk";
+    MakeFile(it.path, "vital");
+    it.sourcePath = it.path;
+    it.ownedCopy = true;
+    init.push_back(std::move(it));
+    w.SetModel(init, ownedRoot);
+    w.SetGrid(GridSpec{3, 3});
+    w.RelayoutAndRedraw();
+    w.undoStackClearForTest();
+    const size_t before = w.model().size();
+
+    w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+    const std::wstring bak = w.topRemoveBackupForTest();
+    Check(L"P2-C 前置：移除引用建立了 owned 备份", !bak.empty(), bak);
+    Check(L"P2-C 前置：条目已从面板移除", w.model().size() + 1 == before,
+          L"size=" + std::to_wstring(w.model().size()));
+    if (!bak.empty()) DeleteFileW(bak.c_str());   // 模拟备份被外部清掉
+    Check(L"P2-C 前置：备份文件确实已不存在", bak.empty() || !Exists(bak), bak);
+
+    const bool ok = w.Undo();
+    Check(L"P2-C 备份丢失时撤销仍成功（不整体放弃）", ok);
+    Check(L"P2-C 条目**照常还原**回面板", w.model().size() == before,
+          L"size=" + std::to_wstring(w.model().size()));
+    Check(L"P2-C 提示如实说明「需重新拖入」",
+          w.lastUndoMessage().find(L"重新拖入") != std::wstring::npos, w.lastUndoMessage());
+  }
+
   // ---- 负向自证 ----
   {
     // 与 --test-drop 同一口径：正常模式用**正确**期望值（必须绿），break 模式故意用错的（必须红）

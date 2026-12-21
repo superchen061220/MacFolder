@@ -610,6 +610,31 @@ void TestFolderNaming() {
   b.folders.push_back(FolderConfig{});
   b.folders[0].id = L"custom";
   Check(L"B6 非 g-NN 的 id 不干扰编号", NextFolderId(b) == L"g-01", NextFolderId(b));
+
+  // ---- KI-299（2026-12-02）：跨模态循环 / vector 扩容后必须按 id 重新定位 ----
+  //   产品侧对应 main.cpp 的重命名分支：模态前缓存 &folders[i]，期间新建文件夹扩容 ⇒ UAF。
+  //   ⚠ 破坏验证：把 FindFolderById 改成 `return app.folders.empty() ? nullptr : &app.folders[0]`
+  //     ⇒ 下面前两条必须 FAIL / exit=2（若仍全绿就是假绿，得重定判据）。
+  {
+    AppConfig c;
+    FolderConfig f1, f2, f3;
+    f1.id = L"g-01"; f1.name = L"一";
+    f2.id = L"g-07"; f2.name = L"二";
+    f3.id = L"g-08"; f3.name = L"三";
+    c.folders.push_back(f1);
+    c.folders.push_back(f2);
+    c.folders.push_back(f3);   // 模拟「重命名框打开期间新建文件夹」→ 扩容
+    FolderConfig* p = FindFolderById(c, L"g-07");
+    Check(L"KI-299 扩容后按 id 定位到正确的文件夹（不是首项）",
+          p && p->id == L"g-07" && p->name == L"二");
+    if (p) p->name = L"改名";
+    Check(L"KI-299 改名落在 id 对应项，其余两项不受影响",
+          c.folders[0].name == L"一" && c.folders[1].name == L"改名" &&
+          c.folders[2].name == L"三");
+    Check(L"KI-299 找不到的 id 返回 nullptr（不回落首项）",
+          FindFolderById(c, L"g-99") == nullptr);
+    Check(L"KI-299 空 id 返回 nullptr", FindFolderById(c, L"") == nullptr);
+  }
 }
 
 void TestGridText() {

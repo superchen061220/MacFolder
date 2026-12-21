@@ -76,6 +76,11 @@ struct AppState {
   //   用户改的位置与设置**全部不会保存**。修前只有一行 Error 日志，用户只会觉得
   //   "每次重启位置都变"，不知道自己处在只读降级态。托盘建好后弹一次气泡告知。
   bool configBroken = false;
+  // P1-4（2026-12-20）：主文件夹 `hasItems=false`（配置里没写过 items）时**默认空文件夹**。
+  //   修前会注入 9 条内置演示项，其中第 9 条是故意失效的 `C:\no\such\target.exe` ——
+  //   用户首次启动看到的是一个含"坏条目"的假文件夹。演示项改由 `--demo` 显式打开
+  //   （夹具 / 截图 / 试用演示用），产品默认不带。
+  bool demoItems = false;
   // B6b：设置面板（懒创建：三个入口共用一个窗口）
   std::unique_ptr<mf::SettingsWindow> settings;
   size_t settingsAnchor = 0;   // 以哪个挂件的锚点定位（最近一次打开它的那个）
@@ -373,8 +378,9 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
     model = mf::b5::FromConfig(*fc, ownedRoot);
     mf::Log::Info(L"B6: 文件夹 " + fc->id + L" 条目来自配置（" + std::to_wstring(model.size()) + L" 项）");
   } else {
-    // 配置里没有 items ⇒ 用内置演示条目（B1/B4 沿用；**只在主文件夹**，新建文件夹保持空）
-    if (index == 0) {
+    // 配置里没有 items ⇒ 产品默认**空文件夹**（P1-4，2026-12-20）。
+    //   只有 `--demo`（夹具/演示）才注入内置条目，且**只在主文件夹**，新建文件夹保持空。
+    if (index == 0 && app->demoItems) {
       struct Src { const wchar_t* name; const wchar_t* path; };
       const Src srcs[] = {
           {L"记事本",     L"C:\\Windows\\System32\\notepad.exe"},
@@ -394,7 +400,9 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
         it.display = s.name;
         model.push_back(std::move(it));
       }
-      mf::Log::Info(L"B6: 主文件夹没有 items → 使用内置演示条目");
+      mf::Log::Info(L"--demo：主文件夹没有 items → 使用内置演示条目（含 1 条故意失效项）");
+    } else {
+      mf::Log::Info(L"文件夹 " + fc->id + L" 没有 items → 空文件夹（拖入快捷方式即可添加；--demo 可看演示项）");
     }
   }
   widget->SetModel(std::move(model), ownedRoot);
@@ -447,20 +455,36 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
         break;
       }
       case mf::FolderWindow::kPanelMenuRenameFolder: {
-        mf::FolderConfig* f = FolderAt(app, index);
-        if (!f) break;
+        mf::FolderConfig* f0 = FolderAt(app, index);
+        if (!f0) break;
+        // KI-299（2026-12-02）：模态前**只拷值**，绝不把 FolderConfig* 带过 PromptText。
+        //   `PromptText` 用 GetMessageW(nullptr) 泵全线程消息，期间托盘「新建文件夹」、
+        //   管道 newfolder、甚至另一个挂件的右键菜单都会走 `folders.push_back` ⇒
+        //   vector 扩容 ⇒ 模态前缓存的裸指针回来后写入 name/label 就是 UAF（堆破坏 /
+        //   名字落进别的文件夹）。修法：跨模态只留 id，回来后按 id 重新解析。
+        const std::wstring folderId = f0->id;   // 不叫 id：外层菜单 lambda 的形参就叫 id（C4457）
+        const std::wstring oldName = f0->name;
+        // 同族 P3：owner 原先是**隐藏的消息窗口** trayWnd，EnableWindow 对它毫无作用 ⇒
+        //   对话框名义上"模态"，实际所有挂件照常可点（正是上面竞态的放大器）。
+        HWND owner = (index < app->widgets.size() && app->widgets[index])
+                         ? app->widgets[index]->hwnd()
+                         : app->trayWnd;
         std::wstring name;
-        if (PromptText(app->trayWnd, L"重命名文件夹（只改配置里的名字，不动磁盘目录）",
-                       L"名称", f->name, &name)) {
+        if (PromptText(owner, L"重命名文件夹（只改配置里的名字，不动磁盘目录）",
+                       L"名称", oldName, &name)) {
           if (name.empty()) {
             mf::Log::Warn(L"重命名文件夹：空名被拒绝");
-          } else {
+          } else if (mf::FolderConfig* cur = mf::FindFolderById(app->store.cfg, folderId)) {
             // 设计-v6 §7.1：`name` 变更**不动** positions 键（键是设备名，与文件夹名无关）
-            f->name = name;
-            f->label = name;
-            if (index < app->widgets.size()) app->widgets[index]->SetLabel(name);
+            cur->name = name;
+            cur->label = name;
+            // widgets 按索引对齐、只增不重排（CreateWidget 用 resize），index 仍指向同一窗口。
+            if (index < app->widgets.size() && app->widgets[index])
+              app->widgets[index]->SetLabel(name);
             Persist(app, L"重命名文件夹");
             mf::Log::Info(L"重命名文件夹 → " + name);
+          } else {
+            mf::Log::Error(L"重命名文件夹：返回后找不到 id=" + folderId + L"（跳过落盘，保护配置）");
           }
         }
         break;
@@ -598,17 +622,25 @@ void ReRegisterHotkey(AppState* app) {
 //   为什么副作用放在这里而不是面板里：面板不认识注册表与消息窗口（依赖方向单向）。
 void ApplySettingsChange(AppState* app, const std::wstring& what) {
   if (!app) return;
-  Persist(app, (L"设置:" + what).c_str());
+  // P1-6（2026-12-20）：落盘结果必须**如实**反馈，且外部副作用只在确实落盘后做。
+  //   修前丢弃 Persist() 返回值、无条件打印"已生效并落盘"：只读降级态（配置损坏）或磁盘满时
+  //   用户以为改好了，下次启动却被配置里的旧值覆盖；自启更糟 —— 注册表写了、配置没写，
+  //   下次启动 ApplyAutostart 又按配置把注册表抹回去。
+  const bool saved = Persist(app, (L"设置:" + what).c_str());
   if (what == L"hotkey") {
-    ReRegisterHotkey(app);
-    if (!app->hotkeyRegistered) {
-      app->tray.ShowBalloon(L"热键冲突",
-                            L"新热键被其它程序占用。请换一个组合键（面板里可重新录制）。");
+    if (saved) {
+      ReRegisterHotkey(app);
+      if (!app->hotkeyRegistered) {
+        app->tray.ShowBalloon(L"热键冲突",
+                              L"新热键被其它程序占用。请换一个组合键（面板里可重新录制）。");
+      }
     }
   } else if (what == L"autostart") {
-    std::wstring err;
-    if (!mf::Autostart::SetEnabled(app->store.cfg.settings.autostart, &err)) {
-      mf::Log::Error(L"设置: 自启应用失败 " + err);
+    if (saved) {
+      std::wstring err;
+      if (!mf::Autostart::SetEnabled(app->store.cfg.settings.autostart, &err)) {
+        mf::Log::Error(L"设置: 自启应用失败 " + err);
+      }
     }
   } else if (what == L"glassStrength") {
     // B7a-2 C：折射强度改即生效（正展开的窗口会重订阅抓帧并重建位移场）
@@ -636,7 +668,19 @@ void ApplySettingsChange(AppState* app, const std::wstring& what) {
       if (w) w->SetThemeMode(app->store.cfg.settings.theme);
     }
   }
-  mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
+  if (saved) {
+    mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
+  } else {
+    // 纯内存项（主题/玻璃参数）照常在本次运行内生效 —— 与面板上显示的值一致；
+    //   外部副作用（注册表/热键）已跳过。必须让用户知道"重启会丢"。
+    mf::Log::Error(L"设置: " + what + L" **未落盘**（本次运行内生效，重启后恢复原值）");
+    if (app->tray.created()) {
+      app->tray.ShowBalloon(
+          L"设置未能保存",
+          L"「" + what + L"」本次运行内生效，但写入配置文件失败，重启后会恢复原值。"
+          L"请检查 %APPDATA%\\MacFolder\\folders.json 是否只读、被占用或磁盘已满。");
+    }
+  }
 }
 
 // 三个入口（托盘「设置」/ 面板右键「设置」/ 收起态图标右键「设置」）都走这里
@@ -758,7 +802,8 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool animOff,
-           const std::wstring& autostartArg, const std::wstring& configPath, bool expandAll) {
+           const std::wstring& autostartArg, const std::wstring& configPath, bool expandAll,
+           bool demoItems) {
   HINSTANCE hInst = GetModuleHandleW(nullptr);
 
   // 单实例：第二个实例把指令转给首实例后自己退出
@@ -771,6 +816,7 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
   AppState app;
   g_app = &app;
   app.trialMode = trialMode;
+  app.demoItems = demoItems;
 
   // 配置（B6：settings + folders[]；schema 1→2 迁移在 Load 内完成）
   //   --config=<路径>：夹具/诊断用（bench 要 3 文件夹 × 30 项，不能拿用户的真实配置做采样）
@@ -794,10 +840,22 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
     std::wstring aerr;
     if (mf::Autostart::SetEnabled(on, &aerr)) {
       mf::Log::Info(std::wstring(L"--autostart=") + (on ? L"on" : L"off") + L" 已写入 HKCU Run 并落盘");
-      Persist(&app, L"--autostart");
+      if (!Persist(&app, L"--autostart")) {
+        // 显式入口仍写注册表（用户当场同意），但必须说清"配置没存上、下次启动会被抹回"。
+        mf::Log::Error(L"--autostart：注册表已写，但配置未落盘（下次启动会按配置恢复原值）");
+      }
     } else {
       mf::Log::Error(L"--autostart 应用失败: " + aerr);
     }
+  } else if (!configPath.empty()) {
+    // P1-5（2026-12-20）：`--config=<路径>` 是夹具/诊断入口，配置里的 autostart 与用户
+    //   真实 HKCU Run 无关。修前这里直接 ApplyAutostart ⇒ 夹具配置（默认 false）会把
+    //   用户已启用的真实自启项**删掉**。夹具一律不碰注册表。
+    mf::Log::Info(L"自启: --config 夹具运行 → 不触碰 HKCU Run（避免抹掉用户真实自启项）");
+  } else if (app.configBroken) {
+    // P1-5（2026-12-20）：配置损坏时用的是默认 settings（autostart=false），拿默认值去
+    //   "对齐"注册表 = 直接删掉用户已启用的自启项，且用户全程无感。
+    mf::Log::Warn(L"自启: 配置处于只读降级态 → 不触碰 HKCU Run（避免抹掉用户真实自启项）");
   } else {
     // 普通启动：使注册表与配置一致（默认关 —— 不一致时才动注册表）
     ApplyAutostart(app.store);
@@ -993,7 +1051,8 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   //   `--test-widget` 直接落进 RunApp **静默起主程序**（实测挂住，正是 KI-208 的形态）。
   if (!mf::DispatchProbe(cl, &rc))
     rc = RunApp(trialMode, cl.Get(L"label", L""), cl.Has(L"label"), cl.Has(L"no-anim"),
-                cl.Get(L"autostart", L""), cl.Get(L"config", L""), cl.Has(L"expand-all"));
+                cl.Get(L"autostart", L""), cl.Get(L"config", L""), cl.Has(L"expand-all"),
+                cl.Has(L"demo"));
   mf::Log::Shutdown();
   return rc;
 }

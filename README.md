@@ -3,9 +3,42 @@
 把一个「程序文件夹」放到 Windows 桌面上：常态是一个文件夹图标（像原生桌面图标一样**沉在窗口之下**），
 **单击展开**成圆角网格，网格里**单击即启动**；支持**拖入 / 拖出 / 拖动排序**，位置与内容重启后保持不变。
 
-> **🧭 2026-11-30 状态快照（B7b-4b 收口 + 单实例通道修复）**：门禁 **946 项 ALL GREEN**
-> —— `widget 319 / render 179 / layout 80 / config 68 / app **65** / settings 75 / drop 42 / undo 23 /
+> **🧭 2026-12-20 状态快照（排查报告 P1 收口：行为缺陷三条 + 门禁计数对齐）**：门禁 **964 项 ALL GREEN**
+> —— `widget 319 / render 181 / layout 80 / config 68 / app **69** / settings **81** / drop 42 / undo **29** /
 > capture 34 / material 39 / crash 19 / crashdump 3`。
+> **本轮修复（[排查与清理报告-20261220](docs/MacFolder-排查与清理报告-20261220.md) 的 P1-4 / P1-5 / P1-6 / P1-7）**：
+> ① **P1-5**：`--config=<路径>` 夹具运行或配置损坏（只读降级态）时**不再触碰 HKCU Run** ——
+> 修前夹具配置/默认配置的 `autostart=false` 会把用户**真实已启用**的开机自启项删掉，且全程无感；
+> ② **P1-6**：`ApplySettingsChange` 不再丢弃 `Persist()` 返回值 —— 落盘失败时如实记 Error + 弹托盘气泡
+> 「设置未能保存（重启后恢复原值）」，且**跳过外部副作用**（注册表 / 全局热键），不再无条件打印"已生效并落盘"；
+> ③ **P1-4**：主文件夹 `hasItems=false` 时默认**空文件夹**（修前注入 9 条内置演示项，第 9 条是故意失效的
+> `C:\no\such\target.exe`）；演示项改由 `--demo` 显式打开；
+> ④ **P1-7**：`run-gate.ps1` 的 `settings Expect 77 → 81`（12-10 那轮加了 4 条断言却没同步，脚本每次都报
+> COUNT-MISMATCH），README 计数由 956 → **964**（`app 65 → 69`、`settings 77 → 81`）。
+> ⑤ **工具链**（附带修的阻塞项）：VS 更新到 **MSVC 14.52** 后，`FolderWindow.cpp` 在匿名命名空间里直接取
+> private 静态成员 `WndProc` 的地址开始报 **C2248**，整个工程编不过（旧工具链 14.51 放过了这段非法访问）——
+> 改为类内窄口 `FolderWindow::WndProcForRegister()`，`WndProc` 仍保持 private。
+> ⚠ **未解决的已知抖动**：`test-crash` 的「A5 多数轮次子进程真的写过」在**连跑 12 支门禁**时掉到 9/16 报红
+> （阈值 ≥12/16），单跑三次为 14/13/15 全绿 —— 首次写盘（600 项序列化 + `FlushFileBuffers`）在负载下超过
+> 400ms 宽限，与本轮改动无关（该子进程走 `--save-loop`，不经过 `RunApp`）。是否加宽限待拍板。
+
+> **🧭 2026-11-30 状态快照（B7b-4b 收口 + 单实例通道修复 + 三条 P2 + UI/动画三条）**：门禁 **956 项 ALL GREEN**
+> —— `widget 319 / render **181** / layout 80 / config 68 / app **65** / settings **77** / drop 42 / undo **29** /
+> capture 34 / material 39 / crash 19 / crashdump 3`。
+> **本轮新增修复（按模块审查的结果，详见 [known-issues §103](docs/known-issues.md)）**：
+> ① 设置面板 `EndDraw` 失败后**丢弃重建**渲染目标（原先只记日志就返回 ⇒ 之后永久停在最后一帧、
+> 点击仍按旧布局生效；Renderer 早在 11-01 修过同款，设置面板漏改）；
+> ② DPI 变化重建文本格式后**重新挂上"…"截断**（判据改为"当前格式指针是否已设 trimming"，
+> 原先只看 `ellipsis` 对象在不在 ⇒ 跨显示器拖一次，长路径退化成硬截断）；
+> ③ 撤销「移除引用」时**备份恢复失败不再整体放弃**（原先条目消失且文件没回来，日志却写着"条目仍会还原"）
+> —— 现降级为 `NeedFile` 语义：条目照常回来、提示如实说"请重新拖入"。
+> 门禁随之 `settings 75→77` / `undo 23→29`（`run-gate.ps1` 的 Expect 已同步）。
+> ④ **UI/动画专项审查**（[known-issues §104](docs/known-issues.md)）：**空文件夹展开时**虚线框 +「空文件夹 / 把桌面上的
+> 快捷方式拖进来」会先按终态面板坐标浮在桌面上（形变单趟把 `expandProgress` 硬写成 1.0 ⇒ 空态闸门恒真）——
+> 已加 `!morphHere` 并补"翻 `empty` 后逐字节相同"断言（破坏验证差异 1576px）；设置面板拖滑块**逐帧落盘**
+> （KI-284 只修了首末两端，`WM_MOUSEMOVE` 仍走默认 `commit=true`；原断言恰好传了 `commit=false` 而假绿）——
+> 不变量已收进 `SetValue`；D72 重组缓存位图**跨 RT 复用**（尺寸/DPI 变化后整段动画画不出玻璃）—— 随 RT 重建一并作废。
+> 另登记 KI-298（KI-290 固定画布「透明区吃点击」，收起期那一击被无反馈吞掉，已知代价不改）。门禁随之 `render 179→181`。
 > **B7b-4b 证据已出**：`docs/evidence/B7b4-matrix-20261130/` 六张图（浅/深 × 3 网格，125% 档）
 > + 规格对照表；复现脚本 `tools/b7b4-matrix.py`。结论 = **字号/行高不改**（11/14 DIP 与 UI-v8 一致；
 > 内边距/格距/行数与文档的差异全部来自 D32/D33/D36）。**150%/200% 两档未拍**（单屏固定 125%）。
@@ -14,7 +47,7 @@
 > show/hide/newfolder/settings/quit 全部静默丢失）。现改为"只在 87 时去掉该标志重试"，并新增
 > `--test-app` 断言（64→65，含门禁 0：删回落 ⇒ exit=2）。详见 [known-issues §101](docs/known-issues.md)。
 > **同日 B8 第一刀**：`tools/package.ps1` / `install.ps1` / `uninstall.ps1` 交付并实跑 ——
-> 产出 `dist\MacFolder-0.1.0.0-win64.zip`（740 KB，SHA256 `502DABF0…5199F`），卸载支持
+> 产出 `dist\MacFolder-0.1.0.0-win64.zip`（720 KB，zip 348 KB，SHA256 `DD94C6F9…0DD1B`），卸载支持
 > `-RemoveData`（默认保留数据）、删自启、只删含 `MacFolder.exe` 的目录；A10 从"无法验收"变为可执行。
 > 18 条生效验收的逐条状态见 [B8-验收清单](docs/B8-验收清单-20261130.md)（自动 10 / 部分 2 / 待人工-环境 4）。
 > **下面 11-01 及更早的快照块是历史记录，数字不再代表当前状态。**
@@ -287,6 +320,17 @@ cmake --build build
 ```
 
 产物：`build\bin\MacFolder.exe`
+
+**发布打包**（走瘦身构建，不含 `--test-*` / `--probe-*`）：
+
+```bat
+tools\build-b1.cmd slim                        :: → build-slim\bin\MacFolder.exe（MF_WITH_PROBES=OFF，≈718KB）
+powershell -ExecutionPolicy Bypass -File tools\package.ps1
+```
+
+`package.ps1` **只打 `build-slim\`**，并在打包前实跑一次 `--test-crashdump`，确认探针确实被拒绝
+（`exit=2`）才放行 —— 探针版（≈1627KB，含会杀进程的 `--test-crash` 等全套入口）必须显式加
+`-AllowProbes` 才能打包。产物：`dist\MacFolder-<版本>-win64.zip`。
 
 **运行**：
 

@@ -131,6 +131,14 @@ void NormalizeAppConfig(AppConfig* app);
 std::wstring NextFolderId(const AppConfig& app);
 std::wstring NextFolderName(const AppConfig& app);
 
+// KI-299（2026-12-02）：按 id **重新定位**文件夹。
+//   为什么必须有它：`folders` 是 std::vector，任何 push_back（新建文件夹）都可能让
+//   `&folders[i]` 全部失效。重命名对话框是模态循环（GetMessageW 会派发全线程消息），
+//   期间用户/管道完全可以新建文件夹 —— 模态前缓存的裸指针在回来后写入就是 UAF。
+//   ⇒ 跨任何"会泵消息"的调用，只能留 id（值语义），回来后一律走这里重新解析。
+//   找不到返回 nullptr：调用方必须如实处理，**禁止**回落"第一个"。
+FolderConfig* FindFolderById(AppConfig& app, const std::wstring& id);
+
 class ConfigStore {
  public:
   // 数据根：%APPDATA%\MacFolder\（D8）

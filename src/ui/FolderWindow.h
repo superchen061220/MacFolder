@@ -538,6 +538,13 @@ class FolderWindow {
     return v;
   }
 
+  // 2026-12-20（工具链）：窗口类注册在 .cpp 的匿名命名空间里做（RegisterClassOnce 是自由函数），
+  //   它要取 `WndProc` 的地址填 WNDCLASSEXW。`WndProc` 保持 private（外部不得直接当回调用），
+  //   这里只暴露一个"取地址"的窄口。
+  //   ⚠ 修前 .cpp 直接写 `&FolderWindow::WndProc` —— 那是**非法访问**（private 成员），
+  //   旧工具链 MSVC 14.51 放过了它，VS 更新到 14.52 后报 C2248，整个工程编不过。
+  static WNDPROC WndProcForRegister() { return &WndProc; }
+
  private:
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT OnMessage(UINT, WPARAM, LPARAM);
@@ -1006,6 +1013,13 @@ class FolderWindow {
   size_t undoDepth() const { return undo_.depth(); }
   // 夹具：清空撤销栈（每个用例独立，避免上一条用例的记录混进来）
   void undoStackClearForTest() { undo_.Clear(); }
+  // 夹具（P2-C）：取栈顶"移除引用"记录的 owned 备份路径（空串 = 栈顶不是 Remove）。
+  //   用途：模拟"备份后来也被外部删掉"——此时恢复必然失败，撤销**不能**整体放弃。
+  std::wstring topRemoveBackupForTest() const {
+    b5::UndoRecord rec;
+    if (!undo_.Peek(&rec) || rec.kind != b5::UndoKind::Remove) return std::wstring();
+    return rec.remove.ownedBackupPath;
+  }
   // 夹具：模拟"拖出后发生的破坏性变更"——**走产品同一条落盘+记撤销路径**。
   //   为什么不直接调 b5::PlanDragOutUndo 就完事：那样验的是纯函数，验不到"产品是否真的
   //   先查 destPath 再反做、是否把条目表写回、是否落盘"。这两个入口把这条链跑通。

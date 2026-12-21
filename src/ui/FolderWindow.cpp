@@ -145,7 +145,9 @@ void RegisterClassOnce(HINSTANCE hInst) {
   //   后果：纵向改变尺寸时不整窗重画。本窗口是 ULW 自绘（每帧整幅提交），所以当前没有
   //   可见缺陷；但它是**潜在**的（一旦有人加 WM_PAINT 局部绘制就会露出来），且属于明显笔误。
   wc.style = CS_HREDRAW | CS_VREDRAW;
-  wc.lpfnWndProc = &FolderWindow::WndProc;
+  // 2026-12-20：`WndProc` 是 private 静态成员，自由函数不能直接取它的地址（MSVC 14.52 起报 C2248）。
+  //   改走类内的窄口 `WndProcForRegister()`，语义与原来完全一致。
+  wc.lpfnWndProc = FolderWindow::WndProcForRegister();
   wc.hInstance = hInst;
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   wc.hbrBackground = nullptr;   // 分层窗口自绘

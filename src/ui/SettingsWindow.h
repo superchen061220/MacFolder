@@ -111,6 +111,9 @@ class SettingsWindow {
   int windowWidthPxForTest() const { return widthPx_; }
   int windowHeightPxForTest() const { return heightPx_; }
   int changedCountForTest() const { return changedCount_; }
+  // P2-B：`fValueRight` 当前是否已挂上"…"截断标志。DPI 变化会重建文本格式，
+  //   重建后必须重设 trimming —— 这个读数就是那条断言的判据（见 .cpp 的 ReleaseText）。
+  bool valueRightTrimmedForTest() const;
   // 2026-11-01（KI-284）：滑块的"按下 / 松开"是**产品交互入口**（`WndProc` 与夹具走同一条），
   //   提到 public 是为了让夹具能断言"拖动中不落盘、松手落一次"。
   //   ⚠ 不给它们加 `ForTest` 后缀：那是产品逻辑，不是测试专用的假实现（KI-273 的纪律）。

@@ -59,23 +59,28 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
 #   并给每支钉死条数：某支被跳过、或某条断言被顺手删掉，这里立刻报红。
 $gates = @(
   @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 319 },
-  @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 179 },
+  @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 181 },
   @{ Name = 'test-layout';   Arg = { param($d) @(('--test-layout=' + $d)) };   Report = 'layout-report.txt';    Expect = 80 },
   # ---- B5（2026-10-17）验收：拖放与排序 ----
   #   2026-11-01（§95）：drop 38 → 42（跨页插入位 / 格号→下标 四条断言）
   @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 42 },
-  @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 23 },
+  @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 29 },
   # ---- B6 / B6b（2026-10-21）：配置 · 应用层 · 强杀零丢失 · 设置面板 ----
   #   注：test-crash 测的是 A5「强杀 10 次后配置零丢失」，**不是**崩溃转储（那条仍缺）。
   @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 68 },
   #   2026-11-01（§98.7/§98.10）：app 57 → 64（热键严格解析 3 + 命令行分词 3 + 图标资源 1，A13 段）
   #   2026-11-30（§101 / KI-291）：app 64 → 65（单实例服务管道可创建）
-  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 65 },
+  #   2026-12-02（§105 / KI-299）：app 65 → 69（跨模态/vector 扩容后按 id 重新定位 4 条）
+  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 69 },
   @{ Name = 'test-crash';    Arg = { param($d) @(('--test-crash=' + $d)) };    Report = 'B6-test-crash.md';     Expect = 19 },
   # KI-263（2026-10-30）：崩溃**可观测性** —— 与上面那支无关（`--test-crash` 测强杀后配置不丢，
   #   被 TerminateProcess 杀的进程不走 UnhandledExceptionFilter，结构上测不到 dump）。
   @{ Name = 'test-crashdump'; Arg = { param($d) @(('--test-crashdump=' + $d)) }; Report = 'crashdump-report.txt'; Expect = 3 },
-  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 75 },
+  #   2026-11-30（§103）：settings 75 → 77（EndDraw 丢弃重建 RT + DPI 变化重设"…"截断）
+  #   2026-12-20（P1-7 计数对齐）：settings 77 → 81 —— 12-10 那轮（§105 / KI-299~301：空态虚线框内缩、
+  #     Toggle 命中区补下界、RowHints 补 kRowCollapse）给探针加了 4 条断言，但**没同步这里的 Expect**，
+  #     于是脚本每次都把 settings 判成 COUNT-MISMATCH（红色），而 README 仍写 77。
+  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 81 },
   # ---- B7a（2026-10-22）：CPU 材质链 · 抓帧服务 ----
   @{ Name = 'test-material'; Arg = { param($d) @(('--test-material=' + $d)) }; Report = 'B7a2-test-material.md'; Expect = 39 },
   @{ Name = 'test-capture';  Arg = { param($d) @(('--test-capture=' + $d)) };  Report = 'B7a1-test-capture.md';  Expect = 34 },

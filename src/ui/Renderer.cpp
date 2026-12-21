@@ -1258,7 +1258,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   }
   if (!impl_->EnsureFormat(&impl_->nameFormat, L"Segoe UI Variable Text", kNameFontDip * scale,
                            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR) ||
-      !impl_->EnsureFormat(&impl_->emptyFormat, L"Segoe UI Variable Text", 11.0f * scale,
+      !impl_->EnsureFormat(&impl_->emptyFormat, L"Segoe UI Variable Text", kEmptyFontDip * scale,
                            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER) ||
       !impl_->EnsureFormat(&impl_->badgeFormat, L"Segoe UI Variable Text", 10.0f * scale,
                            DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER) ||
@@ -1285,6 +1285,14 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   if (impl_->cachedW != w || impl_->cachedH != h || !impl_->target || !impl_->rt) {
     impl_->target.Reset();
     impl_->rt.Reset();
+    // ---- 2026-11-30（P3-D）：D72 重组缓存的位图**必须**随 RT 一起作废 ----
+    //   `morphBmp` 由 `rt->CreateBitmap` 创建（见下方形变玻璃合成），资源域绑定**旧 rt**；
+    //   RT 在这里重建后继续拿它 `DrawBitmap` 会返回 D2DERR_WRONG_RESOURCE_DOMAIN，
+    //   而命中判据只看 morphW/H/radius/strength/... ⇒ `cacheHit` 持续为真、`morphGlassDrawn`
+    //   也被置真 ⇒ **整段动画一路画不出玻璃**（表现：尺寸/DPI 变化后展开，玻璃是空的）。
+    //   静止态零成本（这里本来就在重建路径上）。
+    impl_->morphBmp.Reset();
+    impl_->morphW = impl_->morphH = 0;
     HRESULT hrT = impl_->wic->CreateBitmap((UINT)w, (UINT)h, GUID_WICPixelFormat32bppPBGRA,
                                            WICBitmapCacheOnLoad, impl_->target.GetAddressOf());
     if (FAILED(hrT)) {
@@ -2499,7 +2507,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   区域高 18 / bottom 2），但**渲染器从来没画过** ⇒ 满员时用户根本看不出还有第 2 页。
     //   口径：当前页 ×1.15，其余 .32；只在**完全展开的静止态**画 —— 形变期画会跟着目标矩形
     //   浮在缩小的窗口里（那时 layout 是终态，不是当前容器）。
-    if (in.expandProgress >= 0.999 && in.layout.dotsVisible && in.layout.dotCount > 1) {
+    //   ⚠ 2026-11-30（P1-A）：**必须**加 `!morphHere`。形变单趟把交给 RenderPass 的
+    //     `expandProgress` 强制写成 1.0（见 `Render()` 的 `s.expandProgress = 1.0`），
+    //     所以这里的 `>= 0.999` 在形变全程恒真 ⇒ 圆点会按**终态面板坐标**、
+    //     再叠一层 `(vl, vt)` 视口偏移后画出去（形变期那是双重偏移，正确空间是画布坐标）。
+    //     实测（探针把画布外扩到能容纳它）：这些像素落在容器外，靠位图边界**碰巧**被裁掉，
+    //     所以当前**看不见** —— 属"死绘制 + 位置空间错"的隐患：画布口径一变（外投影留边距
+    //     变大、或容器夹取规则变化）就会浮出来。判据与下面插入位指示条同一口径，顺手清掉。
+    if (!morphHere && in.expandProgress >= 0.999 && in.layout.dotsVisible &&
+        in.layout.dotCount > 1) {
       const float r0 = (float)in.layout.dotRadiusDip * scale;
       for (int i = 0; i < in.layout.dotCount && i < 20; ++i) {
         const bool active = (i == in.layout.page);
@@ -2513,34 +2529,113 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     }
 
     // ================= 空态 =================
-    if (in.layout.empty) {
-      const float dw = kEmptyDashWDip * scale;
-      const float dh = kEmptyDashHDip * scale;
-      //  D59：只补视口偏移 `(vl, vt)`，**不动**原来的"在面板内居中"口径 ——
-      //   静态态 vl=vt=0 ⇒ 与改动前逐值相同；形变期少这零点几像素就会与容器错开。
-      const float dx = (float)(in.layout.panel.left - origin.left) + vl +
-                       ((float)(in.layout.panel.right - in.layout.panel.left) - dw) / 2.0f;
-      const float dy = (float)(in.layout.panel.top - origin.top) + vt + 16.0f * scale;
-      ComPtr<ID2D1StrokeStyle> dashed;
-      const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
-          D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_MITER,
-          10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
-      impl_->d2d->CreateStrokeStyle(sp, nullptr, 0, dashed.GetAddressOf());
-      const D2D1_ROUNDED_RECT dash = D2D1::RoundedRect(RectF(dx, dy, dx + dw, dy + dh),
-                                                       kEmptyDashRadiusDip * scale,
-                                                       kEmptyDashRadiusDip * scale);
-      brush->SetColor(paleCol(pale.emptyDash, pale.emptyDash.a));
-      if (dashed) rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f, dashed.Get());
-      else rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f);
+    //   ⚠ 2026-11-30（P1-B）：同样必须加 `!morphHere`。`layout.empty` 是**终态**属性，
+    //     形变期恒为真 ⇒ 展开时虚线框 +「空文件夹 / 把桌面上的快捷方式拖进来」两行字
+    //     会先按终态面板坐标浮在桌面上，等玻璃长过来再被盖住（空文件夹尤其明显）。
+    if (!morphHere && in.layout.empty) {
+      // ---- A-1（2026-12-10）：虚线框改为**面板四边内缩 kEmptyDashInsetDip** ----
+      //   修前用 UI-v3 的固定 192×92 DIP（`kEmptyDashWDip/H`，已删）：LayoutEngine 把空态
+      //   改成 2 列 × 1 行、按 D33 的 68 DIP 方形格计算后没有一方同步 ⇒ 空态面板只有
+      //   152×84 DIP，虚线横向溢出 50px、纵向溢出 30px，被画布硬裁；第二行文字像素行
+      //   y=78..89 = 面板下缘（零边距）。**10-22 审计的 P1-2 至今未修**。
+      //   现在**从面板矩形推导** ⇒ 面板怎么变都不会再溢出（不再有第二处几何真源）。
+      const float inset = kEmptyDashInsetDip * scale;
+      const float pl = (float)(in.layout.panel.left - origin.left) + vl;
+      const float pt = (float)(in.layout.panel.top - origin.top) + vt;
+      const float pr = (float)(in.layout.panel.right - origin.left) + vl;
+      const float pb = (float)(in.layout.panel.bottom - origin.top) + vt;
+      const float dl = pl + inset, dt = pt + inset;
+      const float dr = pr - inset, db = pb - inset;
+      const float dw = dr - dl, dh = db - dt;
+      // 面板比内缩还小时（异常网格）不画：宁可不画，也不要画到面板外被裁一半。
+      if (dw > 8.0f * scale && dh > 8.0f * scale) {
+        ComPtr<ID2D1StrokeStyle> dashed;
+        const D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+            D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+            D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_DASH, 0.0f);
+        impl_->d2d->CreateStrokeStyle(sp, nullptr, 0, dashed.GetAddressOf());
+        // 圆角不得大于半边长（内缩后框变小，18 DIP 仍远小于 60/2 = 30，但按实际尺寸夹一次）。
+        const float rad = (std::min)((float)kEmptyDashRadiusDip * scale, (std::min)(dw, dh) * 0.5f);
+        const D2D1_ROUNDED_RECT dash =
+            D2D1::RoundedRect(RectF(dl, dt, dr, db), rad, rad);
+        brush->SetColor(paleCol(pale.emptyDash, pale.emptyDash.a));
+        if (dashed) rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f, dashed.Get());
+        else rt->DrawRoundedRectangle(dash, brush.Get(), 1.0f);
 
-      const wchar_t* l1 = L"空文件夹";
-      const wchar_t* l2 = L"把桌面上的快捷方式拖进来";
-      brush->SetColor(paleCol(pale.emptyPrimary, pale.emptyPrimary.a));
-      rt->DrawText(l1, (UINT32)wcslen(l1), impl_->emptyFormat.Get(),
-                   RectF(dx, dy + 8.0f * scale, dx + dw, dy + 44.0f * scale), brush.Get());
-      brush->SetColor(paleCol(pale.emptySecondary, pale.emptySecondary.a));
-      rt->DrawText(l2, (UINT32)wcslen(l2), impl_->emptyFormat.Get(),
-                   RectF(dx, dy + 44.0f * scale, dx + dw, dy + 80.0f * scale), brush.Get());
+        // ---- 两行文案：**在虚线框内**垂直居中；超宽/超高时按比例缩字号 ----
+        //   修前文案按 `dy + 8 / dy + 44 / dy + 80`（DIP）绝对定位 —— 那套偏移是"框高 92"
+        //   时代的值，框改小后第二行必然压到面板下缘（实测像素行 y=78..89 = 面板下缘 89）。
+        //   现在两条都从**框的实际尺寸**推。
+        //   ⚠ 为什么不能继续用 `DrawText`：`emptyFormat` 是 WRAP + 段落居中，框变窄后第二行
+        //     （12 个汉字 ≈ 132 DIP）会**折行**，折行又把它顶出框底；而 `DrawText` 的矩形高度
+        //     一旦大于文本行高，段落居中还会把字甩到矩形中线外。
+        //     ⇒ 先量自然宽/高，再按可用宽高**等比缩字号**（与条目名同一套收缩口径）。
+        const wchar_t* l1 = L"空文件夹";
+        const wchar_t* l2 = L"把桌面上的快捷方式拖进来";
+        const float pad = kEmptyTextPadDip * scale;
+        const float availW = dw - 2.0f * pad;
+        const float availH = dh - 2.0f * pad;
+        const float basePx = kEmptyFontDip * scale;
+        if (impl_->dwrite && impl_->emptyFormat && availW > 4.0f && availH > 4.0f) {
+          struct Line { const wchar_t* t; UINT32 n; theme::Rgba col; };
+          const Line lines[2] = {
+              {l1, (UINT32)wcslen(l1), pale.emptyPrimary},
+              {l2, (UINT32)wcslen(l2), pale.emptySecondary},
+          };
+          // ① 量自然尺寸：布局宽给 8192 ⇒ 不折行，量到的就是"要多少才画得完"
+          //   （与 MeasureBubble 同一套判据口径；不能一开始就按 availW 建，否则量到的
+          //     永远 ≤ availW，"是否超宽"判据恒为假 —— 夹具自己证明自己。）
+          float natW = 0.0f, natH = 0.0f;
+          for (const Line& ln : lines) {
+            ComPtr<IDWriteTextLayout> m;
+            if (FAILED(impl_->dwrite->CreateTextLayout(ln.t, ln.n, impl_->emptyFormat.Get(),
+                                                       8192.0f, 4096.0f, m.GetAddressOf()))) {
+              continue;
+            }
+            DWRITE_TEXT_METRICS tm{};
+            if (FAILED(m->GetMetrics(&tm))) continue;
+            natW = (std::max)(natW, tm.width);
+            natH += tm.height;
+          }
+          // ② 收缩比：宽、高各算一次取小者；夹在 [kEmptyTextMinShrink, 1]
+          float shrink = 1.0f;
+          if (natW > availW && natW > 0.0f) shrink = (std::min)(shrink, availW / natW);
+          if (natH > availH && natH > 0.0f) shrink = (std::min)(shrink, availH / natH);
+          if (shrink < kEmptyTextMinShrink) shrink = kEmptyTextMinShrink;
+          // ③ 按收缩后的字号重建 layout 并绘制。
+          //   ⚠ 绘制用的 layout 必须按 **availW** 建（不是 8192）：`emptyFormat` 是
+          //     TEXT_ALIGNMENT_CENTER，布局宽 8192 会把字居中到 x≈4096 —— 直接画到画布外。
+          //   ⚠ 段落对齐改 NEAR：`emptyFormat` 是 PARAGRAPH_ALIGNMENT_CENTER，布局高给 4096
+          //     会把字甩到 y≈2048。行高由 metrics 给出后自己逐行累加，位置完全可控。
+          float h1 = 0.0f, h2 = 0.0f;
+          ComPtr<IDWriteTextLayout> lay1, lay2;
+          for (int i = 0; i < 2; ++i) {
+            const Line& ln = lines[i];
+            ComPtr<IDWriteTextLayout>& lay = (i == 0) ? lay1 : lay2;
+            if (FAILED(impl_->dwrite->CreateTextLayout(ln.t, ln.n, impl_->emptyFormat.Get(),
+                                                       availW, 4096.0f, lay.GetAddressOf()))) {
+              continue;
+            }
+            lay->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            if (shrink < 1.0f) {
+              const DWRITE_TEXT_RANGE all{0, ln.n};
+              lay->SetFontSize(basePx * shrink, all);
+            }
+            DWRITE_TEXT_METRICS tm{};
+            if (FAILED(lay->GetMetrics(&tm))) continue;
+            if (i == 0) h1 = tm.height; else h2 = tm.height;
+          }
+          const float total = h1 + h2;
+          float y = dt + (dh - total) * 0.5f;   // 两行整体在框内垂直居中
+          for (int i = 0; i < 2; ++i) {
+            IDWriteTextLayout* lay = (i == 0) ? lay1.Get() : lay2.Get();
+            if (!lay) continue;
+            brush->SetColor(paleCol(lines[i].col, lines[i].col.a));
+            rt->DrawTextLayout(D2D1::Point2F(dl + pad, y), lay, brush.Get());
+            y += (i == 0) ? h1 : h2;
+          }
+        }
+      }
     }
   } else {
     // ================= 收起态：圆角块 + 3×3 内容微预览 =================
