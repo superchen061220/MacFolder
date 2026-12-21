@@ -17,9 +17,25 @@
 | **X-06** | P3 | `FolderWindowB5.cpp::InvokeMenuItem` 的 `kMenuCopyPath` | 打开剪贴板 / GlobalAlloc / SetClipboardData 失败被忽略，仍记"复制路径"成功日志并返回 true；SetClipboardData 失败时 HGLOBAL 泄漏 | 代码确证 |
 | **X-07** | P3 | `ConfigStore.cpp::WriteFileAtomic` | `FlushFileBuffers(h)` 与 `CloseHandle(h)` 返回值被忽略；刷盘失败仍继续替换目标文件，与"写全并落盘后才替换"的原子写承诺有缺口 | 代码确证 |
 
+### 修复状态（2026-12-21）
+
+用户指定只修第一部分（§1 动态复现的 X-01 ~ X-04），四条均已修复并登记为 KI-308 ~ KI-311（见 `docs/known-issues.md` §107）：
+
+| 编号 | KI | 修复 | 验证 |
+|---|---|---|---|
+| **X-01** | **KI-308** | `WM_LBUTTONDOWN` 的 `drag_.startWin` 改用锚点 `lastPos_`（无锚点才回落窗口左上角） | `--test-widget` X-01：120dpi + 10 DIP 投影边距，真实消息右移 30px ⇒ 锚点增量 **(30,0)**（修复前实测 `(17,-10)`） |
+| **X-02** | **KI-309** | `WM_DPICHANGED` 删除按 `suggested` 外框的第二次 `SetWindowPos`，只保留 `ApplyDpiForWindow()` 一条重排链 | `--test-widget` X-02：合成消息 `suggested=(135,155)` ⇒ 锚点保持 `(285,256)`（修复前被写成 `(135,155)`） |
+| **X-03** | **KI-310** | `WM_CANCELMODE` 清 `drag_` 后调用 `SyncCapture()` 释放捕获；同时取消 `idrag_`（内部拖动） | `--test-widget` X-03：取消前 `captureHeld=1 / GetCapture==hwnd`，取消后 `0 / 0`（修复前仍 `1 / 1`） |
+| **X-04** | **KI-311** | 撤销恢复 owned 副本前先检查目标路径是否被占用；被占用则**不应用 itemsAfter、不弹撤销栈、保留备份**，返回 false 并给出可重试提示。目标空闲但备份丢失仍走 KI-294 的 NeedFile 降级 | `--test-undo` X-04：占用时 `undo=false size=0 depth=1`、新文件仍是 `NEW-CONTENT`、备份仍在；移走占用文件后重试 ⇒ 恢复旧内容 `OLD-CONTENT`、备份被消费 |
+
+- 新增断言：`--test-widget` 319 → **324**（+5），`--test-undo` 29 → **36**（+7）。
+- 门禁 0（负向证明）：临时把 `FolderWindow.cpp` / `FolderWindowB5.cpp` 换回修复前版本（探针保持新版）重建后 —— `--test-widget` **checks=324 fail=3**（X-01/X-02/X-03 如期红）、`--test-undo` **checks=36 fail=5**（X-04 及其连带重试断言如期红）；换回修复后版本重建，两支全绿。
+- 独立夹具复跑：[EXTRA-FIX-20261221-window-harness.log](evidence/EXTRA-FIX-20261221-window-harness.log) —— Test1 锚点 delta `(0,0)`、Test2 取消后 `captureIsWindow=0 captureHeld=0`、Test3 `undo=0 model n=0` 且备份仍在、Test4 拖动 +30px ⇒ 锚点 delta `(30,0)`；夹具 `exit=0`。
+- X-05 ~ X-07 本轮**未修**，仍待排期。
+
 ---
 
-## 1. 动态复现的问题（X-01 ~ X-04）
+## 1. 动态复现的问题（X-01 ~ X-04，2026-12-21 已修复）
 
 ### X-01 真实鼠标拖动起步跳动：位移基准用了窗口左上角而不是锚点
 

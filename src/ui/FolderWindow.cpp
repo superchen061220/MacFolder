@@ -2887,14 +2887,14 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_DPICHANGED: {
+      // X-02（2026-12-21）：只走 ApplyDpiForWindow 这一条重排链。
+      //   它内部已经：按新 DPI 重查格口/块尺寸 → SnapThenClamp(锚点) → selfMoving_ 守卫下
+      //   SetWindowPos → RelayoutAndRedraw。旧代码在这之后再按系统 suggested 矩形移动窗口：
+      //   那次 SetWindowPos 没有 selfMoving_ 守卫 ⇒ 同步派发的 WM_WINDOWPOSCHANGED 会把
+      //   suggested.left/top（窗口外框左上角，含投影边距）写成 lastPos_，锚点被污染；
+      //   随后 Relayout 又以它布局 ⇒ 窗口漂移（合成消息实测锚点被改写成 suggested 原点）。
+      //   suggested 只是系统对**窗口外框**的建议矩形，不是本挂件的锚点，这里不再使用它。
       ApplyDpiForWindow();
-      auto* suggested = reinterpret_cast<RECT*>(lp);
-      if (suggested) {
-        SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
-                     suggested->right - suggested->left, suggested->bottom - suggested->top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-      }
-      RelayoutAndRedraw();
       return 0;
     }
 
@@ -3088,6 +3088,15 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         drag_.moved = false;
         Log::Info(L"FolderWindow: WM_CANCELMODE → 取消拖动");
       }
+      // B5：内部排序同样要退出（否则插入线会一直亮着，下一次按下从旧位置开始）
+      if (idrag_.active) CancelInternalDrag();
+      // X-03（2026-12-21）：取消拖动后必须走**唯一的捕获收敛点** SyncCapture()。
+      //   旧实现只清 drag_：captureHeld_ 仍为 true、系统捕获仍在窗口上；而 WM_LBUTTONUP 的
+      //   拖动分支因 drag_.active==false 不再进入，也就没有机会 SyncCapture ⇒ 鼠标被已取消的
+      //   拖动长期占住（合成 WM_CANCELMODE 实测：取消后 GetCapture()==hwnd、captureHeld=1）。
+      //   SyncCapture 按 drag_.active || captureFallback_ 判断：收起态拖动取消后真正释放；
+      //   展开态仍需要的捕获兜底保持不动。
+      if (hwnd_) SyncCapture();
       return 0;
 
     case WM_ERASEBKGND:
@@ -3131,8 +3140,12 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         drag_.active = true;
         drag_.moved = false;
         drag_.startScreen = pt;
-        RECT w = rect();
-        drag_.startWin = POINT{w.left, w.top};
+        // X-01（2026-12-21）：位移基准必须是**锚点 lastPos_**，不能取 rect() 左上角。
+        //   收起态窗口 = 内容包围盒 + 外投影边距（产品开 10 DIP），而内容包围盒（正方形）
+        //   本身又与锚点格口有偏移；实测 120dpi 下窗口左上角 = 锚点 + (-13,-10)。
+        //   旧写法把"窗口左上角 + 鼠标位移"直接写回 lastPos_ ⇒ 起步先跳 (-13,-10)，
+        //   整段拖动都带着常量偏差（DragBy 探针用锚点，所以既有门禁没抓到）。
+        drag_.startWin = hasLastPos_ ? lastPos_ : POINT{rect().left, rect().top};
         // ---- 2026-10-31：阈值不再只看系统 SM_CXDRAG/SM_CYDRAG（本机 4px）----
         //   4px 对"想点一下"的人来说太窄：按下时的轻微手抖就会把它变成"拖动候选"，
         //   抬起时 `moved=true` ⇒ 走"拖动结束"分支 ⇒ **这一次点击被吞掉**，

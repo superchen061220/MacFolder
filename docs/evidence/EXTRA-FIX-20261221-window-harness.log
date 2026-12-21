@@ -1,0 +1,32 @@
+OleInitialize hr=0x00000000
+harness start, only=0
+=== Test 1: WM_DPICHANGED handler vs anchor ===
+with product shadow margin 10 DIP
+initial anchor=(475,384) has=1
+initial rect=(462,374)-(583,495) 121x121
+after WM_DPICHANGED(suggested.left=300, top=220): anchor=(475,384) delta=(0,0)
+after rect=(462,374)-(583,495) 121x121
+returned from Test1
+=== Test 2: WM_CANCELMODE during icon drag ===
+after LBUTTONDOWN on icon: captureIsWindow=1 captureHeld=1
+after WM_CANCELMODE: captureIsWindow=0 captureHeld=0
+returned from Test2
+=== Test 3: Undo remove after a new same-name file occupies the path ===
+model before remove: n=1 path0=C:\Users\19155\AppData\Local\Temp\mf-audit\run\owned-test\doc.txt
+InvokeMenuItem(remove) returned 1; model n=0
+undo returned 0
+lastUndoMessage (utf8 bytes follow) = 撤销未完成：原路径已被占用，旧副本仍保存在备份中；请移走占用文件后重试
+model after undo: n=0
+content at restored entry path = 
+hidden backup files left = 1
+returned from Test3
+=== Test 4: real mouse drag start offset (shadow margin) ===
+with product shadow margin 10 DIP:
+anchor=(475,384) window=(462,374)-(583,495) windowMinusAnchor=(-13,-10)
+after down: captureHeld=1
+after move +30px: anchor=(505,384) deltaFromStart=(30,0) expected=(30,0)
+window moved by (30,0)
+returned from Test4
+main: before Log::Shutdown
+main: after Log::Shutdown
+main: done

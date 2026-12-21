@@ -102,6 +102,17 @@ std::wstring MakeFile(const std::wstring& path, const std::string& content = "x"
 
 bool Exists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
+std::string ReadContent(const std::wstring& p) {
+  HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return std::string();
+  char buf[256]{};
+  DWORD n = 0;
+  ReadFile(h, buf, (DWORD)sizeof(buf), &n, nullptr);
+  CloseHandle(h);
+  return std::string(buf, n);
+}
+
 std::vector<std::wstring> Paths(const std::vector<b5::Item>& v) {
   std::vector<std::wstring> o;
   for (const auto& i : v) o.push_back(i.path);
@@ -815,6 +826,58 @@ int RunTestUndo(const std::wstring& outDir, bool injectBreak) {
           L"size=" + std::to_wstring(w.model().size()));
     Check(L"P2-C 提示如实说明「需重新拖入」",
           w.lastUndoMessage().find(L"重新拖入") != std::wstring::npos, w.lastUndoMessage());
+  }
+
+  // ---- 用例 6：原路径被新拖入的同名文件占用（X-04，2026-12-21）----
+  //   移除 owned 条目后，同名新文件合法地占用已空出的 owned 路径；此时撤销必须拒绝把旧条目
+  //   还原成"指向新文件的健康条目"。旧副本仍在隐藏备份里，撤销记录保留；移走占用文件后重试
+  //   必须成功恢复旧内容。
+  {
+    const std::wstring originalPath = ownedRoot + L"\\taken-name.lnk";
+    MakeFile(originalPath, "OLD-CONTENT");
+    std::vector<b5::Item> init;
+    b5::Item it;
+    it.path = originalPath;
+    it.sourcePath = originalPath;
+    it.ownedCopy = true;
+    init.push_back(std::move(it));
+    w.SetModel(init, ownedRoot);
+    w.SetGrid(GridSpec{3, 3});
+    w.RelayoutAndRedraw();
+    w.undoStackClearForTest();
+
+    w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+    const std::wstring bak = w.topRemoveBackupForTest();
+    Check(L"X-04 前置：移除引用建立备份并移出条目",
+          !bak.empty() && Exists(bak) && w.model().empty(),
+          L"bak=" + bak + L" size=" + std::to_wstring(w.model().size()));
+    // 新拖入的同名文件合法地占用已空出的 owned 路径
+    MakeFile(originalPath, "NEW-CONTENT");
+    const std::string occupiedContent = ReadContent(originalPath);
+    const bool refused = !w.Undo();
+    Check(L"X-04 原路径被新文件占用 ⇒ 撤销拒绝恢复旧条目（不产生指向新文件的健康条目）",
+          refused && w.model().empty(),
+          L"undo=" + std::wstring(refused ? L"false" : L"true") +
+              L" size=" + std::to_wstring(w.model().size()));
+    Check(L"X-04 撤销记录保留、可重试（不弹栈）", w.undoDepth() == 1,
+          L"depth=" + std::to_wstring(w.undoDepth()));
+    Check(L"X-04 旧副本仍在备份、占用路径的新文件未被覆盖",
+          Exists(bak) && Exists(originalPath) && occupiedContent == "NEW-CONTENT",
+          L"bakExists=" + std::to_wstring(Exists(bak) ? 1 : 0) + L" newContent=" +
+              std::wstring(occupiedContent.begin(), occupiedContent.end()));
+
+    // 移走占用文件后重试：旧条目与旧内容恢复，备份被消费
+    DeleteFileW(originalPath.c_str());
+    const bool retried = w.Undo();
+    Check(L"X-04 移走占用文件后重试撤销成功并恢复旧条目",
+          retried && w.model().size() == 1 && w.model()[0].path == originalPath &&
+              !w.model()[0].missing,
+          L"undo=" + std::to_wstring(retried ? 1 : 0) + L" size=" +
+              std::to_wstring(w.model().size()));
+    const std::string restoredContent = ReadContent(originalPath);
+    Check(L"X-04 恢复的是旧内容（OLD-CONTENT）", restoredContent == "OLD-CONTENT",
+          L"content=" + std::wstring(restoredContent.begin(), restoredContent.end()));
+    Check(L"X-04 重试成功后备份已被消费", !Exists(bak), L"bak=" + bak);
   }
 
   // ---- 负向自证 ----

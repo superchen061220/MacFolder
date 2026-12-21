@@ -593,6 +593,23 @@ bool FolderWindow::Undo() {
   }
   if (fileOk && plan.restoreOwnedCopy && !plan.restoreCopyFrom.empty()) {
     // §7.3：撤销"移除引用"要**同时**把 owned 副本恢复回来（从删除前建的备份）
+    // ---- X-04（2026-12-21）：原路径被**别的文件**占用时不得降级还原成"健康旧条目" ----
+    //   场景：移除 owned 条目后，用户又拖入同名文件；PlanOwnedCopyPath 看到原路径已空，
+    //   合法地把新文件放到 owned\doc.txt。此时撤销「移除引用」：
+    //   RestoreFromBackup 会按 KI-223 的防覆盖规则拒绝覆盖（正确），但 P2-C 的降级分支
+    //   仍把旧条目放回模型（path 仍是 owned\doc.txt）—— RefreshMissing 只看"路径存在" ⇒
+    //   missing=false ⇒ 旧条目以健康外观回归，点开却是新文件的内容（实测 NEW-CONTENT），
+    //   旧内容只剩隐藏备份。这里在调用前先判目标是否被占用：占用属于"文件动作失败、
+    //   可重试"，不应用 itemsAfter、不弹撤销栈，备份与记录都保留。
+    if (!plan.restoreCopyTo.empty() &&
+        GetFileAttributesW(plan.restoreCopyTo.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      const std::wstring msg =
+          L"撤销未完成：原路径已被占用，旧副本仍保存在备份中；请移走占用文件后重试";
+      Log::Error(L"B5 撤销：" + msg + L"（目标 " + plan.restoreCopyTo + L"，备份 " +
+                 plan.restoreCopyFrom + L"）");
+      lastUndoMessage_ = msg;
+      return false;
+    }
     fileOk = RestoreFromBackup(plan.restoreCopyFrom, plan.restoreCopyTo);
     if (!fileOk) {
       // 2026-11-30（P2-C）：备份恢复失败**不等于**整条撤销失败。旧写法有两个毛病：
@@ -600,6 +617,8 @@ bool FolderWindow::Undo() {
       //      是「条目消失 + 文件没回来」，与日志承诺正好相反；
       //   ② 与 PlanRemoveUndo 的 NeedFile 分支（"条目回来、文件需重新拖入"）语义冲突。
       //   现在降级为 NeedFile 语义：条目照常还原，只是文件要用户重新拖入。
+      //   ⚠ 只在目标路径空闲时降级（典型：备份被外部删除）；目标被别的文件占用已在上方提前
+      //     返回，绝不把旧条目指向占用者的文件（X-04）。
       copyRestoreFailed = true;
       Log::Warn(L"B5 撤销：owned 副本恢复失败 —— 降级为只还原条目引用（文件需重新拖入）");
     }

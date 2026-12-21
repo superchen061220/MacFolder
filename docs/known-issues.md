@@ -3853,3 +3853,23 @@ capture 34 / material 39 / crash 19 / crashdump 3` = **946 项 ALL GREEN**（`ru
 | **P1-2** | 退役/实验双轨代码仍编进产品（`CaptureService` 启动线程无订阅、`StartBackdropCapture` early-return、`--dcomp` 整套休眠） | 未做。属拆代码批次，须与 §1「恢复模糊 = 删一个 return」的裁定一起复核 |
 | **P1-3** | 仓库与文档膨胀（被跟踪 `docs/evidence` 1,296 文件 ≈ 31 MB、`.git` ≈ 60 MB、README 61 KB 堆叠快照） | 部分缓解（12-20 清理已释放 378.19 MiB 未跟踪垃圾），被跟踪证据未动 |
 
+---
+
+## 107. 补充审计第一部分（X-01 ~ X-04）修复（2026-12-21）
+
+> 来源：[MacFolder-补充审计-20261220.md](MacFolder-补充审计-20261220.md) §1（动态复现的四条）。用户指定只修第一部分；X-05 ~ X-07 仍待排期。
+> 证据：[EXTRA-FIX-20261221-window-harness.log](evidence/EXTRA-FIX-20261221-window-harness.log)；探针新增断言在 `ProbeWidget.cpp` 末段与 `ProbeB5.cpp` `RunTestUndo` 用例 6。
+
+| 编号 | 级别 | 位置 | 缺陷（实测 / 根因） | 修法与验证 |
+|---|---|---|---|---|
+| **KI-308**（X-01） | **P1** | `ui/FolderWindow.cpp` `WM_LBUTTONDOWN` / `WM_MOUSEMOVE` | 真实鼠标拖动基准取了 `rect()` 左上角（含 10 DIP 外投影 + 收起方块相对锚点的偏移），而写回的是锚点 `lastPos_`。120dpi 实测窗口左上 = 锚点 + (-13,-10)：鼠标右移 30px，锚点只 (17,-10)；探针 `DragBy()` 用锚点所以旧门禁全绿 | 修复：`drag_.startWin = hasLastPos_ ? lastPos_ : 窗口左上角`。`--test-widget` X-01：先挪到工作区中部（否则右缘 clamp 把 +30 夹成 +20），真实消息右移 30px ⇒ 锚点 (285,256)→(315,256) 增量 **(30,0)**；旧代码实测 **(17,-10)** 报红。独立夹具 Test4 由 `(17,-10)` → **(30,0)** |
+| **KI-309**（X-02） | **P1** | `ui/FolderWindow.cpp` `WM_DPICHANGED` / `WM_WINDOWPOSCHANGED` | `ApplyDpiForWindow()` 已重查格口、吸附锚点、重排；处理器随后又按系统 `suggested` 外框 `SetWindowPos` 且无 `selfMoving_` 守卫 ⇒ 同步 `WM_WINDOWPOSCHANGED` 把 `suggested.left/top` 写成 `lastPos_`。合成消息实测锚点 (475,384)→(300,220)（suggested 原点） | 修复：删除第二次按 `suggested` 的 `SetWindowPos`，只保留 `ApplyDpiForWindow()` 一条链。`--test-widget` X-02：`suggested=(135,155)` 时锚点保持 (285,256)、窗口矩形不变；旧代码锚点变 (135,155) 报红。独立夹具 Test1 delta **(0,0)** |
+| **KI-310**（X-03） | **P2** | `ui/FolderWindow.cpp` `WM_CANCELMODE` | 取消图标拖动时只清 `drag_`，未释放捕获/未 `SyncCapture()`；`WM_LBUTTONUP` 因 `drag_.active==false` 也不再走释放路径。合成消息实测取消后 `GetCapture()==hwnd` 且 `captureHeld=1` | 修复：`WM_CANCELMODE` 清 `drag_` 后若 `idrag_.active` 则 `CancelInternalDrag()`，并调用 `SyncCapture()`（收起态真正释放；展开态仍保留所需的 `captureFallback_`）。`--test-widget` X-03：取消前 `1/1`，取消后 `GetCapture()==hwnd? 0 / captureHeld=0`；旧代码仍 `1/1` 报红。独立夹具 Test2 同结果 |
+| **KI-311**（X-04） | **P1（数据引用）** | `ui/FolderWindowB5.cpp` `Undo()` / `RestoreFromBackup` | 移除 owned 条目后同名新文件合法占用原路径；撤销时 `RestoreFromBackup` 按防覆盖正确拒绝，但 KI-294 的 `copyRestoreFailed` 降级仍把旧条目按原 path 放回，`RefreshMissing` 只看路径存在 ⇒ `missing=false` 的健康旧条目实际指向新文件（实测读到 `NEW-CONTENT`），旧内容只在隐藏备份 | 修复：恢复 owned 副本前先查目标路径；被占用 ⇒ 记 Error + `lastUndoMessage_`，**不应用 itemsAfter、不 CommitPop、保留备份**，返回 false。目标空闲但备份丢失仍走 KI-294 的 NeedFile 降级（用例 5 保持绿）。`--test-undo` 新增用例 6：占用时 `undo=false / size=0 / depth=1`、新文件仍 `NEW-CONTENT`、备份仍在；移走占用文件后重试 ⇒ `undo=true`、条目恢复且 `missing=false`、内容 `OLD-CONTENT`、备份被消费。修复前实测 `undo=true size=1` / `depth=0` / 重试内容空，**fail=5** |
+
+**断言数与验证**：`--test-widget` 319 → **324**（+5）；`--test-undo` 29 → **36**（+7）；`tools/recheck/run-gate.ps1` 的 `Expect` 已同步。
+**门禁 0（负向证明）**：临时把 `FolderWindow.cpp` / `FolderWindowB5.cpp` 换回修复前版本（探针保持新版）→ `--test-widget` **324 / fail=3**、`--test-undo` **36 / fail=5**，修复后重建回绿（前者 324/0、后者 36/0）。
+**独立夹具**（`tools/recheck/extra-audit-20261220-window.cpp` 重编链接修后 `.obj`）：四组全过，见证据日志。
+**局限**：X-02 / X-03 仍是合成消息（未真实跨不同缩放显示器 / 未真实 Alt+Tab）；X-05 ~ X-07 未修。
+
+**全量门禁观察（2026-12-21 13:18，`MF_GATE_TAG=xfix-20261221`）**：`render 181 / layout 80 / drop 42 / undo 36 / config 68 / app 69 / crash 19 / crashdump 3 / settings 81 / material 39 / capture 34` 全部 OK；`test-widget` 在该次全量跑里出现 1 条 `KI-187②` 偶发红（单独立即复跑 `checks=324 fail=0` 通过，与已知 KI-187 偶发同型）；`probe-glass-snapshot` 与 `-break` 在本机写前两张 PNG 后以 `0xC0000005` 退出（该探针不引用本轮改动的 FolderWindow/Undo 分支，属既有/环境问题，未在本轮修）。故本轮结论限定为"相关两支正例 + 负向证明 + 独立夹具全过"，不把全量 run-gate 宣称为全绿。

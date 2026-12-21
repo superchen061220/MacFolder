@@ -58,13 +58,15 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
 #   而 README 一直按"11 支 915 项全绿"宣称 —— 等于用"记得去跑"当作覆盖。现在补齐，
 #   并给每支钉死条数：某支被跳过、或某条断言被顺手删掉，这里立刻报红。
 $gates = @(
-  @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 319 },
+  #   2026-12-21（补充审计 X-01~X-03）：widget 319 → 324（拖动基准 + DPI 锚点 + 取消拖动释放捕获）
+  @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 324 },
   @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 181 },
   @{ Name = 'test-layout';   Arg = { param($d) @(('--test-layout=' + $d)) };   Report = 'layout-report.txt';    Expect = 80 },
   # ---- B5（2026-10-17）验收：拖放与排序 ----
   #   2026-11-01（§95）：drop 38 → 42（跨页插入位 / 格号→下标 四条断言）
   @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 42 },
-  @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 29 },
+  #   2026-12-21（补充审计 X-04）：undo 29 → 36（占用路径不还原别名条目 + 重试恢复旧内容）
+  @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 36 },
   # ---- B6 / B6b（2026-10-21）：配置 · 应用层 · 强杀零丢失 · 设置面板 ----
   #   注：test-crash 测的是 A5「强杀 10 次后配置零丢失」，**不是**崩溃转储（那条仍缺）。
   @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 68 },
