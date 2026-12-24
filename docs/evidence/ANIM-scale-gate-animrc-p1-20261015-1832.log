@@ -1,9 +1,0 @@
-=== MacFolder gate run: tag=animrc-p1 at 2026-10-15 18:32:19 ===
-exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
-exe sha256 = 98B30A394F60FFAA0A154859278EF626CFE2D75FEE1E5760FCD26164D7B8FAE8
-
---- test-widget: exit=0 checks=169 fail=0 非自证FAIL行=0 [OK]
---- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
---- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
-
-=== RESULT: ALL GREEN ===

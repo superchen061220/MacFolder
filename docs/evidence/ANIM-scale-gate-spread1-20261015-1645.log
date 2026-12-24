@@ -1,9 +1,0 @@
-=== MacFolder gate run: tag=spread1 at 2026-10-15 16:45:12 ===
-exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
-exe sha256 = 07C7D8826AD072B1A9728B43C348BCC0355583D727DA540515FE87CEFD5316D0
-
---- test-widget: exit=0 checks=169 fail=0 非自证FAIL行=0 [OK]
---- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
---- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
-
-=== RESULT: ALL GREEN ===

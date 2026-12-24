@@ -106,6 +106,15 @@ git show v0.1-design-baseline:design/MacFolder-UI样板-v1.html   # 样板 v1
 
 ## 5. `evidence/` 证据目录
 
+2026 年 10 月的部分历史运行日志和 10 月 22 日的动画序列已[归档](evidence/archive/index.csv)。索引按原路径记录 ZIP 条目和 SHA-256，相同内容共用一个条目。汇总报告、负向证明和文档直接引用的文件留在原处。
+
+在仓库根目录用 PowerShell 7 查询或还原。路径相对于 `docs/evidence/`，还原命令返回新建的临时目录，并逐个校验文件，不覆盖工作区。
+
+```powershell
+./tools/agent/read-evidence.ps1 -List -Filter 'ENV-check-*' | Select-Object -Last 5
+$copy = ./tools/agent/read-evidence.ps1 -Filter 'AUDIT-ui-20261022/widget/*'
+```
+
 **命名规范**（D.1）：`<BATCH>-<slug>-<yyyyMMdd-HHmm>.<ext>`；证据必须**可复现**（命令 + 环境 + 允许差异区域）。
 
 | 子目录 | 内容 |

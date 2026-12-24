@@ -1,9 +1,0 @@
-=== MacFolder gate run: tag=outsideclick at 2026-10-15 17:43:31 ===
-exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
-exe sha256 = 47D273D96016B506D2B870516C6927CAD4605C1CFE4C5FE3898636405777F6ED
-
---- test-widget: exit=0 checks=166 fail=0 非自证FAIL行=0 [OK]
---- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
---- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
-
-=== RESULT: ALL GREEN ===

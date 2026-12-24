@@ -1,9 +1,0 @@
-=== MacFolder gate run: tag=recheck-base at 2026-10-15 18:25:37 ===
-exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
-exe sha256 = C9A12D20159C81B6DC80AEC249BE8E118DD5D9EC77849F7FAD613FC73AB078BB
-
---- test-widget: exit=0 checks=169 fail=0 非自证FAIL行=0 [OK]
---- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
---- test-layout: exit=0 checks=51 fail=0 非自证FAIL行=0 [OK]
-
-=== RESULT: ALL GREEN ===

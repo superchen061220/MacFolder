@@ -1,9 +1,0 @@
-=== MacFolder gate run: tag=pre-zoom at 2026-10-15 17:29:56 ===
-exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
-exe sha256 = E0A61593AB752BF2A3BB786F715DDB6ADECDD3088BC74D6F261891DE82CD51CA
-
---- test-widget: exit=0 checks=173 fail=0 非自证FAIL行=0 [OK]
---- test-render: exit=0 checks=90 fail=0 非自证FAIL行=0 [OK]
---- test-layout: exit=0 checks=41 fail=0 非自证FAIL行=0 [OK]
-
-=== RESULT: ALL GREEN ===
