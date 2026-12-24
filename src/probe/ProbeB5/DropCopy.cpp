@@ -1,0 +1,158 @@
+#include "probe/ProbeB5/Fixture.h"
+#include "common/Util.h"
+
+namespace mf::probe::b5tests {
+void Cases::DropCopy() {
+  // ---------------------------------------------------------------------
+  // A2 · 拖入：占位条目 ≤300ms + 后台复制 + 落盘
+  // ---------------------------------------------------------------------
+  {
+    // 用 DropTarget 的**真实实现**走一遍（SimulateDrop 内部就是 DragEnter → Drop）
+    std::wstring derr;
+    const bool registered = w.RegisterDropTarget(&derr);
+    gate.Check(L"A2 前置：RegisterDragDrop 成功（分层窗口上也能注册）", registered,
+          registered ? L"" : derr);
+
+    // 拖到第 2 格左半边 ⇒ 插入位 1
+    // 拖到第 2 个格子的左半边 ⇒ 插入位 1（格矩形取自产品布局的 cells[]）
+    const RECT cell = w.layout().cellCount > 1 ? w.layout().cells[1] : RECT{0, 0, 1, 1};
+    const POINT dropPt{cell.left + 4, cell.top + 4};
+
+    const std::wstring newFile = MakeFile(sandbox + L"\\src\\dragged.lnk", "LNK-CONTENT");
+
+    // ⚠ 这里刻意不走 b5::DropTarget（它需要真实 IDataObject）；但为了**不另写一份实现**，
+    //   我们调用宿主侧的同一个入口 AcceptDropFiles —— 也就是 DropTarget::Drop 真正调的那一个。
+    const size_t before = w.model().size();
+    const double t0 = NowMs();
+    b5::DropTargetInfo infoAtDrop = w.QueryDropTargetInfo(dropPt, false);
+    const int ins = b5::InsertionIndexFor(infoAtDrop, false);
+    // 期望的插入位由**落点自身**决定：落在第 2 个格子的左半边 ⇒ 插到第 1 项之前。
+    //   （第一版拿 `before`（总条目数=9）当期望值，是拿"表有多长"去比"插在哪"—— 判据本身写错了。）
+    const bool onCell1 = infoAtDrop.cell == 1;
+    const bool accepted = w.AcceptDropFiles({newFile}, ins);
+    const double tAccept = NowMs() - t0;
+
+    gate.Check(L"A2 拖入：落点被接受", accepted);
+    gate.Check(L"A2 拖入：落点确实被识别为第 2 个条目格", onCell1,
+          L"cell=" + std::to_wstring(infoAtDrop.cell) + L" panel=" + std::to_wstring(infoAtDrop.isPanel) +
+              L" icon=" + std::to_wstring(infoAtDrop.isIconTile));
+    gate.Check(L"A2 拖入：**占位条目在 ≤300ms 内出现**", tAccept <= 300.0,
+          L"实际 " + std::to_wstring((int)tAccept) + L"ms（含落判定）");
+    gate.Check(L"A2 拖入：占位条目立刻可见（条目数 +1）", w.model().size() == before + 1,
+          L"before=" + std::to_wstring(before) + L" after=" + std::to_wstring(w.model().size()));
+    // ⚠ 这条断言第一版写成了 `ins >= 0 && ins == before ? true : ins == before` ——
+    //   三元表达式两侧其实同一个条件，等于只看 ins == before，真正的"插入位有效"根本没验。
+    //   现在拆成两条：插入位必须有效（≥0），且必须等于落点算出来的那个位置。
+    gate.Check(L"A2 拖入：插入位有效（落点可判定）", ins >= 0, L"插入位=" + std::to_wstring(ins));
+    gate.Check(L"A2 拖入：插入位 == 落点格号（第 2 格左半边 ⇒ 1）", ins == 1,
+          L"插入位=" + std::to_wstring(ins) + L" 期望=1");
+
+    // 等后台复制完成（产品里由消息泵驱动；这里直接驱动同一个取样函数）
+    const double t1 = NowMs();
+    while (w.pendingDropCopies() == 0 && NowMs() - t1 < 5000) {
+      Sleep(10);
+    }
+    w.PumpDropCompletions();
+
+    auto target = [&]() -> const b5::Item* {
+      for (const auto& m : w.model())
+        if (_wcsicmp(m.sourcePath.c_str(), newFile.c_str()) == 0) return &m;
+      return nullptr;
+    }();
+    gate.Check(L"A2 拖入：复制完成（能找到该条目）", target != nullptr);
+    if (target) {
+      gate.Check(L"A2 拖入：`.lnk` 被**复制进 owned**（桌面原件保留、不移动）",
+            b5::IsUnderRoot(target->path, ownedRoot) && Exists(target->path) && Exists(newFile),
+            target->path);
+      gate.Check(L"A2 拖入：条目不再处于失效/占位态", !target->missing);
+    }
+    std::vector<std::wstring> disk;
+    gate.Check(L"A2 拖入：落盘可回读", ReadPersistedOrder(store, &disk));
+    gate.Check(L"A2 拖入：**落盘正确**（磁盘条目数 == 界面条目数）", disk.size() == w.model().size(),
+          L"disk=" + std::to_wstring(disk.size()) + L" ui=" + std::to_wstring(w.model().size()));
+
+    // 对抗性：拖一个不存在的路径 ⇒ 不接受、不留残渣
+    const size_t n2 = w.model().size();
+    const bool bad = w.AcceptDropFiles({sandbox + L"\\src\\__missing__.lnk"}, 0);
+    gate.Check(L"A2 拖入：不存在的路径被拒绝（不产生占位残渣）", !bad && w.model().size() == n2, L"");
+    // 文件夹：§7.9 本版忽略（加入子文件夹是 v2），必须**不接受**而不是建一个怪条目
+    const std::wstring folder = sandbox + L"\\src\\a-folder";
+    CreateDirectoryW(folder.c_str(), nullptr);
+    const bool folderAccepted = w.AcceptDropFiles({folder}, 0);
+    gate.Check(L"A2 拖入：文件夹按 §7.9 忽略（本版无子文件夹功能）", !folderAccepted &&
+              w.model().size() == n2,
+          L"");
+
+    // ---- 2026-11-01 修复回归：跨页拖入的插入位必须换算成**全局下标** ----
+    //   修前 `AcceptDropFiles` 把 `InsertionIndexFor` 返回的**页内**缝隙号直接当全局下标
+    //   ⇒ 第 2 页及以后拖入的文件被插到第 1 页的对应位置。
+    {
+      const std::vector<b5::Item> savedModel = w.model();
+      const int savedPage = w.page();
+      std::vector<b5::Item> many;
+      for (int i = 0; i < 12; ++i) {
+        b5::Item it;
+        it.path = ownedRoot + L"\\p" + std::to_wstring(i) + L".lnk";
+        it.sourcePath = it.path;
+        it.ownedCopy = true;
+        many.push_back(std::move(it));
+      }
+      w.SetModel(many, ownedRoot);
+      w.SetGrid(GridSpec{3, 3});
+      w.SetExpanded(true);
+      w.RelayoutAndRedraw();
+      const int perPage = (int)w.layout().perPage;   // 容量（不是 itemsOnPage：最后一页会变小）
+      gate.Check(L"A2 跨页前置：3×3 下 12 项确实分成两页", perPage > 0 && (int)many.size() > perPage,
+            L"perPage=" + std::to_wstring(perPage));
+      if (perPage > 0 && (int)many.size() > perPage) {
+        w.SetPage(1);
+        const RECT c0 = w.layout().cells[0];
+        b5::DropTargetInfo in2 = w.QueryDropTargetInfo(POINT{c0.left + 4, c0.top + 4}, false);
+        const int ins2 = b5::InsertionIndexFor(in2, false);
+        gate.Check(L"A2 跨页前置：第 2 页首格左半边 ⇒ 页内插入位 0", ins2 == 0,
+              L"ins=" + std::to_wstring(ins2));
+        const std::wstring crossFile = MakeFile(sandbox + L"\\src\\cross-page.txt", "X");
+        const bool acc2 = w.AcceptDropFiles({crossFile}, ins2);
+        const std::wstring atBase = ((size_t)perPage < w.model().size())
+                                        ? w.model()[(size_t)perPage].sourcePath
+                                        : std::wstring(L"<越界>");
+        const bool landed = acc2 && (int)w.model().size() == (int)many.size() + 1 &&
+                            (size_t)perPage < w.model().size() &&
+                            _wcsicmp(atBase.c_str(), crossFile.c_str()) == 0;
+        gate.Check(L"A2 跨页拖入：插入位换算为全局下标（落在第 2 页首格，不是第 1 页）", landed,
+              L"size=" + std::to_wstring(w.model().size()) + L" perPage=" +
+                  std::to_wstring(perPage) + L" page=" + std::to_wstring(w.page()) +
+                  L" atBase=" + atBase + L" want=" + crossFile);
+        // 同一口径的另一半：**格号 → 条目下标**也必须按容量换算（修前第 2 页第 1 格
+        // 会指向 `1*itemsOnPage+0`，即第 1 页的第 4 项）。
+        w.LaunchCell(0, false);
+        gate.Check(L"A2 跨页：第 2 页第 1 格指向全局第 perPage 项（不是第 1 页第 4 项）",
+              w.lastLaunchedItemIndex() == perPage,
+              L"lastLaunched=" + std::to_wstring(w.lastLaunchedItemIndex()) + L" 期望=" +
+                  std::to_wstring(perPage));
+        // 等后台复制收尾，避免把线程留给后面的用例
+        const double tc = NowMs();
+        while (w.pendingDropCopies() == 0 && NowMs() - tc < 3000) Sleep(10);
+        w.PumpDropCompletions();
+      }
+      w.SetPage(savedPage);
+      w.SetModel(savedModel, ownedRoot);
+      w.RelayoutAndRedraw();
+    }
+
+    w.UnregisterDropTarget();
+  }
+
+  // ---------------------------------------------------------------------
+  // A2 · 路径安全（2026-10-25 P2 回归）
+  // ---------------------------------------------------------------------
+  {
+    gate.Check(L"A2 路径安全：owned 子目录判定为真", b5::IsUnderRoot(L"C:\\owned\\a.txt", L"C:\\owned"));
+    gate.Check(L"A2 路径安全：`..` 不能穿透 owned 根",
+          !b5::IsUnderRoot(L"C:\\owned\\..\\Windows\\a.exe", L"C:\\owned"));
+    gate.Check(L"A2 路径安全：前缀相近但不是子目录",
+          !b5::IsUnderRoot(L"C:\\ownedX\\a.txt", L"C:\\owned"));
+  }
+}
+
+}  // namespace mf::probe::b5tests

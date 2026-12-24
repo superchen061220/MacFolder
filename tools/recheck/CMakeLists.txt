@@ -112,10 +112,13 @@ add_executable(test-threadexit ${CMAKE_CURRENT_SOURCE_DIR}/test-threadexit.cpp
 target_include_directories(test-threadexit PRIVATE ${REPO}/src)
 target_link_libraries(test-threadexit PRIVATE shell32 ole32 dwmapi)
 
+file(GLOB FOLDER_WINDOW_PARTS CONFIGURE_DEPENDS "${REPO}/src/ui/FolderWindow/*.cpp")
+
 # test-mount：验证挂载到桌面层是否会破坏窗口位置（B1 的 l1=PASS 未覆盖）
 add_executable(test-mount ${CMAKE_CURRENT_SOURCE_DIR}/test-mount.cpp
   ${REPO}/src/probe/ShellDesktopLayer.cpp
   ${REPO}/src/ui/FolderWindow.cpp
+  ${FOLDER_WINDOW_PARTS}
   ${REPO}/src/config/ConfigStore.cpp
   ${REPO}/src/common/Json.cpp
   ${REPO}/src/common/Dpi.cpp
@@ -129,6 +132,7 @@ target_link_libraries(test-mount PRIVATE shell32 ole32 dwmapi gdi32 user32 shcor
 add_executable(test-settle ${CMAKE_CURRENT_SOURCE_DIR}/test-settle.cpp
   ${REPO}/src/probe/ShellDesktopLayer.cpp
   ${REPO}/src/ui/FolderWindow.cpp
+  ${FOLDER_WINDOW_PARTS}
   ${REPO}/src/config/ConfigStore.cpp
   ${REPO}/src/common/Json.cpp
   ${REPO}/src/common/Dpi.cpp
@@ -153,6 +157,7 @@ target_link_libraries(test-ab PRIVATE d3d11 dxgi dxguid dwmapi shell32 ole32 win
 add_executable(test-pixel ${CMAKE_CURRENT_SOURCE_DIR}/test-pixel.cpp
   ${REPO}/src/probe/DxgiCapture.cpp
   ${REPO}/src/ui/FolderWindow.cpp
+  ${FOLDER_WINDOW_PARTS}
   ${REPO}/src/config/ConfigStore.cpp
   ${REPO}/src/common/Json.cpp
   ${REPO}/src/common/Dpi.cpp

@@ -37,6 +37,10 @@
 #include "ui/Material.h"
 #include "ui/Renderer.h"
 
+#include "ui/FolderWindow/InteractionState.h"
+#include "ui/FolderWindow/FrameState.h"
+#include "ui/FolderWindow/SubmitSurface.h"
+
 namespace mf {
 
 class CaptureService;   // B7a-2：抓帧服务（SetCaptureService 注入）
@@ -141,10 +145,7 @@ class FolderWindow {
   // 2026-10-31：切换时记时刻 —— 动画期"再点一下块"若落在 350ms 内视为双击第二击，
   //   必须吞掉（否则双击图标 = 展开又收回）。记录点必须在**所有**切换入口上，
   //   故写在 ToggleExpand 里（SetExpanded 的直接调用方是探针/热键，不参与双击语义）。
-  void ToggleExpand() {
-    lastToggleTick_ = GetTickCount64();
-    SetExpanded(!expanded_);
-  }
+  void ToggleExpand();
   bool expanded() const { return expanded_; }
   bool SetPage(int page);      // 越界收窄；返回是否改变
   int page() const { return currentPage_; }
@@ -184,26 +185,8 @@ class FolderWindow {
   //   走产品同一个 PanelShape::contains —— 不另写一份（KI-102 纪律）：
   //   探针传入"面板 ∩ 窗口"（与 RebuildPanelShape 的 box 同一口径），本函数只加圆角那一层。
   static bool PanelContainsForTest(const RECT& panelInsideWindow, UINT dpi, POINT pt);
-  // KI-187 探针诊断：可见玻璃区域内缩多少像素（= 圆角半径，物理像素）。
-  //   夹具需要它来避开四个圆角选点 —— 若夹具自己另写一份"DIP×dpi/96"，那就是两处各算一遍
-  //   （KI-102 纪律）。面板无效时返回 0。
-  int PanelRadiusPxForTest() const {
-    if (layout_.panel.right <= layout_.panel.left) return 0;
-    return (int)LayoutEngine::ScaleDip(Renderer::kPanelRadiusDip, dpi_);
-  }
-  // KI-187 探针诊断：**实际画玻璃**的那个矩形（屏幕坐标，物理像素）。
-  //   展开/收起动画中 = AnimatedWidgetRect(当前进度)（Renderer 正是按它填圆角的）；
-  //   静止态 = layout_.panel（与 Renderer 的 containerRect 同源）。
-  //   "面板外"一词的定义必须与"看到的玻璃"一致，所以夹具取这个值，不自己推。
-  // ⚠ KI-273（2026-10-30）：本函数**产品路径在用**（RebuildPanelShape 拿它算
-  //   "内部 = 面板 ∩ 窗口"），不是测试专用 —— 名字里已经去掉 ForTest，
-  //   清理测试代码时不要删它。
-  RECT GlassRect() const {
-    if (anim_.running() && (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
-      return AnimatedWidgetRect(anim_.progress());
-    }
-    return layout_.panel;
-  }
+  int PanelRadiusPxForTest() const;
+  RECT GlassRect() const;
   // KI-187 探针诊断：某点为何命中/未命中（只读，供判定表的诊断列）。
   //   ⚠⚠ 2026-10-18 实测踩过的坑（改这里前必读）：
   //     这一版**不要**给成员写默认初始化（`RECT box{};` / `int k = 0;`）—— 实测那样写时
@@ -218,15 +201,7 @@ class FolderWindow {
     RECT box;
     int k;
   };
-  HitTrace HitTraceForTest(POINT ptScreen) const {
-    HitTrace t = {rect(), GlassRect(), false, false, 0, RECT{}, 0};
-    t.onGlass = panelShape_.contains(ptScreen);
-    t.shapeActive = panelShape_.active;
-    t.radPx = panelShape_.rx;
-    t.box = panelShape_.box;
-    t.k = panelShape_.k;
-    return t;
-  }
+  HitTrace HitTraceForTest(POINT ptScreen) const;
 
   // 供探针用：当前矩形（屏幕坐标）
   RECT rect() const;
@@ -252,77 +227,27 @@ class FolderWindow {
   // 最近一次"启动某条目"的下标（探针断言键盘 1-9/Enter 用）；-1 = 无
   int lastActivatedCell() const { return lastActivated_; }
   // 帧时统计（A3）：探针/自检用；ResetFrameStats() 清零
-  void ResetFrameStats() {
-    framesInWindow_ = 0; overBudgetFrames_ = 0; maxFrameMs_ = 0.0;
-    sumFrameMs_ = 0.0; sumIntervalMs_ = 0.0; intervalCount_ = 0;
-    sumWorkMs_ = 0.0; sumFlushMs_ = 0.0;
-    sumRenderMs_ = 0.0; sumSubmitMs_ = 0.0;
-    sumPumpMs_ = 0.0; sumIterMs_ = 0.0;
-    // D54：逐帧样本也清。**两处都要清**（这里与 ResetFrameIntervalStats）：
-    //   产品在 SetExpanded/SetPage 里两个都会调，而探针只调其中一个 ——
-    //   只清一处会让样本跨动画串段，把上一段的尾巴算进本段（KI-166 同族夹具盲区）。
-    frameSampleCount_ = 0;
-    timerWakeDrives_ = 0;   // D54：节拍源计数同源清零（见 timerWakeDrivesForTest）
-    paintHandled_ = 0;      // KI-179（D56）：WM_PAINT 审计同源清零（见 paintHandledForTest）
-    // D57：锁存项与上面同源清零（否则上一段的"中途重绘"会被算进本段）
-    paintDuringAnim_ = false;
-    paintProgressDuringAnim_ = -1.0;
-    lastPaintProgress_ = -1.0;
-    paintDuringAnimCount_ = 0;    // KI-288：两半同源清零（否则上一段的数会被算进本段）
-    paintSkippedDuringAnim_ = 0;
-    animCanvasResizes_ = 0;       // KI-290：画布 resize 计数同源清零
-  }
-  long long framesInWindow() const { return framesInWindow_; }
-  long long overBudgetFrames() const { return overBudgetFrames_; }
-  double maxFrameMs() const { return maxFrameMs_; }
+  void ResetFrameStats();
+  long long framesInWindow() const;
+  long long overBudgetFrames() const;
+  double maxFrameMs() const;
   // 平均帧耗时 / 平均帧间隔（B7c：判"帧数被什么限制"——计算量还是唤醒节拍）
-  double avgFrameMs() const { return framesInWindow_ > 0 ? sumFrameMs_ / (double)framesInWindow_ : 0.0; }
-  double avgFrameIntervalMs() const { return intervalCount_ > 0 ? sumIntervalMs_ / (double)intervalCount_ : 0.0; }
+  double avgFrameMs() const;
+  double avgFrameIntervalMs() const;
   // 帧间隔统计（相邻两帧**起点**之差）—— 用于实测 DwmFlush 是否真的在等垂直同步：
   //   若有效，最大间隔应稳定在刷新周期附近；若无效，它与 maxFrameMs 同量级。见 TickAnimation 注释。
-  void ResetFrameIntervalStats() {
-    maxFrameIntervalMs_ = 0.0;
-    prevFrameStartMs_ = 0.0;
-    hasPrevFrameStart_ = false;
-    frameSampleCount_ = 0;   // D54：逐帧样本与间隔统计同源，一起清（见 frameSample 说明）
-  }
-  double maxFrameIntervalMs() const { return maxFrameIntervalMs_; }
+  void ResetFrameIntervalStats();
+  double maxFrameIntervalMs() const;
 
-  // ---- D54（2026-10-16 用户：「让它每一帧都能平滑过渡」）：**逐帧原始样本**导出 ----
-  // 为什么必须导出**逐帧原始数据**，而不是继续用"平均间隔 / 最大间隔"两个汇总值：
-  //   D52 的教训已写进 known-issues §46 的更正段 —— 平均间隔 10ms 在"抖动节拍"与
-  //   "均匀节拍"下**都可能出现**，它区分不了两者；能区分的是**分布**。本轮新增的判别量
-  //   （探针侧算）全都得从逐帧序列来：发帧间隔的**长间隔占比 / 均值 / P90** 与相邻帧位移比。
-  //
-  //   ⚠⚠ 曾经想在这里记 `DwmGetCompositionTimingInfo().cRefresh`，用它的**差值**当"这一帧被
-  //     显示了几个刷新周期"（1 = 理想，≥2 = 一次可见的"顿"）。**实测证明那是假判据**：
-  //     门禁 0 的反向破坏（退回旧的 WM_TIMER 节拍）下它**恒为 1、断言全绿**。独立探针查明
-  //     原因（`tools/recheck/d54-composition-counter.cpp` + 证据 D54F-composition-counter-*.log）：
-  //     **cRefresh 是按需合成计数，不是 vblank 计数** —— 桌面静止 300ms 只涨 1、紧循环
-  //     DwmFlush×30（243ms）也只涨 1。⇒ 它只在"我们提交了新内容"时 +1，与上屏保持多久无关。
-  //     现改用**发帧间隔分布**（间隔 > 1.5 个刷新周期 ⇒ 上一张必然被显示了 ≥2 个周期）。
+  // D54: raw intervals and progress for pacing diagnostics (see FrameStats.cpp).
   struct FrameSample {
     double intervalMs;   // 与本帧上一帧的**起点**间隔（首帧记 0）
     double progress;     // 本帧动画进度（弹簧值，可能 >1 = 过冲上屏）
   };
   static constexpr int kMaxFrameSamples = 512;   // 120Hz × 500ms 只需 60；512 是安全余量
-  int frameSampleCount() const { return frameSampleCount_; }
-  FrameSample frameSample(int i) const {
-    if (i < 0 || i >= frameSampleCount_) return FrameSample{0.0, 0.0};
-    return frameSamples_[i];
-  }
-  // ---- D54：**节拍源**的可判定计数（比"抖动率"这种统计量更硬：与机器负载无关）----
-  //   语义：本段动画期间，"WM_TIMER 唤醒时动画仍在跑"的次数 = **节拍由定时器给了几次**。
-  //   · D54 之后（自走循环）：定时器只在**入口**点着一次，随后进入循环即摘表 ⇒ 计 **1**
-  //     （极端情况下队列里已合并了一条 ⇒ 至多 2）
-  //   · D54 之前（唤醒内按预算推 2 帧）：每次唤醒都算一次 ⇒ 一个 500ms 动画计 **20+**
-  //   ⚠ 为什么必须有这条"看机制"的判据：抖动率是**统计量**，安静机器上旧节拍有时只有 1~3 个
-  //     长间隔、甚至 0 个（门禁 0 实测：破坏版有一轮 0%）⇒ 单靠统计量会**间歇性失守**。
-  //     本条与统计量互补：它确定性地钉住"节拍不再由定时器逐步给"，统计量钉住"用户看到的效果"。
-  //   ⚠ D57（2026-10-21）起，点火源由 `SetTimer` 改为**自投消息**（`kAnimKickMsg`），
-  //     计数口径不变、仍是同一个字段 —— 两条路径都 ++，所以判据含义没漂：
-  //     正常 = 1（入口点着一次）；退回定时器逐步给节拍 = 20+ ⇒ "≤2"仍能抓住旧节拍回归。
-  int timerWakeDrivesForTest() const { return timerWakeDrives_; }
+  int frameSampleCount() const;
+  FrameSample frameSample(int i) const;
+  int timerWakeDrivesForTest() const;
   // 供探针：关掉 DwmFlush（做"有它 / 没它"的对照实测，而不是靠推断下结论）
   void SetDwmFlushDisabledForTest(bool off) { dwmFlushDisabled_ = off; }
   // 供探针：强制动画总开关（验证"显示动画关闭 ⇒ 时长归零、直接落终态"）
@@ -364,9 +289,7 @@ class FolderWindow {
   // 供探针：与产品**同一条路径**（照 SnapForTest/BlockSizeForTest 既有纪律，
   //   避免"钩子读缓存、产品走函数"导致的分叉 —— KI-102 同族弱断言）。
   static RECT GrowRectForTest(double p, RECT from, RECT to) { return GrowRect(p, from, to); }
-  static FloatRect GrowRectFForTest(double p, RECT from, RECT to) {
-    return GrowRectF(p, from, to);
-  }
+  static FloatRect GrowRectFForTest(double p, RECT from, RECT to);
   RECT AnimatedRectForTest(double p) const { return AnimatedWidgetRect(p); }
   FloatRect AnimatedFloatRectForTest(double p) const { return AnimatedFloatRect(p); }
   // 供探针：展开态包围盒缓存（收起动画的起点；见成员注释）
@@ -391,35 +314,12 @@ class FolderWindow {
   RenderInput::MorphScale morphScaleForTest() const { return morphScaleForTest_; }
   // ⚠ KI-177（D56）：`SetMorphSingleContentForTest()` 已删除（两趟复合路径与其对照段落一并删除）。
 
-  // ---- KI-179（D56 · D55 复检整改）：动画中途 WM_PAINT 的**进度审计** ----
-  // 为什么必须有（D55 复检实测）：D54 顺带修的"WM_PAINT 按当前进度重绘"**没有任何断言** ——
-  //   把该处改回恒按终态 1.0，三支门禁（237/90/68）**全绿**（known-issues §49 KI-179）。
-  // 为什么这样记才有判别力（照 KI-102 的纪律）：在 WM_PAINT 分支里，**同一个变量**既传给
-  //   `UpdateLayeredContent(...)` 又被记进 `lastPaintProgress_` ⇒ "改回恒 1.0"必然改变记账值。
-  //   若另算一份（例如照旧写 `anim_.progress()` 记帐、只把调用改成 1.0），断言就会**假绿**。
-  int paintHandledForTest() const { return paintHandled_; }
-  double lastPaintProgressForTest() const { return lastPaintProgress_; }
-  // ---- D57：**锁存**"动画仍在跑时收到的那次 WM_PAINT" ----
-  //   为什么不是直接读 `lastPaintProgressForTest()`（本轮实测的夹具失配）：D57 之后帧循环
-  //   可能在**一次** `DispatchMessage` 里跑完整段动画，夹具"派发返回后再看 `animating()`"
-  //   必然已经是 false ⇒ 读不到中途值（KI-179 一度由绿转红）。锁存在处理的那一刻，
-  //   与"当时是否在跑"同源，不依赖派发粒度。
-  bool paintDuringAnimForTest() const { return paintDuringAnim_; }
-  double paintProgressDuringAnimForTest() const { return paintProgressDuringAnim_; }
-  // ---- 2026-11-03（KI-288）：动画期 WM_PAINT **不再重绘** ----
-  // 为什么必须改（本轮读码 + 用户上报"打开动画强烈抖动"）：
-  //   `TickAnimation` 的 `SetWindowPos` 不带 `SWP_NOREDRAW` ⇒ 每帧让窗口失效；自走循环又逐帧
-  //   泵消息 ⇒ `WM_PAINT` 被派发 ⇒ 再跑一遍 `UpdateLayeredContent`（整帧渲染 + 一次 ULW 提交）。
-  //   这一遍的内容与 Tick 刚提交的那帧**完全相同**（progress 只在 Advance 里变），纯浪费；
-  //   更糟的是它发生在 `DwmFlush()` 之后、下一次 `Advance()` 采样之前 ⇒ **把采样相位往后推**
-  //   ⇒ 提交越过合成边界 ⇒ 该帧被显示两个刷新周期（这正是用户看到的抖动）。
-  //   ⇒ 分层窗 / DComp 窗的内容完全由我们提交，`WM_PAINT` 本来就不该出图：动画期只 `ValidateRect`。
-  // 判据（两个计数**必须相等**，且 ≥1）：动画期收到的 WM_PAINT 次数 == 被跳过（未重绘）的次数。
-  //   为什么用这对计数而不是一个"重绘次数"：单个计数写在跳过分支里**永远是 0**（死代码 = 假绿）；
-  //   写成"收到 / 跳过"两半，谁把 `UpdateLayeredContent` 挪回跳过之前、或删掉那个 return，
-  //   两半就对不上（收到 > 跳过）⇒ 断言必红。这是 KI-102 的纪律：记账点必须在被测行为的同一侧。
-  int paintDuringAnimCountForTest() const { return paintDuringAnimCount_; }
-  int paintSkippedDuringAnimForTest() const { return paintSkippedDuringAnim_; }
+  int paintHandledForTest() const;
+  double lastPaintProgressForTest() const;
+  bool paintDuringAnimForTest() const;
+  double paintProgressDuringAnimForTest() const;
+  int paintDuringAnimCountForTest() const;
+  int paintSkippedDuringAnimForTest() const;
   // 投递一条 WM_PAINT（只投递、不注入系统输入；供探针在动画中途触发重绘路径）。
   bool PostPaintForTest() { return hwnd_ != nullptr && PostMessageW(hwnd_, WM_PAINT, 0, 0) != FALSE; }
 
@@ -470,26 +370,15 @@ class FolderWindow {
   int backdropDropsForTest() const { return backdropDrops_; }
   int backdropMissFramesForTest() const { return backdropMissFrames_; }
   // 手里的背板是否还在、覆盖矩形有没有被改写（加锁读；非 const 因为要拿 mutex）
-  bool hasBackdropForTest() {
-    std::lock_guard<std::mutex> lk(backdropMu_);
-    return backdropCur_ && !backdropCur_->empty() && backdropRect_.right > backdropRect_.left;
-  }
-  RECT backdropRectForTest() {
-    std::lock_guard<std::mutex> lk(backdropMu_);
-    return backdropRect_;
-  }
+  bool hasBackdropForTest();
+  RECT backdropRectForTest();
   // 装一张合成背板（纯色、覆盖面板四周 200 DIP）。给探针用：
   //   真实背板要 PrintWindow(Progman)（40–55ms 且依赖桌面状态），门禁里既慢又不确定；
   //   而"拖动期间不得作废/不得断流"是**纯逻辑**判据，塞一张假底图就能确定性地测。
   void SeedBackdropForTest();
   // 2026-10-31：清掉手里的背板（**不计入** backdropDrops_ —— 那是"产品路径作废"的计数，
   //   夹具主动清理不该污染它）。用途：验证"无背板时拖动可以只移窗口不重绘"。
-  void ClearBackdropForTest() {
-    std::lock_guard<std::mutex> lk(backdropMu_);
-    backdropCur_.reset();
-    backdropRect_ = RECT{};
-    backdropSeq_ = 0;
-  }
+  void ClearBackdropForTest();
   // 2026-10-31：拖动"只移不画"的命中次数（探针判"这条优化真的生效了"，而不是只写在注释里）
   int dragSkipRedrawCountForTest() const { return dragSkipRedrawCount_; }
 
@@ -672,59 +561,11 @@ class FolderWindow {
 
   Renderer renderer_;
   Animator anim_;             // 切片 4：展开/收起/翻页动画
-  double lastFrameMs_ = 0.0;  // 上一帧耗时（A3 帧时统计）
-  long long framesInWindow_ = 0;
-  long long overBudgetFrames_ = 0;
-  double maxFrameMs_ = 0.0;
-  double sumFrameMs_ = 0.0;      // 累计帧耗时（算平均；B7c 诊断"帧数被什么限制"）
-  double sumIntervalMs_ = 0.0;   // 累计帧间隔
-  double sumWorkMs_ = 0.0;       // 帧内**工作**耗时（不含 DwmFlush 等待）
-  double sumFlushMs_ = 0.0;      // 帧内 **DwmFlush 等待**耗时（判"该削工作还是削等待"）
-  // ---- B7c 热点拆分（2026-10-20）：把"工作"再拆成 渲染 与 ULW 提交 两段 ----
-  //   为什么要拆：优化②（文本布局缓存）之后工作仍在 2.4~2.7ms，**不知道剩下的是谁**。
-  //   继续盲改热点①/③ 等于赌。这两个字段只累计、只打日志，**不参与任何判据**（只读诊断）。
-  double sumRenderMs_ = 0.0;     // 其中 Renderer::Render（D2D 绘制 + 取回像素）
-  double sumSubmitMs_ = 0.0;     // 其中 CreateDIBSection + memcpy + UpdateLayeredWindow
+  folder_detail::FrameTotals frameTotals_;
 
-  // ---- B7d 诊断（2026-10-20）：帧**与帧之间**的空隙去哪了 ----
-  //   实测：帧耗时 8.5ms ≈ 一个刷新周期，但帧间隔 9.7~10.2ms ⇒ 每帧之间有 ~1.3ms 空隙。
-  //   这两个字段把迭代切成"帧内(TickAnimation)"与"泵消息(Pump)"，定位空隙来源。
-  //   只读诊断，不参与任何判据。
-  double sumPumpMs_ = 0.0;       // PumpMessagesDuringAnimation 耗时
-  double sumIterMs_ = 0.0;       // 整个 while 迭代耗时；迭代数 = framesInWindow_
-
-  // ---- B7c 热点③（2026-10-20）：ULW 提交用的 GDI 资源按**尺寸**复用 ----
-  //   原先每帧 GetDC/CreateCompatibleDC/CreateDIBSection 各一次 + 三处删除。
-  //   这些对象只在尺寸变化时重建；`UpdateLayeredWindow` 返回前会读走 memDC 内容，
-  //   跨帧复用安全。**销毁窗口/析构时必须释放**（见 ReleaseSubmitResources）。
-  //   ⚠ 所有权：三者都由本对象持有，非空即"已创建"。
-  HDC screenDc_ = nullptr;
-  HDC dibDc_ = nullptr;
-  HBITMAP dibBmp_ = nullptr;
-  HGDIOBJ dibOld_ = nullptr;   // SelectObject 的前一个对象（销毁前必须选回）
-  void* dibBits_ = nullptr;    // DIB 像素基址（CreateDIBSection 给出，归 bmp 所有）
-  int dibW_ = 0;
-  int dibH_ = 0;
-  void ReleaseSubmitResources();
-  long long intervalCount_ = 0;
-  // 帧间隔统计（判"帧对齐到底有没有生效"；见 TickAnimation）
-  double maxFrameIntervalMs_ = 0.0;
-  double prevFrameStartMs_ = 0.0;
-  bool hasPrevFrameStart_ = false;
-  // ---- D54：逐帧节拍样本（供探针量"分布"；见 FrameSample 的说明）----
-  FrameSample frameSamples_[kMaxFrameSamples]{};
-  int frameSampleCount_ = 0;
-  // D54：节拍源计数（"WM_TIMER 唤醒时动画仍在跑"的次数；见 timerWakeDrivesForTest 的说明）
-  int timerWakeDrives_ = 0;
-  // ---- KI-179（D56）：WM_PAINT 的进度审计（见 paintHandledForTest 的说明）----
-  int paintHandled_ = 0;              // WM_PAINT 被处理的次数
-  double lastPaintProgress_ = -1.0;   // 本处**真正传给** UpdateLayeredContent 的进度
-  // D57：其中"处理时动画确实仍在跑"的那一次（值 + 是否发生过）。见 paintDuringAnimForTest。
-  bool paintDuringAnim_ = false;
-  double paintProgressDuringAnim_ = -1.0;
-  // KI-288：动画期 WM_PAINT 的"收到 / 跳过"两半（必须相等，见 paintDuringAnimCountForTest）
-  int paintDuringAnimCount_ = 0;
-  int paintSkippedDuringAnim_ = 0;
+  folder_detail::SubmitSurface submission_;
+  void ReleaseSubmitResources() { submission_.Release(hwnd_); }
+  folder_detail::FrameTrace<FrameSample, kMaxFrameSamples> frameTrace_;
   // KI-290：动画期真正发生的"画布 resize"次数。正常 = **0** —— 画布在 Start 那一帧
   //   由 `RelayoutAndRedraw` 一次铺开，之后 `TickAnimation` 的幂等守卫不该再动手；
   //   非 0 说明有别的路径在改窗口（例如外部 relayout），是要查的信号。
@@ -758,69 +599,10 @@ class FolderWindow {
   void ReleaseInteraction();      // 收起时：解除兜底
   void SyncCapture();             // 按 (drag_.active || 兜底) 收敛捕获 —— 唯一实现
 
-  // ---- KI-187（2026-10-18）：展开态的"可见玻璃形状"判据 ----
-  //   一次性算好「面板 ∩ 窗口」的区域内缩留白（像素 + 圆角像素）；
-  //   之后每个点只做 RECT 判定 + 四个角的圆角判定（零分配、常数时间）。
-  struct PanelShape {
-    bool active = false;   // 展开态且面板有效
-    RECT box{};            // 屏幕坐标：面板 ∩ 窗口
-    int rx = 0;            // 内缩留白（= 圆角半径，不含线宽）
-    int k = 0;             // 圆角判定用的整值半径
-    // ⚠ 本头文件在 windows.h（内含 min/max 宏）之后被包含，而 NOMINMAX 只是
-    //   **不定义**那两个宏 —— 若某个翻译单元显式包含了 <algorithm>，宏会重新回来，
-    //   于是 `(std::min)(a, (std::min)(b, c))` 里的内层 `(` 紧跟在标识符 min 之后会被
-    //   当成**函数式宏调用**而展开成垃圾。写法上：**一个表达式里只出现一次 `(std::min)`**，
-    //   嵌套处改用三元（实测：嵌套写法 C2672）。
-    bool contains(POINT pt) const {
-      if (!active) return false;
-      // ⚠ KI-187（2026-10-18 用户最终口径）：**内部 = 整个面板矩形**，圆角不参与命中。
-      //   下面那段 `k>0` 的圆角判定已失效（产品侧 k 恒为 0），保留代码只为兼容旧调用；
-      //   切勿再把它接回去 —— 用户明确否掉了"圆角外算外部"。
-      if (k <= 0) {
-        return pt.x >= box.left && pt.x < box.right && pt.y >= box.top && pt.y < box.bottom;
-      }
-      if (pt.x < box.left || pt.x >= box.right || pt.y < box.top || pt.y >= box.bottom) return false;
-      // 四个角的圆之外 ⇒ 不在玻璃上（等价于 Renderer 的 RoundedRect 填充）。
-      //   中间十字带（离任一边都 ≥ k）恒在矩形内 ⇒ 一定在玻璃上。
-      const int l = box.left, t = box.top, r = box.right, b = box.bottom;
-      int cx = 0;
-      int cy = 0;
-      bool corner = true;
-      if (pt.x < l + k) {
-        cx = l + k;                 // 左角圆心 = 内边界
-      } else if (pt.x >= r - k) {
-        cx = r - k;
-      } else {
-        cx = pt.x;
-        corner = false;
-      }
-      if (corner) {
-        if (pt.y < t + k) {
-          cy = t + k;
-        } else if (pt.y >= b - k) {
-          cy = b - k;
-        } else {
-          corner = false;
-        }
-      } else {
-        cy = pt.y;
-      }
-      if (!corner) return true;
-      const int dx = pt.x - cx;
-      const int dy = pt.y - cy;
-      return dx * dx + dy * dy <= k * k;
-    }
-  };  PanelShape panelShape_;
+  folder_detail::PanelShape panelShape_;
   void RebuildPanelShape();
 
-  // 拖动态（仅图标块发起；拖动中不触发展开/收起）
-  struct DragState {
-    bool active = false;
-    bool moved = false;
-    POINT startScreen{0, 0};
-    POINT startWin{0, 0};
-    int threshold = 4;
-  } drag_;
+  folder_detail::DragState drag_;
 
   GridSpec grid_{3, 3};
   // （2026-10-15 D29：原 `ExpandDir expandDir_` 已删除 —— 面板改为以块中心对称放大，
@@ -1014,13 +796,7 @@ class FolderWindow {
   size_t undoDepth() const { return undo_.depth(); }
   // 夹具：清空撤销栈（每个用例独立，避免上一条用例的记录混进来）
   void undoStackClearForTest() { undo_.Clear(); }
-  // 夹具（P2-C）：取栈顶"移除引用"记录的 owned 备份路径（空串 = 栈顶不是 Remove）。
-  //   用途：模拟"备份后来也被外部删掉"——此时恢复必然失败，撤销**不能**整体放弃。
-  std::wstring topRemoveBackupForTest() const {
-    b5::UndoRecord rec;
-    if (!undo_.Peek(&rec) || rec.kind != b5::UndoKind::Remove) return std::wstring();
-    return rec.remove.ownedBackupPath;
-  }
+  std::wstring topRemoveBackupForTest() const;
   // 夹具：模拟"拖出后发生的破坏性变更"——**走产品同一条落盘+记撤销路径**。
   //   为什么不直接调 b5::PlanDragOutUndo 就完事：那样验的是纯函数，验不到"产品是否真的
   //   先查 destPath 再反做、是否把条目表写回、是否落盘"。这两个入口把这条链跑通。
@@ -1120,13 +896,7 @@ class FolderWindow {
   int injectedPanelChoice_ = -2;   // -2 = 未注入（走真实菜单）
   int lastPanelMenuAction_ = kPanelMenuNone;
 
-  struct InternalDrag {
-    bool active = false;
-    int from = -1;
-    POINT start{0, 0};
-    int threshold = 4;
-    bool moved = false;
-  } idrag_;
+  folder_detail::InternalDrag idrag_;
 
   // 由界面产生的写动作统一走这几条（**每条都落盘 + 记撤销**，不各写一份）
   void RebuildRenderItemsFromModel();

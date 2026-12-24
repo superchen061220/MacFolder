@@ -454,6 +454,7 @@ class Renderer {
   IDWriteTextLayout* CachedNameLayout(const std::wstring& text, int kind, float w, float h,
                                       float spacingPx);
 
+  struct PaintPass;
   struct Impl;
   Impl* impl_ = nullptr;
   void* d2d_ = nullptr;       // ID2D1Factory1*

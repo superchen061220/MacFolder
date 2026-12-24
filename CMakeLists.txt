@@ -33,7 +33,7 @@ file(GLOB_RECURSE MF_SOURCES CONFIGURE_DEPENDS
 
 # ---- KI-272（2026-10-30）：探针是否编进产品 -------------------------------------
 #   ON  = 开发、测试和实验预设显式开启。
-#   OFF = 默认瘦身构建：不链接 src/probe/*.cpp（16236 行 ≈ 源码 42%），改链
+#   OFF = 默认瘦身构建：递归排除 src/probe/ 下的所有 .cpp，改链
 #         tools/no-probes/NoProbeDispatch.cpp（识别到 --test-*/--probe-* 就明确拒绝，不静默起主程序）。
 #   ⚠ 两种构建共享同一份核心代码（同一个 glob 结果），不存在"门禁跑 A、用户拿 B"。
 option(MF_WITH_PROBES "Include probe/test entry points (--test-*, --probe-*) in the binary" OFF)
@@ -41,7 +41,7 @@ option(MF_WITH_PROBES "Include probe/test entry points (--test-*, --probe-*) in 
 # ⚠ 必须在 add_executable **之前**改 MF_SOURCES：CMake 的 target_sources 只能追加，
 #   从已创建的 target 里移除源文件是不支持的（第一版写成 target_sources 追加 ⇒ OFF 无效）。
 if(NOT MF_WITH_PROBES)
-  file(GLOB MF_PROBE_CPP CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/probe/*.cpp)
+  file(GLOB_RECURSE MF_PROBE_CPP CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/probe/*.cpp)
   list(REMOVE_ITEM MF_SOURCES ${MF_PROBE_CPP})
   # ⚠ 产品版的分发实现**放在 tools/no-probes/ 而不是 src/**：src 下的 .cpp 会被上面的
   #   GLOB_RECURSE 一起收走 —— 留在 src 里要么和 probe 版定义撞车（LNK2005），
