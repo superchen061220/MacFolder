@@ -24,6 +24,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -181,6 +182,30 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
   const std::wstring ownedRoot = sandbox + L"\\owned";
   const std::wstring cfgPath = sandbox + L"\\folders.json";
 
+  // 独立服务测试不创建窗口。通知只负责唤醒，结果由调用者按占位 ID 消费。
+  {
+    std::atomic_int wakes{0};
+    b5::DropCopyService service([&wakes] { ++wakes; });
+    const auto src = MakeFile(sandbox + L"\\direct.txt", "DIRECT");
+    const auto exe = MakeFile(sandbox + L"\\direct.exe", "REF");
+    Check(L"P5 拒绝空批次和不匹配的占位 ID",
+          !service.Start({}, {}, ownedRoot) && !service.Start({src}, {}, ownedRoot));
+    std::vector<b5::Item> items(2);
+    items[0].placeholderId = 42;
+    items[1].placeholderId = 41;
+    const bool started = service.Start({src, exe}, {41, 42}, ownedRoot);
+    const double start = NowMs();
+    while (started && service.Pending() < 2 && NowMs() - start < 3000) Sleep(5);
+    Check(L"P5 两条结果只唤醒一次，消费前保留占位",
+          started && service.Pending() == 2 && wakes == 1 && items[1].placeholderId == 41);
+    Check(L"P5 无窗口按 ID 定稿外部引用与副本",
+          service.Drain(items, ownedRoot) && items.size() == 2 && items[0].path == exe &&
+          !items[0].ownedCopy && items[1].ownedCopy && ReadContent(items[1].path) == "DIRECT");
+    Check(L"P5 已消费结果不重复应用，关闭后不接收任务",
+          !service.Drain(items, ownedRoot) && !service.Finish(GetTickCount64() + 1500, items, ownedRoot) &&
+          !service.Start({src}, {43}, ownedRoot) && service.Pending() == 0);
+  }
+
   // ---- 配置 + 窗口 ----
   ConfigStore store;
   store.path = cfgPath;
@@ -196,10 +221,8 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
 
   // 落盘钩子：与产品 main.cpp 同一条路径（model → ToConfig → SaveAtomic）
   std::wstring werr;
-  w.SetPersistHook([&store, &werr](const std::vector<b5::Item>& items) {
-    b5::ToConfig(items, &store.EnsurePrimaryFolder());
-    if (!store.SaveAtomic(&werr)) Log::Error(L"B5 落盘失败: " + werr);
-  });
+  w.SetPersistHook([&store] { return &store.EnsurePrimaryFolder(); },
+                   [&store, &werr] { return store.SaveAtomic(&werr); });
 
   // 初始 5 项（都是真实存在的文件，避免"失效条目"混淆 A11 的判定）
   std::vector<b5::Item> init;
@@ -542,16 +565,8 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
     if (ca && cb) {
       wa.SetModel({}, rootA);
       wb.SetModel({}, rootB);
-      wa.SetPersistHook([&sa](const std::vector<b5::Item>& items) {
-        b5::ToConfig(items, &sa.EnsurePrimaryFolder());
-        std::wstring e;
-        sa.SaveAtomic(&e);
-      });
-      wb.SetPersistHook([&sb](const std::vector<b5::Item>& items) {
-        b5::ToConfig(items, &sb.EnsurePrimaryFolder());
-        std::wstring e;
-        sb.SaveAtomic(&e);
-      });
+      wa.SetPersistHook([&sa] { return &sa.EnsurePrimaryFolder(); }, [&sa] { return sa.SaveAtomic(); });
+      wb.SetPersistHook([&sb] { return &sb.EnsurePrimaryFolder(); }, [&sb] { return sb.SaveAtomic(); });
 
       const std::wstring fa = MakeFile(sandbox + L"\\src\\only-a.txt", "A");
       const std::wstring fb = MakeFile(sandbox + L"\\src\\only-b.txt", "B");
@@ -582,6 +597,250 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
     }
   }
 
+  // N-03 / N-05：只派发复制完成消息，不靠鼠标移动、重绘或手动取队列来定稿。
+  {
+    w.SetPage(0);
+    w.SetModel({init[1], init[0]}, ownedRoot);
+    w.undoStackClearForTest();
+    w.SortModel(true);
+    constexpr UINT ready = FolderWindow::kDropReadyMessage;
+    MSG msg{};
+    while (PeekMessageW(&msg, w.hwnd(), ready, ready, PM_REMOVE)) DispatchMessageW(&msg);
+    const auto source = MakeFile(sandbox + L"\\src\\inserted.txt", "INSERTED");
+    const auto copy = ownedRoot + L"\\inserted.txt";
+    const bool accepted = w.AcceptDropFiles({source}, 1);
+    const double start = NowMs();
+    bool notified = false;
+    while (accepted && NowMs() - start < 3000) {
+      if (PeekMessageW(&msg, w.hwnd(), ready, ready, PM_REMOVE)) {
+        DispatchMessageW(&msg);
+        notified = true;
+        break;
+      }
+      Sleep(5);
+    }
+    std::vector<std::wstring> disk;
+    Check(L"N-05 空闲窗口收到完成消息并自动保存副本路径",
+          notified && w.model().size() == 3 && w.model()[1].path == copy &&
+          w.model()[1].ownedCopy && !w.model()[1].placeholderId &&
+          ReadPersistedOrder(store, &disk) && disk == Paths(w.model()));
+    if (!notified) w.PumpDropCompletions();  // 单独判定后续的撤销用例
+    const std::vector<std::wstring> expected{init[1].path, copy, init[0].path};
+    Check(L"N-03 撤销排序只恢复原有项的相对顺序，新项保留插入位置",
+          w.Undo() && Paths(w.model()) == expected && ReadContent(copy) == "INSERTED");
+    Check(L"N-03 撤销后仍持久化全部条目", ReadPersistedOrder(store, &disk) && disk == expected);
+  }
+
+  {
+    w.SetModel({init[0]}, ownedRoot);
+    w.undoStackClearForTest();
+    w.SortModel(true);
+    const auto src = MakeFile(sandbox + L"\\src\\pending-p1.txt", "P1");
+    const bool accepted = w.AcceptDropFiles({src}, -1);
+    std::vector<std::wstring> disk;
+    Check(L"P1 占位不写盘", accepted && ReadPersistedOrder(store, &disk) &&
+          disk == std::vector<std::wstring>{init[0].path});
+    Check(L"P1 复制中拒绝移除且不入栈", accepted &&
+          !w.InvokeMenuItem(1, FolderWindow::kMenuRemoveRef) && w.undoDepth() == 1);
+    FolderConfig pending;
+    b5::ToConfig(w.model(), &pending);
+    Check(L"P1 复制期间另存也跳过占位", pending.items.size() == 1 &&
+          pending.items.front().path == init[0].path && pending.items.front().order == 0);
+    w.SortModel(true);
+    const double start = NowMs();
+    while (accepted && w.pendingDropCopies() == 0 && NowMs() - start < 3000) Sleep(5);
+    w.PumpDropCompletions();
+    Check(L"P1 完成后撤销只还原排序", w.Undo() && w.model().size() == 2 &&
+          w.model()[1].ownedCopy && !w.model()[1].placeholderId);
+  }
+
+  {
+    w.SetModel({init[0], init[1], init[2]}, ownedRoot);
+    w.undoStackClearForTest();
+    const auto target = w.model()[1].itemId;
+    const auto neighbor = w.model()[2].itemId;
+    const bool shifted = w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+    Check(L"P1 菜单目标移位仍修改原条目", shifted &&
+          w.InvokeMenuItem(1, FolderWindow::kMenuRename, target) && w.model().size() == 2 &&
+          w.model()[0].itemId == target && !w.model()[0].display.empty() &&
+          w.model()[1].display == init[2].display);
+    Check(L"P1 菜单目标消失不移除邻居", w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef) &&
+          !w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef, target) &&
+          w.model().size() == 1 && w.model()[0].itemId == neighbor);
+  }
+
+  // 排序记录覆盖的是占位阶段，撤销时必须保留后来完成的副本信息。
+  {
+    w.SetModel({init[1], init[0]}, ownedRoot);
+    w.undoStackClearForTest();
+    const auto src = MakeFile(sandbox + L"\\src\\during-sort.txt", "DONE");
+    const auto copy = ownedRoot + L"\\during-sort.txt";
+    const bool accepted = w.AcceptDropFiles({src}, -1);
+    w.SortModel(true);
+    const double start = NowMs();
+    while (accepted && w.pendingDropCopies() == 0 && NowMs() - start < 3000) Sleep(5);
+    w.PumpDropCompletions();
+    const std::vector<std::wstring> expected{init[1].path, init[0].path, copy};
+    std::vector<std::wstring> disk;
+    Check(L"N-03 复制中排序，完成后撤销不会复活占位",
+          accepted && w.Undo() && Paths(w.model()) == expected && w.model()[2].ownedCopy &&
+          !w.model()[2].missing && !w.model()[2].placeholderId && ReadContent(copy) == "DONE");
+    Check(L"N-03 撤销后磁盘保留副本路径", ReadPersistedOrder(store, &disk) && disk == expected);
+  }
+
+  // N-06：先拖 Z 再拖 A 到最前面。落点、名称顺序和复制完成的先后都不决定添加顺序。
+  {
+    w.SetModel({}, ownedRoot);
+    w.undoStackClearForTest();
+    const auto z = MakeFile(sandbox + L"\\src\\z-added.txt", "Z");
+    const auto a = MakeFile(sandbox + L"\\src\\a-added.txt", "A");
+    const bool accepted = w.AcceptDropFiles({z}, 0) && w.AcceptDropFiles({a}, 0);
+    const double start = NowMs();
+    while (accepted && w.model().size() == 2 && NowMs() - start < 5000 &&
+           (w.model()[0].placeholderId || w.model()[1].placeholderId)) {
+      Sleep(5);
+      w.PumpDropCompletions();
+    }
+    const std::vector<std::wstring> added{ownedRoot + L"\\z-added.txt", ownedRoot + L"\\a-added.txt"};
+    const std::vector<std::wstring> named{added[1], added[0]};
+    std::vector<std::wstring> disk;
+    Check(L"N-06 新拖入项按名称排序为 A、Z", accepted &&
+          w.InvokePanelMenuItem(FolderWindow::kPanelMenuSortByName) && Paths(w.model()) == named);
+    Check(L"N-06 按添加顺序恢复 Z、A，并保存副本路径",
+          w.InvokePanelMenuItem(FolderWindow::kPanelMenuSortByAdded) && Paths(w.model()) == added &&
+          ReadPersistedOrder(store, &disk) && disk == added);
+    Check(L"N-06 撤销添加顺序排序恢复 A、Z", w.Undo() && Paths(w.model()) == named &&
+          ReadPersistedOrder(store, &disk) && disk == named);
+  }
+
+  auto noStaging = [&] {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((ownedRoot + L"\\.mf-*.part").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    FindClose(h);
+    return false;
+  };
+  // P2：完成通知尚未消费时替换模型，旧任务不得发布副本或删除同名文件。
+  {
+    w.SetModel({}, ownedRoot);
+    const auto source = MakeFile(sandbox + L"\\src\\orphan.txt", "SOURCE");
+    const auto existing = MakeFile(ownedRoot + L"\\orphan.txt", "KEEP");
+    const auto external = MakeFile(sandbox + L"\\src\\keep.exe", "EXTERNAL");
+    const bool accepted = w.AcceptDropFiles({source, external}, 0);
+    const double start = NowMs();
+    while (accepted && w.pendingDropCopies() < 2 && NowMs() - start < 3000) Sleep(5);
+    const bool ready = w.pendingDropCopies() == 2;
+    w.SetModel({init[0]}, ownedRoot);
+    w.PumpDropCompletions();
+    Check(L"P2 无归属结果不留下孤立副本", accepted && ready && w.model().size() == 1 &&
+          !Exists(ownedRoot + L"\\1-orphan.txt") && noStaging());
+    Check(L"P2 保留源、外部引用和同名旧文件", ReadContent(source) == "SOURCE" &&
+          ReadContent(existing) == "KEEP" && ReadContent(external) == "EXTERNAL");
+  }
+
+  {
+    w.SetModel({}, ownedRoot);
+    const auto src = MakeFile(sandbox + L"\\src\\late-name.txt", "NEW");
+    const bool accepted = w.AcceptDropFiles({src}, 0);
+    const double start = NowMs();
+    while (accepted && !w.pendingDropCopies() && NowMs() - start < 3000) Sleep(5);
+    const auto old = MakeFile(ownedRoot + L"\\late-name.txt", "OLD");
+    w.PumpDropCompletions();
+    Check(L"P2 定稿前同名文件出现，另取新名且不覆盖", accepted && w.model().size() == 1 &&
+          ReadContent(old) == "OLD" && ReadContent(w.model()[0].path) == "NEW" &&
+          w.model()[0].path == ownedRoot + L"\\1-late-name.txt" && noStaging());
+  }
+  {
+    FolderWindow slow;
+    const bool created = slow.Create(hInst, 440, 340);
+    Check(L"P2 超时夹具窗口已创建", created);
+    if (created) {
+      Quiesce(&slow);
+      slow.SetModel({}, ownedRoot);
+      const auto src = MakeFile(sandbox + L"\\src\\stalled.txt", "ORIGINAL");
+      auto gate = std::make_shared<std::atomic_int>(0);
+      slow.BeforeDropPostForTest([gate] {
+        gate->store(1);
+        const auto limit = GetTickCount64() + 3000;
+        while (gate->load() == 1 && GetTickCount64() < limit) Sleep(5);
+      });
+      const bool accepted = slow.AcceptDropFiles({src}, 0);
+      const double start = NowMs();
+      while (accepted && !gate->load() && NowMs() - start < 3000) Sleep(5);
+      Check(L"P2 暂存完成但尚未发布", accepted && gate->load() == 1 &&
+            slow.UnfinishedDrops() == 1 && !noStaging());
+      const double finish = NowMs();
+      slow.FinishDropCopies(GetTickCount64() + 30);
+      const double elapsed = NowMs() - finish;
+      Check(L"P2 超时退出有界且清除占位", elapsed < 1200 && slow.model().empty() &&
+            !slow.AcceptDropFiles({src}, 0), std::to_wstring(elapsed));
+      slow.Destroy();
+      gate->store(2);
+      const double drain = NowMs();
+      while (gate.use_count() > 1 && NowMs() - drain < 3000) Sleep(5);
+      Check(L"P2 窗口销毁后迟到结果自行清理", gate.use_count() == 1 && noStaging() &&
+            ReadContent(src) == "ORIGINAL" && !Exists(ownedRoot + L"\\stalled.txt"));
+    }
+  }
+
+  {
+    FolderWindow copying;
+    const bool created = copying.Create(hInst, 440, 340);
+    Check(L"P2 取消夹具窗口已创建", created);
+    if (created) {
+      Quiesce(&copying);
+      copying.SetModel({}, ownedRoot);
+      const std::string content(1024 * 1024, 'C');
+      const auto src = MakeFile(sandbox + L"\\src\\cancel.txt", content);
+      const auto queued = MakeFile(sandbox + L"\\src\\queued.txt", "Q");
+      auto entered = std::make_shared<std::atomic_bool>(false);
+      copying.DropProgressForTest([entered](const std::atomic_bool& cancelled) {
+        entered->store(true);
+        const auto limit = GetTickCount64() + 3000;
+        while (!cancelled && GetTickCount64() < limit) Sleep(5);
+      });
+      const bool started = copying.AcceptDropFiles({src, queued}, 0);
+      const double start = NowMs();
+      while (started && !entered->load() && NowMs() - start < 3000) Sleep(5);
+      copying.FinishDropCopies(GetTickCount64());
+      HANDLE original = CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      std::string bytes(content.size() + 1, 0);
+      DWORD read = 0;
+      const bool intact = original != INVALID_HANDLE_VALUE &&
+          ReadFile(original, bytes.data(), (DWORD)bytes.size(), &read, nullptr) &&
+          read == content.size() && bytes.compare(0, read, content) == 0;
+      if (original != INVALID_HANDLE_VALUE) CloseHandle(original);
+      Check(L"P2 复制回调取消后无部分文件且跳过后续任务", started && entered->load() &&
+            copying.model().empty() && noStaging() && !Exists(ownedRoot + L"\\cancel.txt") &&
+            !Exists(ownedRoot + L"\\queued.txt") && intact &&
+            ReadContent(queued) == "Q");
+      copying.Destroy();
+    }
+  }
+
+  // N-04：两个成功的复制之间夹一个失败项。不派发后续消息，按产品顺序收尾并保存。
+  {
+    w.SetModel({}, ownedRoot);
+    const auto first = MakeFile(sandbox + L"\\src\\exit-1.txt", "ONE");
+    const auto second = MakeFile(sandbox + L"\\src\\exit-2.txt", "TWO");
+    const auto blocked = MakeFile(sandbox + L"\\src\\exit-blocked.txt", "BLOCKED");
+    HANDLE lock = CreateFileW(blocked.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    const bool accepted = w.AcceptDropFiles({first, blocked, second}, 0);
+    w.FinishDropCopies();
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    const std::vector<std::wstring> expected{ownedRoot + L"\\exit-1.txt", ownedRoot + L"\\exit-2.txt"};
+    std::vector<std::wstring> disk;
+    Check(L"N-04 退出前收齐成功副本并清除失败占位", lock != INVALID_HANDLE_VALUE && accepted &&
+          Paths(w.model()) == expected && ReadContent(expected[0]) == "ONE" &&
+          ReadContent(expected[1]) == "TWO" && ReadPersistedOrder(store, &disk) && disk == expected);
+    const bool saved = store.SaveAtomic(&werr);
+    w.Destroy();
+    Check(L"N-04 移走源文件后重读配置，仍引用两份副本",
+          saved && DeleteFileW(first.c_str()) && DeleteFileW(second.c_str()) &&
+          ReadPersistedOrder(store, &disk) && disk == expected && Exists(disk[0]) && Exists(disk[1]));
+  }
+
   // ---------------------------------------------------------------------
   // 负向自证（门禁 0 的"这个夹具会红吗"由 --test-drop-break 负责；
   //   这里只做一次进程内自证：故意用错期望值必须被判红）
@@ -607,7 +866,6 @@ int RunTestDrop(const std::wstring& outDir, bool injectBreak) {
   g_table += L"checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad) + L"\n";
   // 报告写不出来 = 证据缺失，本身就算一条失败（不能"跑完就算数"）
   if (!WriteReport(dir, L"b5-drop-report.txt", g_table)) ++g_bad;
-  w.Destroy();
   Log::Info(L"test-drop 完成 checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad));
   return g_bad == 0 ? 0 : 2;
 }
@@ -637,10 +895,8 @@ int RunTestUndo(const std::wstring& outDir, bool injectBreak) {
   }
   Quiesce(&w);
   std::wstring werr;
-  w.SetPersistHook([&store, &werr](const std::vector<b5::Item>& items) {
-    b5::ToConfig(items, &store.EnsurePrimaryFolder());
-    if (!store.SaveAtomic(&werr)) Log::Error(L"B5 落盘失败: " + werr);
-  });
+  w.SetPersistHook([&store] { return &store.EnsurePrimaryFolder(); },
+                   [&store, &werr] { return store.SaveAtomic(&werr); });
 
   // ---- 用例 1：正常还原（连续 ≥3 次破坏性操作 → 逐步还原）----
   //   A14 原文："连续 ≥3 次破坏性操作（移除引用/移动/重命名）后 Ctrl+Z 逐步还原且落盘正确"
@@ -880,6 +1136,179 @@ int RunTestUndo(const std::wstring& outDir, bool injectBreak) {
     Check(L"X-04 重试成功后备份已被消费", !Exists(bak), L"bak=" + bak);
   }
 
+  // N-08：系统剪贴板可能含图片、文件或延迟提供的格式。测试只用进程内存，
+  // 仍走产品的菜单、分配、Unicode 编码、失败处理和所有权移交路径。
+  {
+    std::vector<b5::Item> init;
+    b5::Item it;
+    it.path = ownedRoot + L"\\复制路径-测试.lnk";
+    MakeFile(it.path, "copy");
+    it.sourcePath = it.path;
+    init.push_back(std::move(it));
+    w.SetModel(init, ownedRoot);
+    w.SetGrid(GridSpec{3, 3});
+    w.RelayoutAndRedraw();
+    w.undoStackClearForTest();
+
+    bool busy = true;
+    bool rejectData = true;
+    HANDLE received = nullptr;
+    std::wstring calls;
+    const FolderWindow::ClipboardOps clipboard{
+        [&](HWND owner) -> BOOL {
+          calls += L'O';
+          return !busy && owner == w.hwnd();
+        },
+        [&]() -> BOOL { calls += L'E'; return TRUE; },
+        [&](UINT format, HANDLE data) -> HANDLE {
+          calls += L'S';
+          if (rejectData || format != CF_UNICODETEXT) return nullptr;
+          received = data;
+          return data;
+        },
+        [&]() -> BOOL { calls += L'C'; return TRUE; }};
+    const auto copy = [&] { return w.InvokeMenuItem(0, FolderWindow::kMenuCopyPath, clipboard); };
+
+    const bool copiedWhileBusy = copy();
+    Check(L"N-08 剪贴板占用时返回失败，不清空或写入", !copiedWhileBusy && calls == L"O");
+    busy = false;
+    calls.clear();
+    const bool rejected = copy();
+    Check(L"N-08 写入失败时返回失败并关闭剪贴板", !rejected && !received && calls == L"OESC");
+    rejectData = false;
+    calls.clear();
+    const bool copied = copy();
+    Check(L"N-08 写入成功时移交句柄并关闭剪贴板", copied && received && calls == L"OESC");
+    const auto& path = w.model()[0].path;
+    const auto bytes = (path.size() + 1) * sizeof(wchar_t);
+    bool exact = false;
+    if (received) {
+      if (const void* data = GlobalLock(received)) {
+        exact = GlobalSize(received) >= bytes && std::memcmp(data, path.c_str(), bytes) == 0;
+        GlobalUnlock(received);
+      }
+      GlobalFree(received);
+    }
+    Check(L"N-08 内存剪贴板收到完整 Unicode 路径及终止符", exact);
+  }
+
+  {
+    using Failure = b5::ItemStorage::Failure;
+    FolderConfig first, second;
+    first.hasItems = false;
+    FolderConfig* active = &first;
+    int saves = 0;
+    b5::ItemStorage storage{[&] { return active; }, [&] { ++saves; return false; }};
+    b5::Item candidate;
+    candidate.path = sandbox + L"\\new.txt";
+    Check(L"P5 保存失败精确回滚未初始化的条目表",
+          !storage.Commit({candidate}, Failure::Rollback) && !first.hasItems && first.items.empty());
+    active = &second;
+    Check(L"P5 重新获取配置，待重试结果只写当前文件夹",
+          !storage.Commit({candidate}, Failure::RetryLater) && second.hasItems &&
+          second.items.size() == 1 && second.items.front().path == candidate.path &&
+          first.items.empty() && saves == 2);
+    active = nullptr;
+    Check(L"P5 目标配置已消失时不调用保存", !storage.Commit({}, Failure::Rollback) && saves == 2);
+
+    b5::UndoBackups backups;
+    const auto path = MakeFile(sandbox + L"\\backup-direct.txt", "DIRECT");
+    const auto bak = backups.Backup(path);
+    const auto occupied = MakeFile(path, "OCCUPIED");
+    const auto result = backups.Restore(bak, path);
+    backups.Clear();
+    Check(L"P5 恢复冲突后清理保留原备份与占用文件",
+          result == b5::UndoBackups::RestoreResult::Retry && ReadContent(bak) == "DIRECT" &&
+          ReadContent(occupied) == "OCCUPIED");
+    const auto abandoned = backups.Backup(occupied);
+    backups.Clear();
+    Check(L"P5 仅清理本实例未请求恢复的备份",
+          !abandoned.empty() && !Exists(abandoned) && ReadContent(bak) == "DIRECT");
+  }
+
+  // N-02：拒绝替换真实的临时配置文件。移除失败不能污染内存配置或覆盖已有撤销记录。
+  {
+    b5::Item it;
+    it.path = it.sourcePath = ownedRoot + L"\\locked-save.txt";
+    it.ownedCopy = true;
+    MakeFile(it.path, "KEEP");
+    w.SetModel({it}, ownedRoot);
+    w.undoStackClearForTest();
+    w.SortModel(true);  // 建立已落盘的基线和一条旧记录
+    const size_t depth = w.undoDepth();
+    HANDLE lock = CreateFileW(store.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Check(L"N-02 前置：已锁定配置，且栈中有旧记录", lock != INVALID_HANDLE_VALUE && depth == 1);
+    Check(L"P1 保存失败拒绝重命名", !w.InvokeMenuItem(0, FolderWindow::kMenuRename) &&
+          w.model()[0].display == it.display && w.undoDepth() == depth);
+    Check(L"P1 保存失败拒绝排序", !w.InvokePanelMenuItem(FolderWindow::kPanelMenuSortByName) &&
+          w.undoDepth() == depth);
+    Check(L"P1 保存失败撤销可重试", !w.Undo() && w.undoDepth() == depth);
+    const bool removed = w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    Check(L"N-02 移除失败，原条目与副本不变", !removed && w.model().size() == 1 &&
+          w.model()[0].path == it.path && ReadContent(it.path) == "KEEP");
+    Check(L"N-02 旧撤销记录保留，未新增移除记录",
+          w.undoDepth() == depth && w.topRemoveBackupForTest().empty());
+    std::vector<std::wstring> disk;
+    const std::vector<std::wstring> expected{it.path};
+    Check(L"N-02 磁盘配置未变", ReadPersistedOrder(store, &disk) && disk == expected);
+    Check(L"N-02 后续保存不会补写失败的移除",
+          store.SaveAtomic(&werr) && ReadPersistedOrder(store, &disk) && disk == expected);
+    Check(L"N-02 解锁后可正常移除", w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef) &&
+          w.model().empty() && !Exists(it.path) && w.undoDepth() == depth + 1 &&
+          ReadPersistedOrder(store, &disk) && disk.empty());
+    lock = CreateFileW(store.path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool restored = w.Undo();
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    Check(L"P1 文件已恢复但未保存时报告失败且不重复移动", lock != INVALID_HANDLE_VALUE &&
+          !restored && w.undoDepth() == depth && ReadContent(it.path) == "KEEP" &&
+          w.model().size() == 1 && ReadPersistedOrder(store, &disk) && disk.empty());
+    Check(L"P1 下次保存写回恢复结果", store.SaveAtomic() &&
+          ReadPersistedOrder(store, &disk) && disk == expected);
+  }
+
+  // N-01：不共享 DELETE，令同卷改名失败。备份仍在，必须允许再次撤销。
+  {
+    b5::Item it;
+    it.path = it.sourcePath = ownedRoot + L"\\locked-backup.txt";
+    it.ownedCopy = true;
+    MakeFile(it.path, "KEEP");
+    w.SetModel({it}, ownedRoot);
+    w.undoStackClearForTest();
+    const size_t depth = w.undoDepth();
+    std::vector<std::wstring> disk;
+    const std::vector<std::wstring> expected{it.path};
+    w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+    auto bak = w.topRemoveBackupForTest();
+    const auto tryLockedUndo = [&]() {
+      HANDLE h = CreateFileW(bak.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h == INVALID_HANDLE_VALUE) return false;
+      const bool undone = w.Undo();
+      CloseHandle(h);
+      return !undone;
+    };
+    Check(L"N-01 备份占用时拒绝撤销并提示重试",
+          tryLockedUndo() && w.lastUndoMessage().find(L"重试") != std::wstring::npos);
+    Check(L"N-01 保留记录和备份，条目表与磁盘未变",
+          w.model().empty() && w.undoDepth() == depth + 1 && w.topRemoveBackupForTest() == bak &&
+          ReadContent(bak) == "KEEP" && ReadPersistedOrder(store, &disk) && disk.empty());
+    Check(L"N-01 解锁后重试，恢复原内容并仅弹一条记录",
+          w.Undo() && w.undoDepth() == depth && w.model().size() == 1 && !w.model()[0].missing &&
+          !Exists(bak) && ReadContent(it.path) == "KEEP" &&
+          ReadPersistedOrder(store, &disk) && disk == expected);
+
+    // 再次移除后遇到同样的占用，这次不重试就退出。
+    w.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+    bak = w.topRemoveBackupForTest();
+    const bool failed = tryLockedUndo();
+    w.Destroy();
+    Check(L"N-01 未重试就退出仍保留可恢复的副本", failed && ReadContent(bak) == "KEEP");
+    if (!bak.empty()) DeleteFileW(bak.c_str());  // 只清理本用例的沙盒文件
+  }
+
   // ---- 负向自证 ----
   {
     // 与 --test-drop 同一口径：正常模式用**正确**期望值（必须绿），break 模式故意用错的（必须红）
@@ -896,7 +1325,6 @@ int RunTestUndo(const std::wstring& outDir, bool injectBreak) {
 
   g_table += L"checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad) + L"\n";
   if (!WriteReport(dir, L"b5-undo-report.txt", g_table)) ++g_bad;
-  w.Destroy();
   Log::Info(L"test-undo 完成 checks=" + std::to_wstring(g_checks) + L" fail=" + std::to_wstring(g_bad));
   return g_bad == 0 ? 0 : 2;
 }

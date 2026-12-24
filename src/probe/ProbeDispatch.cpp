@@ -196,7 +196,8 @@ bool DispatchProbe(const CmdLine& cl, int* outRc) {
   }
   if (cl.Has(L"save-loop")) {
     // A5 夹具的子进程：一直原子写，父进程会在随机时刻强杀它
-    *outRc = mf::RunSaveLoop(cl.Get(L"save-loop", L""));
+    *outRc = mf::RunSaveLoop(cl.Get(L"save-loop", L""), cl.Get(L"first-save", L""),
+                              cl.Has(L"slow-first-save"));
     return true;
   }
   if (cl.Has(L"help")) {
@@ -209,7 +210,7 @@ bool DispatchProbe(const CmdLine& cl, int* outRc) {
     mf::Log::Info(L"  --test-config-break     同上，故意把期望改错（门禁 0）");
     mf::Log::Info(L"  --test-app=<目录>        B6：热键解析/注册冲突 · 自启开关 · 托盘 6 项 · 面板 7 项 · 文件夹命名");
     mf::Log::Info(L"  --test-app-break        同上，门禁 0");
-    mf::Log::Info(L"  --test-crash=<目录>      A5：强杀子进程 10 次，配置零损坏");
+    mf::Log::Info(L"  --test-crash=<目录>      A5：强杀子进程 16 次，配置零损坏");
     mf::Log::Info(L"  --test-crash-break      同上，门禁 0");
     mf::Log::Info(L"  --save-loop=<目录>       A5 子进程模式（无限原子写，供强杀）");
     mf::Log::Info(L"  --trial                 B6 试用模式：打印多文件夹/菜单/热键说明");

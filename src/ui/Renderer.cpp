@@ -1332,6 +1332,21 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
   // 调色板颜色（0–1 分量）→ D2D 颜色；`a` 单独给 = 各调用点的透明度梯度（失效 0.60 / nameAlpha）
   auto paleCol = [](const theme::Rgba& c, float a) { return RgbaF(c.r, c.g, c.b, a); };
 
+  // 名称与空态共用 1 DIP 偏移，投影跟随动效和失效条目的透明度。
+  auto drawContentText = [&](IDWriteTextLayout* layout, float x, float y,
+                             const theme::Rgba& ink, float opacity) {
+    const float shadow = 0.85f * opacity;
+#ifdef MF_WITH_PROBES
+    if (!in.omitTextShadowForTest)
+#endif
+    {
+      brush->SetColor(in.contentDark ? Rgba(0, 0, 0, shadow) : Rgba(255, 255, 255, shadow));
+      rt->DrawTextLayout(D2D1::Point2F(x - scale, y - scale), layout, brush.Get());
+    }
+    brush->SetColor(paleCol(ink, opacity));
+    rt->DrawTextLayout(D2D1::Point2F(x, y), layout, brush.Get());
+  };
+
   // 图标解码 + 缓存（展开态与收起态**共用**）。
   // ⚠ 收起态分支原来**只查缓存、从不解码** → "先画收起态"时微预览永远是空的。
   //   首次运行靠**视觉回验**抓到（9 格全是我那条"缺图标"占位块），而像素断言当时看不见它
@@ -2303,10 +2318,8 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           IDWriteTextLayout* lay =
               CachedNameLayout(it.name, 0, nameW, nameH, kNameLineDip * scale * nameShrinkM);
           if (lay) {
-            brush->SetColor(
-                paleCol(pale.nameText, nameAlpha * (it.missing ? 0.60f : 1.0f)));
-            rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), lay, brush.Get());
-
+            drawContentText(lay, nameX, nameTop, pale.nameText,
+                            nameAlpha * (it.missing ? 0.60f : 1.0f));
           }
         }
       }
@@ -2465,15 +2478,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
                              kNameLineDip * (float)nameLines * scale * nameShrink,
                              kNameLineDip * scale * nameShrink);
         if (layout) {
-          // ---- D63（2026-10-22）：试过给白字加"深色描边"来解决透明后的可读性，**已撤回** ----
-          //   原因：同坐标叠一层深色会让抗锯齿边缘变深 ⇒ 探针按"非底色像素"量出的文字包围盒
-          //   变化，D48「形变末帧文字位置 == 静止态 ≤1.0px」直接顶到 1.16~1.56px 报红。
-          //   根子在"透明面板 + 像素阈值判据"本身不稳，不是描边写错。
-          //   ⇒ 文字保持纯白、单次绘制；可读性靠面板不透明度（theme::Tint::baseAlpha）兜。
-          //   要根治请单独做"深色主题/深色文字"或给文字几何做真投影（需新断言口径）。
-          brush->SetColor(paleCol(pale.nameText, it.missing ? 0.60f : 1.0f));
-          rt->DrawTextLayout(D2D1::Point2F(nameX, nameTop), layout, brush.Get());
-
+          drawContentText(layout, nameX, nameTop, pale.nameText, it.missing ? 0.60f : 1.0f);
         }
       }
     }
@@ -2630,8 +2635,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
           for (int i = 0; i < 2; ++i) {
             IDWriteTextLayout* lay = (i == 0) ? lay1.Get() : lay2.Get();
             if (!lay) continue;
-            brush->SetColor(paleCol(lines[i].col, lines[i].col.a));
-            rt->DrawTextLayout(D2D1::Point2F(dl + pad, y), lay, brush.Get());
+            drawContentText(lay, dl + pad, y, lines[i].col, lines[i].col.a);
             y += (i == 0) ? h1 : h2;
           }
         }
@@ -2952,13 +2956,15 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
             brush.Get());
         ++impl_->emptySlotDraws;   // KI-266：接线层证据（本帧真画了几个）
       }
-    } else
-    for (int i = 0; i < 9 && i < n; ++i) {
+    }
+    const int previewCount = n > 9 ? 8 : n;
+    const float gridTop = (float)(iconRect.top - origin.top) +
+                          (tileH - (3.0f * micro + 2.0f * mgap)) / 2.0f;
+    for (int i = 0; i < previewCount; ++i) {
       const int col = i % 3, row = i / 3;
       const float mx = (float)(iconRect.left - origin.left) + mpad + col * (micro + mgap);
       // 纵向居中：格口横纵不等时（本机 95×128），微预览在块内垂直居中而不是顶置
-      const float my = (float)(iconRect.top - origin.top) +
-                       (tileH - (3.0f * micro + 2.0f * mgap)) / 2.0f + row * (micro + mgap);
+      const float my = gridTop + row * (micro + mgap);
       ComPtr<ID2D1Bitmap> bmp = getIcon(in.items[(size_t)i].iconPng);
       if (bmp) {
         rt->DrawBitmap(bmp.Get(), RectF(mx, my, mx + micro, my + micro), 1.0f,
@@ -2972,9 +2978,13 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     }
     // `9+` 角标（设计-v4 §3：第 10 项起显示；空/少量项不显示）
     if (n > 9) {
-      const float br = 7.5f * scale;
-      const float bx = (float)(iconRect.right - origin.left) - br - 2.0f * scale;
-      const float by = (float)(iconRect.bottom - origin.top) - br - 2.0f * scale;
+      const float offset = 2.0f * (micro + mgap) + micro * 0.5f;
+      const float bx = (float)(iconRect.left - origin.left) + mpad + offset;
+      const float by = gridTop + offset;
+      const float br = 9.0f * scale;
+      const float fit = (std::min)(1.0f, micro / (2.0f * br + 1.0f));
+      const auto tileTransform = hasFill ? contentXf : fillXf;
+      rt->SetTransform(D2D1::Matrix3x2F::Scale(fit, fit, D2D1::Point2F(bx, by)) * tileTransform);
       // ---- D66（2026-10-22）：角标底盘改为**高不透明白** ----
       //   块从"深色瓦片"变成"亮玻璃"之后，原来的 0.34 白盘在亮玻璃上几乎看不见
       //   （--test-render 当场抓到：角标区 109 vs 对照区 101，只差 8 灰阶，正好卡在阈值上）。
@@ -2990,6 +3000,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
       rt->DrawText(t, 2, impl_->badgeFormat.Get(),
                    RectF(bx - br, by - br + 0.5f * scale, bx + br, by + br + 0.5f * scale),
                    brush.Get());
+      rt->SetTransform(tileTransform);
     }
 
     // ---- B7b-4a（2026-10-28）：收起态的**外投影** ----

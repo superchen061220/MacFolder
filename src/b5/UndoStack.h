@@ -34,7 +34,7 @@ struct ItemSnapshot {
 };
 
 struct ReorderRecord {
-  std::vector<ItemSnapshot> before;   // 操作前的完整顺序（用于精确还原）
+  std::vector<uint64_t> before;  // 仅记录顺序，文件路径和复制状态以撤销时为准
 };
 
 struct RemoveRecord {
@@ -100,7 +100,8 @@ UndoPlan PlanDragOutUndo(const DragOutRecord& rec, bool destExists,
 UndoPlan PlanRemoveUndo(const RemoveRecord& rec, bool ownedCopyExists,
                         const std::vector<Item>& currentItems);
 UndoPlan PlanRenameUndo(const RenameRecord& rec, const std::vector<Item>& currentItems);
-UndoPlan PlanReorderUndo(const ReorderRecord& rec);
+ReorderRecord CaptureOrder(const std::vector<Item>& items);
+UndoPlan PlanReorderUndo(const ReorderRecord& rec, const std::vector<Item>& currentItems);
 
 class UndoStack {
  public:

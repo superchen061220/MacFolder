@@ -7,7 +7,7 @@
 //   塞进 ProbeB5 会让"落盘"与"条目操作"两种失败混在一张表里。
 //
 // 逐条对齐批次计划 B6 卡与 §E 验收表：
-//   A5  强杀 10 次后零丢失           → Crash 段（真实子进程 + TerminateProcess）
+//   A5  强杀 16 次后零丢失           → Crash 段（真实子进程 + TerminateProcess）
 //   A13 热键注册/冲突/改键提示        → App 段（RegisterHotKey 真实注册 + 同键二次注册必失败）
 //   KI-032 schema 1→2 迁移           → Config 段（v1 样例 + 三类对抗输入 + 备份/写回）
 //   KI-038 settings 全字段           → Config 段（默认值 / 往返 / 非法值回落 + 原值入日志）
@@ -448,6 +448,36 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S6 不残留 .tmp", !HasTmpLeftover(sandbox));
   }
 
+  // A5：模拟 ReplaceFileW 已移走旧主文件、尚未发布新内容的中断点。
+  {
+    const auto recoveryDir = MakeSandbox(L"replace");
+    const auto path = recoveryDir + L"\\folders.json";
+    const auto backup = path + L".bak";
+    const auto temp = path + L".tmp.1234";
+    ConfigStore s;
+    s.path = path;
+    std::wstring err;
+    const std::string old = R"({"schema":3,"settings":{"grid":"4x4"},"folders":[]})";
+    const std::string current = R"({"schema":3,"settings":{"grid":"5x4"},"folders":[]})";
+    std::string bytes;
+    Check(L"S6b 只有备份时不恢复已删除的配置",
+          WriteTextFile(backup, old) && s.Load(&err) && !mf::FileExists(path));
+    const bool staged = WriteTextFile(temp, "{");
+    HANDLE lock = CreateFileW(backup.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool rejected = !s.Load(&err);
+    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    Check(L"S6b 备份被占用时拒绝回落默认，保留现场", staged && lock != INVALID_HANDLE_VALUE &&
+          rejected && !err.empty() && mf::FileExists(backup) && mf::FileExists(temp));
+    Check(L"S6b 替换中断时恢复上一版且不采用残缺临时文件",
+          s.Load(&err) && s.cfg.settings.grid == L"4x4" &&
+          ReadAllBytes(path, &bytes) && bytes == old && !HasTmpLeftover(recoveryDir));
+    Check(L"S6b 已有主文件优先，保留备份", WriteTextFile(backup, old) &&
+          WriteTextFile(path, current) && WriteTextFile(temp, "{") && s.Load(&err) &&
+          ReadAllBytes(path, &bytes) && bytes == current && ReadAllBytes(backup, &bytes) &&
+          bytes == old && !HasTmpLeftover(recoveryDir));
+  }
+
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +
              std::to_wstring(g_bad) + L"\n";
   WriteReport(dir, L"B6-test-config.md", g_table);
@@ -707,14 +737,10 @@ void TestMultiFolderWiring(bool injectBreak) {
   w1.SetModel({mk(L"C:////tmp////x.exe", L"x"), mk(L"C:////tmp////y.exe", L"y")}, L"C:////owned1");
 
   // 产品同款钩子：按索引抓自己的那份配置
-  w0.SetPersistHook([&store, &err](const std::vector<b5::Item>& items) {
-    b5::ToConfig(items, &store.cfg.folders[0]);
-    store.SaveAtomic(&err);
-  });
-  w1.SetPersistHook([&store, &err](const std::vector<b5::Item>& items) {
-    b5::ToConfig(items, &store.cfg.folders[1]);
-    store.SaveAtomic(&err);
-  });
+  w0.SetPersistHook([&store] { return &store.cfg.folders[0]; },
+                    [&store, &err] { return store.SaveAtomic(&err); });
+  w1.SetPersistHook([&store] { return &store.cfg.folders[1]; },
+                    [&store, &err] { return store.SaveAtomic(&err); });
 
   // 触发 w0 的落盘（走**产品同一条**面板菜单路径：排序 → ApplyModelAndPersist）
   const bool invoked = w0.InvokePanelMenuItem(FolderWindow::kPanelMenuSortByName);
@@ -794,7 +820,7 @@ int RunTestApp(const std::wstring& outDir, bool injectBreak) {
 // ===========================================================================
 // --save-loop（A5 的子进程）
 // ===========================================================================
-int RunSaveLoop(const std::wstring& dir) {
+int RunSaveLoop(const std::wstring& dir, const std::wstring& readyEvent, bool delayedStart) {
   if (dir.empty()) {
     Log::Error(L"--save-loop 需要目录参数");
     return 2;
@@ -831,6 +857,8 @@ int RunSaveLoop(const std::wstring& dir) {
     f.hasItems = true;
   }
 
+  // KI-307：首轮刻意超过旧的 400ms 宽限，验证慢启动不再空跑。
+  if (delayedStart) Sleep(550);
   int tick = 0;
   for (;;) {
     if (s.cfg.folders.empty()) s.EnsurePrimaryFolder();
@@ -839,14 +867,21 @@ int RunSaveLoop(const std::wstring& dir) {
     s.cfg.folders[0].positions.emplace_back(L"\\\\.\\DISPLAY1", Position{tick, tick * 2});
     s.cfg.folders[0].name = L"crash-" + std::to_wstring(tick);
     s.cfg.settings.glassStrength = (double)(tick % 100) / 100.0;
-    s.SaveAtomic(&err);
+    if (!s.SaveAtomic(&err)) return 3;
+    if (tick == 0 && !readyEvent.empty()) {
+      HANDLE ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, readyEvent.c_str());
+      if (!ready) return 4;
+      const BOOL signalled = SetEvent(ready);
+      CloseHandle(ready);
+      if (!signalled) return 4;
+    }
     ++tick;
   }
   return 0;   // 不可达：子进程只会被父进程强杀
 }
 
 // ===========================================================================
-// --test-crash（A5：强杀 10 次后零丢失）
+// --test-crash（A5：强杀 16 次后零丢失）
 // ===========================================================================
 int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
   g_bad = 0;
@@ -855,7 +890,7 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
   const std::wstring dir = outDir.empty() ? L"crash-out" : outDir;
   CreateDirectoryW(dir.c_str(), nullptr);
   Log::Info(L"test-crash 开始，输出目录: " + dir + (injectBreak ? L"（破坏模式）" : L""));
-  g_table += L"# A5 强杀 10 次后配置零丢失（真实子进程 + TerminateProcess）\n";
+  g_table += L"# A5 强杀 16 次后配置零丢失（真实子进程 + TerminateProcess）\n";
 
   const std::wstring sandbox = MakeSandbox(L"crash");
   const std::wstring cfgPath = sandbox + L"\\folders.json";
@@ -881,10 +916,21 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
   //   破坏实验 3 次里有 1 次全绿；加到 16 轮并把杀点偏移步长改成 11ms（与写周期互质）后 3/3 报红。
   const int rounds = 16;
   int survived = 0;
+  int readyRounds = 0;
+  bool delayedReady = false;
   for (int i = 0; i < rounds; ++i) {
-    // ⚠ 只给 **exe 路径**加引号（可能含空格）；参数值不加引号 ——
-    //   Tokenize 不剥引号，加了会把引号当成路径的一部分。
-    const std::wstring cmd = L"\"" + exePath + L"\" --save-loop=" + sandbox;
+    // 每轮独立事件，旧配置里的 crash-N 不能作为本轮子进程写入的证据。
+    const auto eventName = L"Local\\MacFolder-A5-" + std::to_wstring(GetCurrentProcessId()) +
+                           L"-" + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(i);
+    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, eventName.c_str());
+    if (!ready || GetLastError() == ERROR_ALREADY_EXISTS) {
+      if (ready) CloseHandle(ready);
+      Check(L"A5 创建独立首次写入事件", false, eventName);
+      continue;
+    }
+    const auto begin = GetTickCount64();
+    const std::wstring cmd = L"\"" + exePath + L"\" --save-loop=\"" + sandbox +
+                             L"\" --first-save=" + eventName + (i == 0 ? L" --slow-first-save" : L"");
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
@@ -892,32 +938,37 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
     const BOOL started = CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE,
                                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     if (!started) {
-      Check(L"A5 第 " + std::to_wstring(i + 1) + L" 次子进程启动", false, LastErrorText());
+      const auto why = LastErrorText();
+      CloseHandle(ready);
+      Check(L"A5 第 " + std::to_wstring(i + 1) + L" 次子进程启动", false, why);
       continue;
     }
-    // ---- 杀点必须**与"刚写完"解耦**（B6 复检实测，见 known-issues §60 KI-201）----
-    //   上一版是"轮询到文件里出现 crash-N（= 刚写完一次）→ 再等 5–40ms → 杀"。
-    //   这条链**系统性偏向**杀掉"刚完成一次写"的进程：复检时把写入故意改成非原子
-    //   （截断 → 写一半 → Sleep(1) → 写另一半），A5 仍 **3/3 全绿**；手工复刻同一时序
-    //   也只有 **1/10** 次落在损坏窗口内 ⇒ 夹具对"非原子写"几乎没有敏感度。
-    //   现在改成：给一个**固定起步宽限**让子进程进循环，然后按递增偏移杀（不读文件、
-    //   不与"写完"对齐），杀点会在写周期的不同相位上扫过。
-    //   "子进程真的写过"改成**全局**断言（≥7/10 轮留下 crash-N 标记），不再逐轮绑定杀点。
-    // 2026-11-01（KI-286）：90 → 400ms。
-    //   实测（本机，连跑 12 支门禁时）：90ms 下"真的写过"只有 8~10/16，单个跑反而 12~13/16
-    //   ⇒ 瓶颈是**首次写盘**（600 项序列化 + FlushFileBuffers + ReplaceFile），而 Flush 在
-    //   磁盘缓存被前面的门禁冲掉 / 杀软过滤驱动介入时要上百毫秒。
-    //   400ms 让"进过写循环"成为常态（实测 15~16/16），杀点仍按递增偏移扫相位，
-    //   所以对"非原子写"的敏感度不受影响（写是连续循环，任何时刻杀都可能落在两半之间）。
-    //   ⚠ 不要把判据改成"轮询到 crash-N 再杀"—— 那会系统性偏向"刚写完"，正是 §60 否定的做法。
-    const DWORD graceMs = 400;   // 覆盖进程启动 + 首次 Load/写（含 FlushFileBuffers 抖动）
-    WaitForSingleObject(pi.hProcess, graceMs);
-    const DWORD offsetMs = 10 + (DWORD)((i * 11 + 7) % 140);
-    WaitForSingleObject(pi.hProcess, offsetMs);
-    TerminateProcess(pi.hProcess, 0xDEAD);
-    WaitForSingleObject(pi.hProcess, 2000);
     CloseHandle(pi.hThread);
+    const HANDLE events[] = {ready, pi.hProcess};
+    const DWORD wait = WaitForMultipleObjects(2, events, FALSE, 10000);
+    const auto elapsed = GetTickCount64() - begin;
+    CloseHandle(ready);
+    const bool wrote = wait == WAIT_OBJECT_0;
+    if (wrote) {
+      ++readyRounds;
+      if (i == 0) delayedReady = elapsed >= 500;
+    }
+    // KI-201：只同步首次成功，后续仍按不同偏移扫写入相位，不轮询文件。
+    const DWORD offsetMs = 10 + (DWORD)((i * 11 + 7) % 140);
+    const bool running = wrote && WaitForSingleObject(pi.hProcess, offsetMs) == WAIT_TIMEOUT;
+    const bool killed = TerminateProcess(pi.hProcess, 0xDEAD) != FALSE;
+    const bool stopped = WaitForSingleObject(pi.hProcess, 2000) == WAIT_OBJECT_0;
     CloseHandle(pi.hProcess);
+    Row(L"A5 第 " + std::to_wstring(i + 1) + L" 轮首次保存等待 " + std::to_wstring(elapsed) +
+        L"ms，偏移 " + std::to_wstring(offsetMs) + L"ms");
+    if (!running || !killed || !stopped) {
+      Check(L"A5 第 " + std::to_wstring(i + 1) + L" 轮夹具失败", false,
+            wait == WAIT_TIMEOUT ? L"首次保存超时" :
+            wait == WAIT_FAILED ? L"等待事件失败" :
+            !running ? L"子进程提前退出" : L"终止子进程失败");
+      if (!stopped) break;
+      continue;
+    }
 
     if (injectBreak && i == rounds - 1) {
       // 门禁 0：把文件截断成半截，验证"这套判定真的能发现损坏"。
@@ -936,30 +987,41 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak) {
       }
     }
 
-    // 校验：Load 必须成功，且字段完整（不要求 tick 连续 —— 被杀时最后一条可能没写成）
+    // Load 会清理残留临时文件，先记录强杀现场，区分慢启动与替换中断。
+    const bool primary = GetFileAttributesW(cfgPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+    const bool backup = GetFileAttributesW((cfgPath + L".bak").c_str()) != INVALID_FILE_ATTRIBUTES;
+    const bool partial = HasTmpLeftover(sandbox);
     ConfigStore s;
     s.path = cfgPath;
     std::wstring err;
     const bool ok = s.Load(&err);
-    // schema 恒为本程序支持的版本（D73 起 = 3）。注意"无配置文件 → 默认"那几轮也必须成立：
-    // 子进程有时一次都没写成就被杀，此时 Load 走首次运行默认值，schema 同样是 3。
-    const bool sane = ok && s.cfg.folders.size() >= 1 && s.cfg.schema == 3;
-    if (ok && !s.cfg.folders.empty() && s.cfg.folders[0].name.rfind(L"crash-", 0) == 0) {
+    // 缺文件会返回默认配置，单独记录是否找到了写入标记。
+    const bool marker = ok && !s.cfg.folders.empty() && s.cfg.folders[0].name.rfind(L"crash-", 0) == 0;
+    const bool sane = marker && s.cfg.schema == 3;
+    if (marker) {
       ++roundsWithWrite;
+    } else {
+      Row(L"A5 第 " + std::to_wstring(i + 1) + L" 轮未读到写入标记，主文件=" +
+          std::to_wstring(primary) + L" 备份=" + std::to_wstring(backup) +
+          L" 临时文件=" + std::to_wstring(partial));
     }
+    if (!primary && marker) Row(L"A5 主文件缺失，成功从备份恢复写入标记");
     if (sane) ++survived;
     Check(L"A5 第 " + std::to_wstring(i + 1) + L" 次强杀后可解析且字段完整", sane,
           ok ? (L"folders=" + std::to_wstring(s.cfg.folders.size())) : err);
   }
 
+  Check(L"A5 慢启动超过 400ms 仍收到首次保存信号", delayedReady);
+  Check(L"A5 每轮均确认首次保存", readyRounds == rounds,
+        std::to_wstring(readyRounds) + L"/" + std::to_wstring(rounds));
   Check(L"A5 全部轮次存活", survived == rounds,
         std::to_wstring(survived) + L"/" + std::to_wstring(rounds));
   if (injectBreak) {
     // 破坏模式只做破坏，不做"是否真的写过"的断言（截断会覆盖掉 crash-N 标记）
   } else {
     // 反"永不失败的夹具"：至少多数轮次被杀前**真的写过**，否则"零丢失"是空话。
-    //   为什么不是"每轮"：杀点现在刻意不与"刚写完"对齐，宽限期内没写成的轮次是正常的。
-    Check(L"A5 多数轮次子进程真的写过（夹具不是空跑）", roundsWithWrite * 10 >= rounds * 7,
+    //   继续按原阈值独立验证磁盘内容，事件本身无法证明文件可读。
+    Check(L"A5 多数轮次强杀后可读写入标记", roundsWithWrite * 10 >= rounds * 7,
           std::to_wstring(roundsWithWrite) + L"/" + std::to_wstring(rounds));
   }
 

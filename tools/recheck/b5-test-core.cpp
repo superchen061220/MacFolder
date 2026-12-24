@@ -190,7 +190,7 @@ int wmain(int argc, wchar_t** argv) {
 
   // ===================== 6) 配置互转往返 =====================
   {
-    mf::MiniConfig cfg;
+    mf::FolderConfig cfg;
     cfg.hasItems = true;
     cfg.items = {{L"C:\\data\\owned\\a.lnk", 5, L"", L""},
                  {L"C:\\Windows\\notepad.exe", 0, L"记事本", L""}};
@@ -203,7 +203,7 @@ int wmain(int argc, wchar_t** argv) {
     Check(!items[0].ownedCopy, L"配置→条目：非 owned 路径标记正确");
     Check(items[1].ownedCopy, L"配置→条目：owned 路径被识别");
 
-    mf::MiniConfig back;
+    mf::FolderConfig back;
     ToConfig(items, &back);
     Check(back.hasItems, L"条目→配置：hasItems=true");
     Check(back.items.size() == 2 && back.items[0].order == 0 && back.items[1].order == 1,
@@ -283,8 +283,10 @@ int wmain(int argc, wchar_t** argv) {
     mv.removed = Snap(cur[0], 0);
     std::vector<Item> afterRemove(cur.begin() + 1, cur.end());   // 移动后条目只剩 8 个
     UndoPlan p4 = PlanDragOutUndo(mv, true, afterRemove);
-    Check(p4.outcome == UndoOutcome::Ok && p4.moveDestBack && p4.restoreOwnedCopy,
-          L"撤销拖出(move,条目已移除)：文件搬回 + 恢复副本");
+    // KI-237：搬回已经恢复了副本，不能再次从刚搬空的目标路径取文件。
+    Check(p4.outcome == UndoOutcome::Ok && p4.moveDestBack && !p4.restoreOwnedCopy &&
+              p4.restoreCopyFrom.empty(),
+          L"撤销拖出(move,条目已移除)：文件只搬回一次");
     Check(p4.itemsAfter.size() == 9 && p4.itemsAfter[0].path == L"C:\\t\\i0.exe",
           L"撤销拖出(move)：引用恢复到原位", Join(p4.itemsAfter));
 
@@ -368,13 +370,22 @@ int wmain(int argc, wchar_t** argv) {
     Check(a.outcome == UndoOutcome::Ok && a.itemsAfter[2].display.empty(),
           L"撤销重命名：恢复原 display");
 
-    ReorderRecord orr;
-    orr.before.push_back(Snap(Nine()[2], 0));
-    orr.before.push_back(Snap(Nine()[0], 1));
-    UndoPlan b = PlanReorderUndo(orr);
+    for (size_t i = 0; i < cur.size(); ++i) cur[i].itemId = i + 1;
+    const auto orr = CaptureOrder({cur[2], cur[0]});
+    UndoPlan b = PlanReorderUndo(orr, {cur[0], cur[2]});
     Check(b.outcome == UndoOutcome::Ok && b.itemsAfter.size() == 2 &&
               b.itemsAfter[0].path == L"C:\\t\\i2.exe",
           L"撤销排序：按记录逐项还原");
+    auto added = cur[2];
+    added.itemId = 42;
+    added.display = L"新拖入";
+    const auto mixed = PlanReorderUndo(orr, {cur[0], added, cur[2]});
+    Check(mixed.itemsAfter.size() == 3 && mixed.itemsAfter[0].itemId == cur[2].itemId &&
+              mixed.itemsAfter[1].display == L"新拖入" && mixed.itemsAfter[2].itemId == cur[0].itemId,
+          L"撤销排序：同路径新条目留在原位");
+    const auto gone = PlanReorderUndo(orr, {cur[0], added});
+    Check(gone.itemsAfter.size() == 2 && gone.itemsAfter[0].itemId == cur[0].itemId &&
+              gone.itemsAfter[1].itemId == added.itemId, L"撤销排序：不复活已消失的条目");
   }
 
   // ===================== 11) 撤销栈的行为 =====================

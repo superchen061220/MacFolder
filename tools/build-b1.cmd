@@ -33,6 +33,8 @@ cd /d "%~dp0.."
 
 REM ---- mode ---------------------------------------------------------------------
 set MODE=%~1
+set MF_PRESET=dev
+set MF_PROBES=ON
 if /i "%MODE%"=="slim" goto :mode_slim
 set CONFIG=%~1
 if "%CONFIG%"=="" set CONFIG=Release
@@ -40,10 +42,11 @@ set BUILD_DIR=%MF_BUILD_DIR%
 if "%BUILD_DIR%"=="" set BUILD_DIR=build
 goto :mode_done
 :mode_slim
+set MF_PRESET=release
+set MF_PROBES=OFF
 set CONFIG=Release
 set BUILD_DIR=%MF_BUILD_DIR%
 if "%BUILD_DIR%"=="" set BUILD_DIR=build-slim
-set MF_CMAKE_ARGS=%MF_CMAKE_ARGS% -DMF_WITH_PROBES=OFF
 :mode_done
 set EXE=%BUILD_DIR%\bin\MacFolder.exe
 echo [env] mode: %BUILD_DIR% (%CONFIG%) %MF_CMAKE_ARGS%
@@ -136,7 +139,7 @@ echo [env] probe OK
 echo [0/3] toolchain ready
 
 echo [1/3] configure
-"%CMAKE%" -S . -B %BUILD_DIR% -G Ninja -DCMAKE_BUILD_TYPE=%CONFIG% -DCMAKE_EXPORT_COMPILE_COMMANDS=ON %MF_CMAKE_ARGS%
+"%CMAKE%" --preset %MF_PRESET% -B "%BUILD_DIR%" -DCMAKE_BUILD_TYPE=%CONFIG% %MF_CMAKE_ARGS% -DMF_WITH_PROBES=%MF_PROBES%
 set CFG_RC=%errorlevel%
 if not "%CFG_RC%"=="0" (
   echo [FAIL] configure failed rc=%CFG_RC%
@@ -176,11 +179,11 @@ if not "%DEP_RC%"=="0" (
   echo [FAIL] ninja -t deps failed rc=%DEP_RC%
   exit /b 8
 )
-findstr /C:"#deps 0," "%TEMP%\mf-deps.txt" >nul
+findstr /L /C:".obj: #deps 0," "%TEMP%\mf-deps.txt" >nul
 set ZERO_RC=%errorlevel%
 if "%ZERO_RC%"=="0" (
   echo [FAIL] header dependency tracking is DEAD -- objects recording "#deps 0":
-  findstr /C:"#deps 0," "%TEMP%\mf-deps.txt"
+  findstr /L /C:".obj: #deps 0," "%TEMP%\mf-deps.txt"
   echo        effect: editing a header would NOT rebuild those objects ^(stale binary^)
   echo        repair: ninja -C %BUILD_DIR% -t clean  ^&^&  tools\build-b1.cmd
   exit /b 9

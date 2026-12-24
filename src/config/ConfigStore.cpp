@@ -476,6 +476,32 @@ bool ConfigStore::Load(std::wstring* err) {
     if (hf != INVALID_HANDLE_VALUE) {
       do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+          // A5：ReplaceFileW 可能在旧文件改名为 .bak 后被终止。
+          // 只在主文件缺失且仍有该写入器的临时文件时恢复，绝不覆盖现有配置。
+          constexpr std::wstring_view prefix = L"folders.json.tmp.";
+          const std::wstring_view name(fd.cFileName);
+          if (name.starts_with(prefix) && name.size() > prefix.size() &&
+              name.find_first_not_of(L"0123456789", prefix.size()) == std::wstring_view::npos &&
+              !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+              _wcsicmp(mf::FileNameOf(path).c_str(), L"folders.json") == 0 &&
+              GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+              GetLastError() == ERROR_FILE_NOT_FOUND) {
+            const auto backup = path + L".bak";
+            const DWORD attr = GetFileAttributesW(backup.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES &&
+                (attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+              if (err) *err = L"配置备份不是普通文件，已停止恢复";
+              FindClose(hf);
+              return false;
+            }
+            if (MoveFileExW(backup.c_str(), path.c_str(), 0)) {
+              mf::Log::Warn(L"ConfigStore: 替换中断，已恢复上一版配置");
+            } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+              if (err) *err = L"恢复配置备份失败: " + mf::LastErrorText();
+              FindClose(hf);
+              return false;  // 保留现场，允许下次加载重试
+            }
+          }
           const std::wstring stale = dir + L"\\" + fd.cFileName;
           if (DeleteFileW(stale.c_str())) {
             mf::Log::Warn(L"ConfigStore: 清理崩溃遗留的临时文件 " + stale);
@@ -771,11 +797,21 @@ bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string&
   }
   DWORD written = 0;
   BOOL ok = WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
-  FlushFileBuffers(h);   // 保证内容已落盘，才允许替换
-  CloseHandle(h);
+  // X-07：Flush / Close 的返回值也必须检查 —— 刷盘失败（磁盘满、I/O 错误、卷失效）时
+  //   数据可能只在系统缓存里，此时继续替换正式配置会破坏"写全并落盘后才替换"的原子写承诺。
+  const BOOL flushed = FlushFileBuffers(h);
+  const BOOL closed = CloseHandle(h);
   if (!ok || written != utf8.size()) {
     if (err) *err = L"临时文件写入失败";
     DeleteFileW(tmp.c_str());
+    return false;
+  }
+  if (!flushed || !closed) {
+    if (err) *err = std::wstring(L"临时文件刷盘失败: ") + mf::LastErrorText();
+    mf::Log::Warn(std::wstring(L"ConfigStore: Flush/Close 失败（flushed=") +
+                  (flushed ? L"1" : L"0") + L" closed=" + (closed ? L"1" : L"0") +
+                  L"），不进入替换阶段: " + mf::LastErrorText());
+    DeleteFileW(tmp.c_str());   // 不留下垃圾临时文件，也不碰正式配置
     return false;
   }
 

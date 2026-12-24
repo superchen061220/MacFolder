@@ -11,17 +11,19 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include "b5/DropPolicy.h"
+#include "b5/DropCopyService.h"
+#include "b5/ItemStorage.h"
 #include "b5/ItemModel.h"
 #include "b5/OleDrop.h"
 #include "b5/UndoStack.h"
@@ -38,18 +40,6 @@
 namespace mf {
 
 class CaptureService;   // B7a-2：抓帧服务（SetCaptureService 注入）
-
-// ---- 2026-10-25（P1 修复）：拖入异步复制的完成队列 ----
-// 为什么不再用进程级全局队列：多文件夹时每个窗口都从同一队列取结果，A 会把 B 的
-//   结果按 B 的下标写进 A 的 model（数据串窗）。队列必须随窗口走。
-// 为什么用 shared_ptr 而不是裸成员：worker 线程只持有这个 sink，不持有 FolderWindow*；
-//   窗口销毁时先置 alive=false，再 join，杜绝“回调摸到已析构对象”。
-struct PendingCopySink {
-  std::mutex mu;
-  std::vector<std::pair<uint64_t, std::wstring>> done;   // (placeholderId, finalPath)
-  bool alive = true;
-};
-
 
 class FolderWindow {
  public:
@@ -872,9 +862,12 @@ class FolderWindow {
   // 启动当前页第 n 项（键盘 1-9 / Enter 的**唯一实现**）
   bool LaunchCell(int cell, bool admin);
 
-  // 落盘钩子：数据一变就调用它把 model 写进配置（产品里接到 ConfigStore::SaveAtomic）
-  using PersistFn = std::function<void(const std::vector<b5::Item>&)>;
-  void SetPersistHook(PersistFn f) { persist_ = std::move(f); }
+  // 每次按索引重新取配置，避免 folders 扩容后持有悬空指针。保存失败时移除操作要回滚。
+  using FolderConfigFn = std::function<FolderConfig*()>;
+  using PersistFn = std::function<bool()>;
+  void SetPersistHook(FolderConfigFn folder, PersistFn save) {
+    storage_ = {std::move(folder), std::move(save)};
+  }
 
   // 右键菜单（F2）：条目 6 项，项与项序 = 设计-v6 §3 冻结清单。
   //   返回被点击的菜单项 id；-1 = 用户取消。**不在这里执行动作**（执行要 IO，交给 main/probe），
@@ -895,9 +888,17 @@ class FolderWindow {
   static int idForIndex(int index);
   // 夹具：不弹真实菜单，直接注入"用户点了哪一项"
   void InjectMenuChoiceForTest(int id) { injectedMenuChoice_ = id; }
+  // 剪贴板操作按调用传入。setData 成功后接管句柄，失败时仍由调用方释放。
+  struct ClipboardOps {
+    std::function<BOOL(HWND)> open;
+    std::function<BOOL()> empty;
+    std::function<HANDLE(UINT, HANDLE)> setData;
+    std::function<BOOL()> close;
+  };
   // 对第 cell 个条目执行菜单动作（产品与夹具**同一条路径**）
   //   返回 false = 该动作本次未执行（例如条目已失效、或不是可执行文件）
-  bool InvokeMenuItem(int cell, int id);
+  bool InvokeMenuItem(int cell, int id, uint64_t targetId = 0);
+  bool InvokeMenuItem(int cell, int id, const ClipboardOps& clipboard, uint64_t targetId = 0);
   // 上一条撤销的提示文案（§7.9.1 要求"目标已不在"时必须明说；探针按它断言）
   const std::wstring& lastUndoMessage() const { return lastUndoMessage_; }
 
@@ -930,7 +931,7 @@ class FolderWindow {
   bool InvokePanelMenuItem(int id);
   void InjectPanelMenuChoiceForTest(int id) { injectedPanelChoice_ = id; }
   // 排序（产品与夹具同一条路径）：按名称升序 / 按**进入本窗口时**的添加顺序
-  void SortModel(bool byName);
+  bool SortModel(bool byName);
   // 最近一次面板菜单动作（供 main 分派；测试断言用）
   int lastPanelMenuAction() const { return lastPanelMenuAction_; }
 
@@ -1039,7 +1040,17 @@ class FolderWindow {
   bool AcceptDropFiles(const std::vector<std::wstring>& paths, int insertionIndex);
   void SetDropHighlight(int index);
   // 后台复制完成的通知取样（**只在 UI 线程调用**）：有完成项就定稿/回滚并落盘
+  static constexpr UINT kDropReadyMessage = WM_APP + 13;
   void PumpDropCompletions();
+  // 退出时停止接收拖入，等待现有任务并定稿，必须在最后一次保存前调用。
+  void FinishDropCopies(ULONGLONG deadline = GetTickCount64() + 1500);
+  size_t UnfinishedDrops() const;
+#ifdef MF_WITH_PROBES
+  void DropProgressForTest(std::function<void(const std::atomic_bool&)> hook) {
+    copies_->OnProgressForTest(std::move(hook));
+  }
+  void BeforeDropPostForTest(std::function<void()> hook) { copies_->BeforePostForTest(std::move(hook)); }
+#endif
   int pendingDropCopies() const;
   // owned 根目录（默认 %APPDATA%\MacFolder\owned-<id>）
   static std::wstring DefaultOwnedRoot(const std::wstring& folderId);
@@ -1049,20 +1060,16 @@ class FolderWindow {
   b5::DropTarget* dropTarget() { return dropTarget_; }
 
  private:
-  // 纯 IO：复制进 owned（worker 线程安全：只读参数，不碰成员）
-  static std::wstring CopyIntoOwnedBlocking(const std::wstring& sourcePath,
-                                            const std::wstring& ownedRoot);
 
   std::vector<b5::Item> model_;
   std::wstring ownedRoot_;
-  PersistFn persist_;
+  b5::ItemStorage storage_;
   b5::UndoStack undo_;
   b5::DropTarget* dropTarget_ = nullptr;
   std::unique_ptr<b5::DropHost> dropBridge_;   // 每个窗口自己的桥（不能是全局）
-  // 拖入后台复制：队列 + 线程都由本窗口持有；Destroy 时 alive=false → join。
-  std::shared_ptr<PendingCopySink> copySink_ = std::make_shared<PendingCopySink>();
-  std::vector<std::thread> copyThreads_;
-  uint64_t nextPlaceholderId_ = 1;
+  // 拖入后台复制：每个 HWND 独立队列，FinishDropCopies 后不再接收新任务。
+  std::unique_ptr<b5::DropCopyService> copies_;
+  uint64_t nextItemId_ = 1;
   int injectedMenuChoice_ = -2;   // -2 = 未注入（走真实菜单）
   int dropIndex_ = -1;            // 当前插入位（供日志与断言）
   // ---- B7b-4a（2026-10-28）：外投影的**窗口留边距**（DIP）----
@@ -1112,7 +1119,6 @@ class FolderWindow {
   std::function<void(int)> panelMenu_;
   int injectedPanelChoice_ = -2;   // -2 = 未注入（走真实菜单）
   int lastPanelMenuAction_ = kPanelMenuNone;
-  std::vector<std::wstring> addedOrder_;   // 「排序方式 → 按添加顺序」用的原始顺序（路径快照）
 
   struct InternalDrag {
     bool active = false;
@@ -1124,25 +1130,18 @@ class FolderWindow {
 
   // 由界面产生的写动作统一走这几条（**每条都落盘 + 记撤销**，不各写一份）
   void RebuildRenderItemsFromModel();
-  void ApplyModelAndPersist(const std::wstring& why);
+  bool ApplyModelAndPersist(const std::wstring& why, std::vector<b5::Item>* previous = nullptr);
+  int FindItemId(uint64_t id) const;
   // 选中格 → 条目下标（当前页内）；越界返回 -1
   int CellToItemIndex(int cell) const;
   // 屏幕点 → 插入位（面板内）；不在面板内返回 -1
   int InsertionIndexForPoint(POINT ptScreen) const;
   // 重命名 / 移除引用的真正实现（菜单动作与夹具共用）
   std::wstring RenameTarget(int idx) const;
-  void ApplyRename(int idx, const std::wstring& newName);
-  void ApplyRemoveReference(int idx);
-  // owned 副本的"删除前备份"（同目录隐藏文件，同卷改名 = 原子）
-  //   为什么需要：直接删除之后撤销**无从恢复**（--test-undo 实测），而 §7.3 要求撤销时
-  //   "同时恢复引用与副本"。备份文件在撤销成功后即被取走，不会长期滞留。
-  std::wstring BackupOwnedCopy(const std::wstring& path);
-  bool RestoreFromBackup(const std::wstring& backup, const std::wstring& target);
+  bool ApplyRename(int idx, const std::wstring& newName);
+  bool ApplyRemoveReference(int idx);
   std::wstring lastUndoMessage_;
-  // 2026-10-25（P2）：撤销备份的生命周期。撤销栈只在内存里，进程退出后备份无法再被
-  //   使用 ⇒ Destroy 时清掉；成功恢复的一条从列表移除，避免长期占盘/被误覆盖。
-  std::vector<std::wstring> ownedBackups_;
-  uint64_t backupSeq_ = 0;
+  b5::UndoBackups backups_;
 };
 
 }  // namespace mf

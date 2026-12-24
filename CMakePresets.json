@@ -1,0 +1,38 @@
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-slim",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "MF_WITH_PROBES": "OFF"
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": { "MF_WITH_PROBES": "ON" }
+    },
+    {
+      "name": "test",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build-test"
+    },
+    {
+      "name": "experimental",
+      "inherits": "dev",
+      "binaryDir": "${sourceDir}/build-experimental",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "release", "configurePreset": "release" },
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "test", "configurePreset": "test", "targets": ["check"] },
+    { "name": "experimental", "configurePreset": "experimental" }
+  ]
+}

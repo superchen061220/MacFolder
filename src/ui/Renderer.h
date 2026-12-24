@@ -89,6 +89,9 @@ struct RenderInput {
   //   ⚠ 只影响"画在玻璃上的内容"（条目名 / 缺图标兜底 / 空态），**不影响玻璃令牌**，
   //     也不影响收起态块下方标签（它画在桌面壁纸上，与系统桌面标签同口径）。
   bool contentDark = true;
+#ifdef MF_WITH_PROBES
+  bool omitTextShadowForTest = false;  // 对照帧只关展开态文字投影
+#endif
   // ---- B4 切片 4：动画 ----
   // expandProgress：1 = 完全展开；0..1 = 展开动画中（透明度 0→1、缩放 0.92→1）。
   // 传 1 时行为与本切片之前完全一致（向后兼容）。

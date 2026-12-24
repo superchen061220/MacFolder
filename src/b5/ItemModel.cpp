@@ -146,9 +146,10 @@ void ToConfig(const std::vector<Item>& items, FolderConfig* cfg) {
   cfg->items.clear();
   cfg->items.reserve(items.size());
   for (size_t i = 0; i < items.size(); ++i) {
+    if (items[i].placeholderId) continue;
     ConfigItem c;
     c.path = items[i].path;
-    c.order = (int)i;
+    c.order = (int)cfg->items.size();
     c.display = items[i].display;
     c.icon = items[i].icon;
     cfg->items.push_back(std::move(c));
@@ -160,6 +161,7 @@ void ToConfig(const std::vector<Item>& items, FolderConfig* cfg) {
 void RefreshMissing(std::vector<Item>* items) {
   if (!items) return;
   for (auto& e : *items) {
+    if (e.placeholderId) continue;  // 源文件存在不代表后台副本已就绪
     // 2026-10-25（P2）：网络路径的 GetFileAttributes 可能阻塞数秒；UI 线程刷新
     //   面板时不能把整个窗口卡住。网络项沿用上一次状态（不做同步探测）。
     if (PathIsNetworkPathW(e.path.c_str())) continue;

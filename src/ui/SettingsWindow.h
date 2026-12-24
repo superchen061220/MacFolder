@@ -49,7 +49,10 @@ class SettingsWindow {
     ConfigStore* store = nullptr;
     // 每次改动之后回调（main 负责 SaveAtomic + 热键/自启的副作用）。
     //   `what` 是字段名，便于日志与"改即落盘"的证据。
-    std::function<void(const std::wstring& what)> onChanged;
+    //   **返回值 = 是否已成功落盘**（X-05，2026-12-22）：返回 false 时面板把内存值
+    //   **回滚**到上次成功落盘的快照并重绘 —— 失败的内存值不许继续存活，否则之后任意一次
+    //   落盘成功（移动挂件、改条目、退出保存）都会把它一并写进磁盘，与"重启后恢复原值"相反。
+    std::function<bool(const std::wstring& what)> onChanged;
     // 「打开目录」按钮（数据组）—— 依赖倒置：窗口不认识 Shell。
     std::function<void()> onOpenDataDir;
   };
@@ -128,6 +131,9 @@ class SettingsWindow {
   void ActivateRow(int row, int subX, bool commit = true);
   std::wstring SegmentText(int row) const;
   bool SetSegmentIndex(int row, int idx, bool commit = true);
+  // X-05（2026-12-22）：提交一次落盘；失败则把内存 settings 回滚到 `committed_` 并重绘。
+  //   返回落盘是否成功（调用方据此决定是否继续/记录）。
+  bool CommitOrRollback(const wchar_t* field);
 
   HWND hwnd_ = nullptr;
   HINSTANCE hInst_ = nullptr;
@@ -145,6 +151,10 @@ class SettingsWindow {
   int focusRow_ = 0;
   int changedCount_ = 0;
   bool recording_ = false;   // 热键"录制"中：下一次按键被捕获（Esc 取消）
+  // X-05：上次**成功落盘**的 settings 快照。Create 时初始化，每次提交成功后刷新；
+  //   落盘失败时用它回滚内存值（面板显示与磁盘保持一致）。
+  Settings committed_{};
+  bool hasCommitted_ = false;
 
   // D2D/DWrite（本窗口独占；与 Renderer 的工厂互不相干）
   struct Impl;

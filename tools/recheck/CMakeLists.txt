@@ -50,6 +50,7 @@ target_link_libraries(b5-test-config PRIVATE shell32 ole32 dwmapi)
 # 复用的是**产品源码本身**（src/b5/*.cpp），不另写一份 —— 断言与产品同源（KI-102 纪律）。
 # 只用 B5 的核心与 config/common，刻意不链 FolderWindow（那要 D2D/窗口，归 --test-widget）。
 add_executable(b5-test-core ${CMAKE_CURRENT_SOURCE_DIR}/b5-test-core.cpp
+  ${REPO}/src/common/Hotkey.cpp
   ${REPO}/src/b5/ItemModel.cpp
   ${REPO}/src/b5/UndoStack.cpp
   ${REPO}/src/b5/DropPolicy.cpp

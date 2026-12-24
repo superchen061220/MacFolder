@@ -255,6 +255,11 @@ bool SettingsWindow::Create(HINSTANCE hInst, Deps deps) {
   hInst_ = hInst;
   deps_ = std::move(deps);
   if (!impl_) impl_ = new Impl();
+  // X-05：建立"上次成功落盘"的快照（此刻内存值 == 磁盘值）。
+  if (deps_.store) {
+    committed_ = deps_.store->cfg.settings;
+    hasCommitted_ = true;
+  }
 
   D2D1_FACTORY_OPTIONS opts{};
   HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &opts,
@@ -341,6 +346,11 @@ void SettingsWindow::ShowAt(const RECT& anchor, const RECT& work, UINT dpi) {
   dpi_ = dpi ? dpi : 96;
   impl_->ReleaseText();   // DPI 变了，字号要按新 dpi 重建
   EndSliderDrag();        // 2026-11-01：上次隐藏时若有残留的拖动/捕获，这里兜底清掉
+  // X-05：面板每次打开都重新对齐快照（面板关闭期间磁盘/内存可能被别处改动）。
+  if (deps_.store) {
+    committed_ = deps_.store->cfg.settings;
+    hasCommitted_ = true;
+  }
   Layout();
   const RECT r = ComputeWindowRect(anchor, widthPx_, heightPx_, work);
   SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, widthPx_, heightPx_,
@@ -425,14 +435,18 @@ int SettingsWindow::ValueOf(int row) const {
 
 bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
   if (!deps_.store || row < 0 || row >= kRowCount) return false;
-  // ---- 2026-11-30（P2-C）：拖动中一律**只预览**，落盘由 `EndSliderDrag` 提交一次 ----
+  // N-07：仅正在拖动的滑块只预览。换字段时先提交滑块，避免两个字段共用一次回调。
   //   KI-284 修了 `BeginSliderDrag`/`EndSliderDrag`，但真正高频的 `WM_MOUSEMOVE` 走的是
   //   `ActivateRow(row, x)`（默认 `commit = true`）⇒ 拖动时每个整数变化都 onChanged →
   //   `ApplySettingsChange` → `Persist()`（临时文件 + ReplaceFileW + FlushFileBuffers），
   //   还会对每个 widget 重订阅抓帧/重建位移场。一次拖动最多 100 次同步落盘。
   //   ⇒ 把不变量收到唯一实现里，调用方不必"自觉"。
   //   `EndSliderDrag` 先把 `draggingRow_` 置 -1 再调本函数，语义不受影响。
-  if (draggingRow_ >= 0) commit = false;
+  if (draggingRow_ == row) {
+    commit = false;
+  } else if (draggingRow_ >= 0) {
+    EndSliderDrag();
+  }
   Settings& s = deps_.store->cfg.settings;
   bool changed = false;
   std::wstring field;
@@ -540,12 +554,55 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (fn) {
         if (changed) Log::Info(L"SettingsWindow: " + field + L" 改变 → 通知落盘");
         else Log::Info(L"SettingsWindow: " + std::wstring(fn) + L" 拖动结束 → 提交一次落盘");
-        if (deps_.onChanged) deps_.onChanged(fn);
+        // X-05：落盘失败 ⇒ 回滚内存值并重绘（不再让失败值继续存活）。
+        if (!CommitOrRollback(fn)) {
+          Paint();
+          return false;
+        }
       }
     }
     Paint();
   }
   return changed;
+}
+
+// X-05（2026-12-22）：提交落盘；失败则把内存 settings 回滚到上次成功落盘的快照。
+//   修前 `onChanged` 返回 void：落盘失败时内存里已改成新值且不回滚，面板继续显示新值，
+//   而热键/自启等外部副作用被跳过 ⇒ "面板显示"与"实际状态"不一致；更糟的是之后任意一次
+//   落盘成功（移动挂件、改条目、退出保存）都会把这个失败值一并写进磁盘，与提示里的
+//   "重启后恢复原值"正好相反。
+bool SettingsWindow::CommitOrRollback(const wchar_t* field) {
+  if (!deps_.store) return false;
+  if (!hasCommitted_) {
+    // 兜底：正常路径由 Create/ShowAt 建立快照（那时内存值 == 磁盘值）。这里若真走到，
+    //   快照取的是"已被本次改动污染"的值，回滚将是空操作 —— 记一条 Warn 便于发现。
+    Log::Warn(L"SettingsWindow: committed 快照缺失（应已由 Create/ShowAt 建立）");
+    committed_ = deps_.store->cfg.settings;
+    hasCommitted_ = true;
+  }
+  bool saved = true;
+  if (deps_.onChanged) saved = deps_.onChanged(field ? field : L"");
+  if (saved) {
+    committed_ = deps_.store->cfg.settings;   // 成功 ⇒ 快照前移
+    return true;
+  }
+  // 失败 ⇒ 内存值回滚（面板读的就是这份 cfg.settings，回滚后重绘即与磁盘一致）
+  const Settings failed = deps_.store->cfg.settings;
+  deps_.store->cfg.settings = committed_;
+  Log::Warn(L"SettingsWindow: " + std::wstring(field ? field : L"?") +
+            L" 落盘失败 → 内存值已回滚到上次成功落盘的状态");
+  // 逐字段记下被丢弃的值，便于排查（不打印整份 settings，避免噪声）
+  if (failed.theme != committed_.theme) {
+    Log::Warn(L"SettingsWindow:   丢弃 theme=" + failed.theme + L"（保持 " + committed_.theme + L"）");
+  }
+  if (failed.hotkey != committed_.hotkey) {
+    Log::Warn(L"SettingsWindow:   丢弃 hotkey=" + failed.hotkey + L"（保持 " + committed_.hotkey + L"）");
+  }
+  if (failed.autostart != committed_.autostart) {
+    Log::Warn(std::wstring(L"SettingsWindow:   丢弃 autostart=") + (failed.autostart ? L"on" : L"off") +
+              L"（保持 " + (committed_.autostart ? L"on" : L"off") + L"）");
+  }
+  return false;
 }
 
 bool SettingsWindow::SetHotkeyText(const std::wstring& text) {
@@ -557,10 +614,15 @@ bool SettingsWindow::SetHotkeyText(const std::wstring& text) {
   }
   const std::wstring canon = FormatHotkey(spec);
   if (deps_.store->cfg.settings.hotkey == canon) return false;
+  EndSliderDrag();  // 热键不经过 SetValue，也要先结束预览
   deps_.store->cfg.settings.hotkey = canon;
   ++changedCount_;
   Log::Info(L"SettingsWindow: hotkey 改变 → " + canon + L"（通知落盘 + 重新注册）");
-  if (deps_.onChanged) deps_.onChanged(L"hotkey");
+  // X-05：落盘失败 ⇒ 回滚内存值（热键从未注册，面板也不得显示新值）。
+  if (!CommitOrRollback(L"hotkey")) {
+    Paint();
+    return false;
+  }
   Paint();
   return true;
 }
@@ -656,6 +718,7 @@ bool SettingsWindow::ClickAt(POINT ptClient) {
 }
 
 void SettingsWindow::BeginSliderDrag(int row, int xClient) {
+  if (draggingRow_ != row) EndSliderDrag();
   draggingRow_ = row;
   SetCapture(hwnd_);
   // 拖动第一帧只预览（commit=false）：落盘统一在 EndSliderDrag 提交一次
@@ -709,6 +772,7 @@ bool SettingsWindow::HandleKeyDown(UINT vk) {
       Hide();
       return true;
     case VK_TAB:
+      EndSliderDrag();
       focusRow_ = (focusRow_ + (GetKeyState(VK_SHIFT) & 0x8000 ? kRowCount - 1 : 1)) % kRowCount;
       Paint();
       return true;

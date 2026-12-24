@@ -87,7 +87,7 @@ int RunTestCrash(const std::wstring& outDir, bool injectBreak = false);
 int RunTestCrashDump(const std::wstring& outDir);
 
 // --save-loop=<目录>：A5 的子进程模式（无限原子写，等父进程强杀）。
-int RunSaveLoop(const std::wstring& dir);
+int RunSaveLoop(const std::wstring& dir, const std::wstring& readyEvent, bool delayedStart);
 
 // ---- B6b（设置面板 · M3d）----
 // --test-settings=<目录>：A24 的机器可判部分 ——

@@ -7,10 +7,10 @@
 //   在一个文件里就能通读。
 //
 // 三条纪律（B5 的核心约束，后面每个函数都照它写）：
-//   ① **改条目表只有两条出口**：ApplyModelAndPersist()（变了就落盘）与 undo_.Push()（变了就记撤销）。
+//   ① 通常由 ApplyModelAndPersist() 落盘。移除引用涉及文件改名，先提交配置再改模型和文件。
 //      不允许"改了界面但忘了落盘"（A11/A15 的"落盘正确"就是靠这条）。
 //   ② **线程不碰窗口状态**：复制在别的线程做，但**只往队列里放结果**；
-//      UI 线程在 WM_TIMER / 显式驱动时取结果。B5 第一版让 worker 直接改 model_，是错的。
+//      UI 线程收到完成消息或退出前统一取结果。
 //   ③ **effect 只认目标回报**（§7.9.1 第 1 条），不按我们的意图推断。
 
 #include <shlobj_core.h>
@@ -19,14 +19,13 @@
 #include <strsafe.h>
 
 #include <algorithm>
-#include <mutex>
-#include <thread>
 
 #include "common/Log.h"
 #include "common/Util.h"
 #include "ui/FolderWindow.h"
 
 namespace mf {
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -54,18 +53,6 @@ class FolderDropBridge final : public b5::DropHost {
 //   旧实现 g_bridgeForWindow 在第二个文件夹注册时被覆盖，销毁任意窗口又会 delete
 //   最后一个窗口的桥 —— 多文件夹下是 UAF + 泄漏。见 known-issues/本轮审查。
 
-// 后台复制的完成通知队列：每个窗口一个 sink（shared_ptr），worker 只持有 sink，
-// **不持有 FolderWindow***。窗口销毁时先置 alive=false 再 join，避免回调摸到已析构对象。
-using CopySink = PendingCopySink;
-
-void PostCopyResult(const std::shared_ptr<CopySink>& sink, uint64_t placeholderId,
-                    const std::wstring& finalPath) {
-  if (!sink) return;
-  std::lock_guard<std::mutex> lk(sink->mu);
-  if (!sink->alive) return;
-  sink->done.emplace_back(placeholderId, finalPath);
-}
-
 // "是不是可执行文件"：只按后缀判（不查盘，避免 IO 时序影响判定）
 bool LooksExecutable(const std::wstring& path) {
   const size_t dot = path.find_last_of(L'.');
@@ -81,12 +68,9 @@ bool LooksExecutable(const std::wstring& path) {
 // ===========================================================================
 void FolderWindow::SetModel(std::vector<b5::Item> items, const std::wstring& ownedRoot) {
   model_ = std::move(items);
+  // 启动时以载入顺序为基线，后续拖入按接收次序继续编号。复制改路径不改编号。
+  for (auto& item : model_) item.itemId = nextItemId_++;
   ownedRoot_ = ownedRoot;
-  // B6：「排序方式 → 按添加顺序」要有"添加顺序"可回退。这里记一份**路径快照**，
-  //   不依赖 item 的其它字段（重命名不该打乱它）。
-  addedOrder_.clear();
-  addedOrder_.reserve(model_.size());
-  for (const auto& m : model_) addedOrder_.push_back(m.path);
   b5::RefreshMissing(&model_);   // A7：目标已丢失的条目标灰显
   RebuildRenderItemsFromModel();
   RelayoutAndRedraw();
@@ -106,17 +90,25 @@ void FolderWindow::RebuildRenderItemsFromModel() {
   SetItems(std::move(view));
 }
 
-void FolderWindow::ApplyModelAndPersist(const std::wstring& why) {
-  RebuildRenderItemsFromModel();
-  if (persist_) {
-    persist_(model_);
-    Log::Info(L"B5 落盘: " + why + L"（" + std::to_wstring(model_.size()) + L" 个条目）");
-  } else {
-    // 没装落盘钩子通常意味着在探针里跑；仍记一条，避免"以为存了其实没存"
-    Log::Warn(L"B5 未装落盘钩子，本条改动只存在于内存: " + why);
+// 可回滚的操作传入旧模型。文件已移动或复制时保留新配置，供下次保存重试。
+bool FolderWindow::ApplyModelAndPersist(const std::wstring& why, std::vector<b5::Item>* previous) {
+  using Failure = b5::ItemStorage::Failure;
+  const bool saved = storage_.Commit(model_, previous ? Failure::Rollback : Failure::RetryLater);
+  if (!saved) {
+    if (previous) model_ = std::move(*previous);
+    Log::Error(L"B5 落盘失败: " + why);
+    ShowFeedback(previous ? L"保存失败，操作已撤销" : L"文件已变更，配置未保存，将在下次保存时重试",
+                 rect(), kFeedbackHoldFailMs);
   }
+  RebuildRenderItemsFromModel();
+  return saved;
 }
 
+int FolderWindow::FindItemId(uint64_t id) const {
+  for (size_t i = 0; i < model_.size(); ++i)
+    if (model_[i].itemId == id) return (int)i;
+  return -1;
+}
 int FolderWindow::CellToItemIndex(int cell) const {
   if (cell < 0) return -1;
   // ⚠⚠ 2026-11-01 修复（第 2 页起整体错位）：`layout_.itemsOnPage` 是**本页实际条目数**
@@ -179,7 +171,7 @@ void FolderWindow::SetDropHighlight(int index) {
 }
 
 bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int insertionIndex) {
-  if (paths.empty()) return false;
+  if (paths.empty() || !copies_) return false;
   std::vector<std::wstring> accepted;
   accepted.reserve(paths.size());
   for (const auto& p : paths) {
@@ -231,7 +223,8 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
     ph.path = p;           // 占位期间先指向源，图标能立刻出来
     ph.sourcePath = p;
     ph.missing = true;     // 占位：复制完成前不解锁"移除引用"的删文件逻辑
-    ph.placeholderId = nextPlaceholderId_++;
+    ph.itemId = nextItemId_++;
+    ph.placeholderId = ph.itemId;
     const uint64_t id = ph.placeholderId;
     int dest = at;
     if (dest > (int)model_.size()) dest = (int)model_.size();
@@ -239,116 +232,41 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
     placeholderIds.push_back(id);
     ++at;
   }
-  ApplyModelAndPersist(L"拖入占位条目");
+  RebuildRenderItemsFromModel();
 
-  // 后台复制：worker 只做文件 IO + 往**本窗口的** sink 里放结果，不碰任何窗口状态。
-  //   线程捕获的是 shared_ptr sink（不是 this）；Destroy 会 alive=false + join。
-  const std::wstring ownedRoot = ownedRoot_;
-  const auto sink = copySink_;
-  try {
-    copyThreads_.emplace_back([accepted, placeholderIds, ownedRoot, sink]() {
-      for (size_t i = 0; i < accepted.size() && i < placeholderIds.size(); ++i) {
-        const std::wstring& src = accepted[i];
-        const b5::IngestAction act = b5::DecideIngest(src, false, false);
-        if (act != b5::IngestAction::CopyIntoOwned) {
-          // .exe：不复制实体，直接定稿（worker 只投递结果，定稿仍在 UI 线程做）
-          PostCopyResult(sink, placeholderIds[i], src);
-          continue;
-        }
-        PostCopyResult(sink, placeholderIds[i], FolderWindow::CopyIntoOwnedBlocking(src, ownedRoot));
-      }
+  if (!copies_ || !copies_->Start(accepted, placeholderIds, ownedRoot_)) {
+    std::erase_if(model_, [&](const b5::Item& item) {
+      return item.placeholderId && std::find(placeholderIds.begin(), placeholderIds.end(),
+                                             item.placeholderId) != placeholderIds.end();
     });
-  } catch (...) {
-    // 线程建不起来：占位已经入表，保留并让用户在下次启动时看到（比静默丢条目好）
-    Log::Error(L"B5 拖入：后台复制线程创建失败，占位条目保留");
+    RebuildRenderItemsFromModel();
+    Log::Error(L"B5 拖入：后台复制线程创建失败");
+    ShowFeedback(L"无法启动复制，请重新拖入", rect(), kFeedbackHoldFailMs);
     return false;
   }
   return true;
 }
 
-// 纯 IO：复制进 owned。**不读也不写任何成员**（只拿参数），可以由 worker 线程安全调用。
-std::wstring FolderWindow::CopyIntoOwnedBlocking(const std::wstring& sourcePath,
-                                                 const std::wstring& ownedRoot) {
-  SHCreateDirectoryExW(nullptr, ownedRoot.c_str(), nullptr);
-  // 先把目录里现有的名字收一遍（一次枚举，比"逐个试 1-、2-、3-"干净，也不会在并发时反复改集合）
-  std::vector<std::wstring> taken;
-  const std::wstring pattern = ownedRoot + L"\\*";
-  WIN32_FIND_DATAW fd{};
-  HANDLE h = FindFirstFileW(pattern.c_str(), &fd);
-  if (h != INVALID_HANDLE_VALUE) {
-    do {
-      taken.push_back(ownedRoot + L"\\" + fd.cFileName);
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+size_t FolderWindow::UnfinishedDrops() const {
+  return std::count_if(model_.begin(), model_.end(), [](const auto& it) { return it.placeholderId != 0; });
+}
+
+void FolderWindow::FinishDropCopies(ULONGLONG deadline) {
+  auto copies = std::move(copies_);
+  if (!copies) return;
+  if (copies->Finish(deadline, model_, ownedRoot_)) ApplyModelAndPersist(L"拖入完成");
+  if (std::erase_if(model_, [](const auto& item) { return item.placeholderId != 0; })) {
+    Log::Warn(L"B5 退出取消未完成的导入，保留源文件");
+    RebuildRenderItemsFromModel();
   }
-  const std::wstring cand = b5::PlanOwnedCopyPath(ownedRoot, sourcePath, taken);
-  if (cand.empty()) return std::wstring();
-  if (!CopyFileW(sourcePath.c_str(), cand.c_str(), TRUE)) {   // bFailIfExists=TRUE：绝不覆盖
-    Log::Error(std::wstring(L"B5 复制进 owned 失败: ") + LastErrorText() + L"  src=" + sourcePath);
-    return std::wstring();
-  }
-  Log::Info(L"B5 已复制进 owned: " + cand);
-  return cand;
 }
 
 void FolderWindow::PumpDropCompletions() {
-  // 2026-10-25（P2 收尾）：把已经结束的复制线程 join 掉并移除，避免长期运行/多次拖入
-  //   累积线程句柄（线程对象 joinable 不会自动释放 OS 句柄）。
-  for (auto it = copyThreads_.begin(); it != copyThreads_.end();) {
-    if (it->joinable() &&
-        WaitForSingleObject((HANDLE)it->native_handle(), 0) == WAIT_OBJECT_0) {
-      it->join();
-      it = copyThreads_.erase(it);
-    } else {
-      ++it;
-    }
-  }
-  std::vector<std::pair<uint64_t, std::wstring>> done;
-  {
-    const auto sink = copySink_;
-    if (!sink) return;
-    std::lock_guard<std::mutex> lk(sink->mu);
-    if (sink->done.empty()) return;
-    done.swap(sink->done);
-  }
-  bool changed = false;
-  for (const auto& r : done) {
-    // 用稳定占位 id 找条目，**绝不用下标**：复制期间删除/排序会让下标漂移。
-    int idx = -1;
-    for (size_t i = 0; i < model_.size(); ++i) {
-      if (model_[i].placeholderId == r.first) {
-        idx = (int)i;
-        break;
-      }
-    }
-    if (idx < 0) {
-      // 用户已在复制完成前删掉占位：结果没有归属，记日志并丢弃（文件仍在 owned 目录，可手动清理）
-      Log::Info(L"B5 拖入完成但占位已不存在，丢弃结果: " + r.second);
-      continue;
-    }
-    if (r.second.empty()) {
-      Log::Error(L"B5 拖入失败，移除占位: " + model_[(size_t)idx].sourcePath);
-      model_.erase(model_.begin() + idx);
-      changed = true;
-      continue;
-    }
-    auto& it = model_[(size_t)idx];
-    it.path = r.second;
-    it.ownedCopy = b5::IsUnderRoot(r.second, ownedRoot_);
-    it.origin = it.ownedCopy ? b5::ItemOrigin::OwnedCopy : b5::ItemOrigin::External;
-    it.missing = false;
-    it.placeholderId = 0;
-    changed = true;
-    Log::Info(L"B5 拖入完成: " + r.second);
-  }
-  if (changed) ApplyModelAndPersist(L"拖入完成");
+  if (copies_ && copies_->Drain(model_, ownedRoot_)) ApplyModelAndPersist(L"拖入完成");
 }
 
 int FolderWindow::pendingDropCopies() const {
-  const auto sink = copySink_;
-  if (!sink) return 0;
-  std::lock_guard<std::mutex> lk(sink->mu);
-  return (int)sink->done.size();
+  return copies_ ? copies_->Pending() : 0;
 }
 
 bool FolderWindow::RegisterDropTarget(std::wstring* err) {
@@ -450,8 +368,9 @@ std::wstring FolderWindow::RenameTarget(int idx) const {
   return base + L"(已重命名)";
 }
 
-void FolderWindow::ApplyRename(int idx, const std::wstring& newName) {
-  if (idx < 0 || idx >= (int)model_.size()) return;
+bool FolderWindow::ApplyRename(int idx, const std::wstring& newName) {
+  if (idx < 0 || idx >= (int)model_.size() || model_[idx].placeholderId) return false;
+  auto previous = model_;
   b5::RenameRecord rec;
   rec.before.item = model_[(size_t)idx];
   rec.before.index = idx;
@@ -461,79 +380,43 @@ void FolderWindow::ApplyRename(int idx, const std::wstring& newName) {
   ur.kind = b5::UndoKind::Rename;
   ur.rename = std::move(rec);
   ur.label = L"重命名";
+  if (!ApplyModelAndPersist(L"重命名 → " + newName, &previous)) return false;
   undo_.Push(std::move(ur));
-  ApplyModelAndPersist(L"重命名 → " + newName);
+  return true;
 }
 
-void FolderWindow::ApplyRemoveReference(int idx) {
-  if (idx < 0 || idx >= (int)model_.size()) return;
+bool FolderWindow::ApplyRemoveReference(int idx) {
+  if (idx < 0 || idx >= (int)model_.size()) return false;
   b5::RemoveRecord rec;
   rec.removed.item = model_[(size_t)idx];
   rec.removed.index = idx;
-  // §7.3：移除引用**连带删除 owned 副本**（否则 owned 目录会积累孤儿文件）。
-  //   只删**我们自己的**副本；指向系统/用户文件的条目（.exe、非 owned 路径）只删引用。
-  //
-  // ⚠⚠ 实测修正（--test-undo 第一版抓到）：这里原先用 DeleteFileW 直接删，
-  //   于是撤销时**没有任何东西可以恢复** —— 产品只能提示"副本已不在，请重新拖入"，
-  //   而 §7.3 明文要求"撤销时**同时恢复引用与副本**"。
-  //   现在改为**移入回收站**（SHFileOperation + FOF_ALLOWUNDO）：用户从回收站可还原，
-  //   撤销也能按原路径取回 —— 这才是"可撤销"的实际含义。
+  // N-02：先保存候选列表。失败时还原内存配置，否则退出保存会再次提交这次移除。
+  // 模型、撤销栈和文件此时均未改动，不需要依赖可能再度失败的文件改名来回滚。
+  auto next = model_;
+  next.erase(next.begin() + idx);
+  if (!storage_.Commit(next, b5::ItemStorage::Failure::Rollback)) {
+    Log::Error(L"B5 移除引用失败：配置未保存，条目和文件保持原样");
+    return false;
+  }
+  // §7.3：只移动我们管理的副本，外部文件只删引用。
   if (model_[(size_t)idx].ownedCopy && b5::IsUnderRoot(model_[(size_t)idx].path, ownedRoot_)) {
     rec.ownedCopyPath = model_[(size_t)idx].path;
-    // 先建同目录隐藏备份（同卷改名，原子且不碰用户回收站），再删原文件 —— 撤销时从备份取回
-    rec.ownedBackupPath = BackupOwnedCopy(rec.ownedCopyPath);
+    // 同目录改名，撤销时可直接移回。
+    rec.ownedBackupPath = backups_.Backup(rec.ownedCopyPath);
     rec.ownedDeleted = !rec.ownedBackupPath.empty();
     if (!rec.ownedDeleted) {
       Log::Warn(std::wstring(L"B5 移除引用：未能为 owned 副本建立备份，本次只删引用: ") +
                 LastErrorText() + L"  " + rec.ownedCopyPath);
     }
   }
-  model_.erase(model_.begin() + idx);
+  model_ = std::move(next);
   b5::UndoRecord ur;
   ur.kind = b5::UndoKind::Remove;
   ur.remove = std::move(rec);
   ur.label = L"移除引用";
   undo_.Push(std::move(ur));
-  ApplyModelAndPersist(L"移除引用");
-}
-
-// 把文件从备份还原到指定路径。
-bool FolderWindow::RestoreFromBackup(const std::wstring& backup, const std::wstring& target) {
-  if (backup.empty() || target.empty()) return false;
-  if (GetFileAttributesW(backup.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    Log::Warn(L"B5 撤销：备份文件已不存在: " + backup);
-    return false;
-  }
-  // 2026-10-25（P2）：目标已存在时**不要**覆盖。用户可能在移除后重新拖入同名文件；
-  //   用 REPLACE_EXISTING 会把新文件静默删掉（数据丢失）。宁可不恢复并报错。
-  if (GetFileAttributesW(target.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    Log::Error(L"B5 撤销：目标路径已被占用，拒绝覆盖: " + target);
-    return false;
-  }
-  if (!MoveFileExW(backup.c_str(), target.c_str(), 0)) {
-    Log::Warn(std::wstring(L"B5 从备份恢复失败: ") + LastErrorText());
-    return false;
-  }
-  ownedBackups_.erase(std::remove(ownedBackups_.begin(), ownedBackups_.end(), backup),
-                      ownedBackups_.end());
-  Log::Info(L"B5 已从备份恢复 owned 副本: " + target);
+  RebuildRenderItemsFromModel();
   return true;
-}
-
-std::wstring FolderWindow::BackupOwnedCopy(const std::wstring& path) {
-  // 备份名：<同目录>\.<文件名>.b5bak-<pid>-<seq>（同目录 ⇒ 同一卷 ⇒ 移动是改名，不需要拷贝）
-  const size_t slash = path.find_last_of(L'\\');
-  const std::wstring dir = (slash == std::wstring::npos) ? std::wstring() : path.substr(0, slash + 1);
-  const std::wstring leaf = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
-  const std::wstring bak = dir + L"." + leaf + L".b5bak-" + std::to_wstring(GetCurrentProcessId()) +
-                           L"-" + std::to_wstring(backupSeq_++);
-  if (!MoveFileExW(path.c_str(), bak.c_str(), 0)) {   // 0 = 不覆盖既有备份
-    Log::Warn(std::wstring(L"B5 建立 owned 备份失败: ") + LastErrorText());
-    return std::wstring();
-  }
-  ownedBackups_.push_back(bak);
-  Log::Info(L"B5 owned 副本已备份（撤销可恢复）: " + bak);
-  return bak;
 }
 
 
@@ -549,7 +432,7 @@ bool FolderWindow::Undo() {
   b5::UndoPlan plan;
   switch (rec.kind) {
     case b5::UndoKind::Reorder:
-      plan = b5::PlanReorderUndo(rec.reorder);
+      plan = b5::PlanReorderUndo(rec.reorder, model_);
       break;
     case b5::UndoKind::Rename:
       plan = b5::PlanRenameUndo(rec.rename, model_);
@@ -580,7 +463,7 @@ bool FolderWindow::Undo() {
 
   // 先做文件动作（失败就不弹栈，用户还能再试 —— 见 UndoStack::Peek 的注释）
   bool fileOk = true;
-  bool copyRestoreFailed = false;   // P2-C：备份恢复失败 ⇒ 降级为"只还原条目"
+  bool backupMissing = false;
   if (plan.deleteDestFile && !rec.dragOut.destPath.empty()) {
     // 目标那一份是我们拖出去的副本/链接：删掉它。删不掉（被占用）就**不弹栈**。
     fileOk = DeleteFileW(rec.dragOut.destPath.c_str()) != FALSE;
@@ -591,44 +474,25 @@ bool FolderWindow::Undo() {
                          MOVEFILE_REPLACE_EXISTING) != FALSE;
     if (!fileOk) Log::Warn(std::wstring(L"B5 撤销拖出：搬回失败 ") + LastErrorText());
   }
-  if (fileOk && plan.restoreOwnedCopy && !plan.restoreCopyFrom.empty()) {
-    // §7.3：撤销"移除引用"要**同时**把 owned 副本恢复回来（从删除前建的备份）
-    // ---- X-04（2026-12-21）：原路径被**别的文件**占用时不得降级还原成"健康旧条目" ----
-    //   场景：移除 owned 条目后，用户又拖入同名文件；PlanOwnedCopyPath 看到原路径已空，
-    //   合法地把新文件放到 owned\doc.txt。此时撤销「移除引用」：
-    //   RestoreFromBackup 会按 KI-223 的防覆盖规则拒绝覆盖（正确），但 P2-C 的降级分支
-    //   仍把旧条目放回模型（path 仍是 owned\doc.txt）—— RefreshMissing 只看"路径存在" ⇒
-    //   missing=false ⇒ 旧条目以健康外观回归，点开却是新文件的内容（实测 NEW-CONTENT），
-    //   旧内容只剩隐藏备份。这里在调用前先判目标是否被占用：占用属于"文件动作失败、
-    //   可重试"，不应用 itemsAfter、不弹撤销栈，备份与记录都保留。
-    if (!plan.restoreCopyTo.empty() &&
-        GetFileAttributesW(plan.restoreCopyTo.c_str()) != INVALID_FILE_ATTRIBUTES) {
-      const std::wstring msg =
-          L"撤销未完成：原路径已被占用，旧副本仍保存在备份中；请移走占用文件后重试";
-      Log::Error(L"B5 撤销：" + msg + L"（目标 " + plan.restoreCopyTo + L"，备份 " +
-                 plan.restoreCopyFrom + L"）");
-      lastUndoMessage_ = msg;
+  if (fileOk && plan.restoreOwnedCopy) {
+    const auto result = backups_.Restore(plan.restoreCopyFrom, plan.restoreCopyTo);
+    if (result == b5::UndoBackups::RestoreResult::Retry) {
+      lastUndoMessage_ = GetFileAttributesW(plan.restoreCopyTo.c_str()) != INVALID_FILE_ATTRIBUTES
+                             ? L"撤销未完成：原路径已被占用，请移走占用文件后重试"
+                             : L"撤销未完成，请解除文件占用或检查权限后重试";
+      ShowFeedback(lastUndoMessage_, rect(), kFeedbackHoldFailMs);
       return false;
     }
-    fileOk = RestoreFromBackup(plan.restoreCopyFrom, plan.restoreCopyTo);
-    if (!fileOk) {
-      // 2026-11-30（P2-C）：备份恢复失败**不等于**整条撤销失败。旧写法有两个毛病：
-      //   ① 日志写着"条目仍会还原"，实际却在这里 return 掉、条目也没回来 —— 最坏情况
-      //      是「条目消失 + 文件没回来」，与日志承诺正好相反；
-      //   ② 与 PlanRemoveUndo 的 NeedFile 分支（"条目回来、文件需重新拖入"）语义冲突。
-      //   现在降级为 NeedFile 语义：条目照常还原，只是文件要用户重新拖入。
-      //   ⚠ 只在目标路径空闲时降级（典型：备份被外部删除）；目标被别的文件占用已在上方提前
-      //     返回，绝不把旧条目指向占用者的文件（X-04）。
-      copyRestoreFailed = true;
-      Log::Warn(L"B5 撤销：owned 副本恢复失败 —— 降级为只还原条目引用（文件需重新拖入）");
-    }
+    backupMissing = result == b5::UndoBackups::RestoreResult::Missing;
+    if (backupMissing) Log::Warn(L"B5 撤销：备份已丢失，只恢复条目引用");
   }
-  if (!fileOk && !copyRestoreFailed) {
+  if (!fileOk) {
     Log::Error(L"B5 撤销：文件动作失败，本轮不弹栈（可重试）");
     return false;
   }
 
   // 再应用条目表
+  auto previous = std::move(model_);
   model_ = std::move(plan.itemsAfter);
   // 2026-10-28（P0-1）：撤销把条目**加回来**之后必须重新探一次"文件还在不在"。
   //   为什么：撤销「拖出（移动）」时 `DoDragDrop` 不回报落点 ⇒ `destPath` 恒空
@@ -636,12 +500,17 @@ bool FolderWindow::Undo() {
   //   `missing=false` 的"健康"外观回来，点它启动失败、且只在日志里留一行。
   //   `RefreshMissing` 内部对网络路径不做同步探测，代价可控（≤9×GetFileAttributes）。
   b5::RefreshMissing(&model_);
-  undo_.CommitPop();
-  ApplyModelAndPersist(std::wstring(L"撤销") + b5::UndoKindName(rec.kind));
+  const bool fileChanged = plan.deleteDestFile || plan.moveDestBack || (plan.restoreOwnedCopy && !backupMissing);
+  const bool saved = ApplyModelAndPersist(std::wstring(L"撤销") + b5::UndoKindName(rec.kind),
+                                          fileChanged ? nullptr : &previous);
+  if (saved || fileChanged) undo_.CommitPop();
+  if (!saved) {
+    lastUndoMessage_ = fileChanged ? L"文件已恢复，配置未保存" : L"保存失败，请重试撤销";
+    return false;
+  }
   // P2-C：提示文案必须与真实结果一致（旧写法在这里仍然报"恢复条目与 owned 副本"）
   const std::wstring undoMsg =
-      copyRestoreFailed ? L"已撤销：条目已恢复，但 owned 副本恢复失败，请重新拖入该文件"
-                        : plan.message;
+      backupMissing ? L"已撤销：条目已恢复，但副本已丢失，请重新拖入该文件" : plan.message;
   Log::Info(L"B5 撤销完成: " + undoMsg);
   lastUndoMessage_ = undoMsg;
   return true;
@@ -676,6 +545,8 @@ bool FolderWindow::StartDragOut(int cell) {
 
   // §7.9.1 第 3 条：move ⇒ 条目**同步移除**；copy/link ⇒ 条目与 owned 副本都保留
   if (b5::ShouldRemoveItemAfterDragOut(eff)) {
+    const int current = FindItemId(it.itemId);
+    if (current < 0) return false;
     b5::DragOutRecord rec;
     rec.itemPath = it.path;
     rec.ownedCopyPath = it.ownedCopy ? it.path : std::wstring();
@@ -684,14 +555,14 @@ bool FolderWindow::StartDragOut(int cell) {
     rec.effect = eff;
     rec.itemRemoved = true;
     rec.removed.item = it;
-    rec.removed.index = idx;
-    model_.erase(model_.begin() + idx);
+    rec.removed.index = current;
+    model_.erase(model_.begin() + current);
     b5::UndoRecord ur;
     ur.kind = b5::UndoKind::DragOut;
     ur.dragOut = std::move(rec);
     ur.label = L"拖出（移动）";
     undo_.Push(std::move(ur));
-    ApplyModelAndPersist(L"拖出移动 → 条目同步移除");
+    return ApplyModelAndPersist(L"拖出移动 → 条目同步移除");
   } else {
     // copy/link：什么都不改（条目保留、owned 副本保留）。
     //
@@ -775,30 +646,21 @@ bool FolderWindow::CommitInternalDrag(POINT ptScreen) {
     return false;
   }
 
-  // 记撤销：操作前的完整顺序（逐项快照，撤销时**逐项**还原）
-  b5::ReorderRecord rec;
-  for (size_t i = 0; i < model_.size(); ++i) {
-    b5::ItemSnapshot s;
-    s.item = model_[i];
-    s.index = (int)i;
-    rec.before.push_back(s);
-  }
-  model_ = b5::MoveItem(model_, from, toGlobal);
-  if (model_.size() != rec.before.size()) {
+  auto reordered = b5::MoveItem(model_, from, toGlobal);
+  if (reordered.size() != model_.size()) {
     // 不该发生；真发生了宁可回滚也不要把条目弄丢（A11「零丢失」）
     Log::Error(L"B5 内部拖动：重排后条目数变化，已回滚");
-    model_.clear();
-    for (const auto& s : rec.before) model_.push_back(s.item);
     RebuildRenderItemsFromModel();
     return false;
   }
   b5::UndoRecord ur;
   ur.kind = b5::UndoKind::Reorder;
-  ur.reorder = std::move(rec);
+  ur.reorder = b5::CaptureOrder(model_);
+  auto previous = std::move(model_);
+  model_ = std::move(reordered);
   ur.label = L"排序";
+  if (!ApplyModelAndPersist(L"内部排序", &previous)) return false;
   undo_.Push(std::move(ur));
-
-  ApplyModelAndPersist(L"内部排序 " + std::to_wstring(from) + L" → " + std::to_wstring(toGlobal));
   return true;
 }
 
@@ -838,6 +700,8 @@ int FolderWindow::ShowItemMenu(int cell) {
     if (itemMissing) {
       enabled = (idForIndex((int)i) == kMenuRemoveRef) || (idForIndex((int)i) == kMenuProperties);
     }
+    if (hasModelItem && model_[menuIdx].placeholderId && idForIndex((int)i) == kMenuRemoveRef)
+      enabled = false;
     AppendMenuW(menu, MF_STRING | (enabled ? MF_ENABLED : MF_GRAYED), (UINT_PTR)idForIndex((int)i),
                 labels[i].c_str());
   }
@@ -856,8 +720,13 @@ int FolderWindow::idForIndex(int i) {
   return kMenuRename + i;
 }
 
-bool FolderWindow::InvokeMenuItem(int cell, int id) {
-  const int idx = CellToItemIndex(cell);
+bool FolderWindow::InvokeMenuItem(int cell, int id, uint64_t targetId) {
+  static const ClipboardOps systemClipboard{OpenClipboard, EmptyClipboard, SetClipboardData, CloseClipboard};
+  return InvokeMenuItem(cell, id, systemClipboard, targetId);
+}
+
+bool FolderWindow::InvokeMenuItem(int cell, int id, const ClipboardOps& clipboard, uint64_t targetId) {
+  const int idx = targetId ? FindItemId(targetId) : CellToItemIndex(cell);
   if (id == kMenuNone) return false;
   if (idx < 0) {
     Log::Warn(L"B5 菜单动作：条目下标无效");
@@ -893,21 +762,39 @@ bool FolderWindow::InvokeMenuItem(int cell, int id) {
       return true;
     }
     case kMenuCopyPath: {
-      if (!OpenClipboard(hwnd_)) return false;
-      EmptyClipboard();
+      // 逐调用检查返回值（X-06）：剪贴板被占用 / 分配失败 / SetClipboardData 失败都要如实报失败。
+      //   SetClipboardData 失败时内存所有权仍归调用方 ⇒ 必须 GlobalFree，否则泄漏一个 HGLOBAL。
+      if (!clipboard.open(hwnd_)) {
+        Log::Warn(L"B5 复制路径：打开剪贴板失败（可能被其他进程占用）: " + before.path);
+        return false;
+      }
+      if (!clipboard.empty()) {
+        // 不中止：后续 SetClipboardData 仍会覆盖 CF_UNICODETEXT，只是其他格式的旧内容会残留。
+        Log::Warn(L"B5 复制路径：EmptyClipboard 失败，继续写入: " + mf::LastErrorText());
+      }
       const size_t bytes = (before.path.size() + 1) * sizeof(wchar_t);
       HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, bytes);
-      if (g) {
+      bool copied = false;
+      if (!g) {
+        Log::Warn(L"B5 复制路径：GlobalAlloc 失败: " + mf::LastErrorText());
+      } else {
         auto* p = (wchar_t*)GlobalLock(g);
-        if (p) {
+        if (!p) {
+          Log::Warn(L"B5 复制路径：GlobalLock 失败: " + mf::LastErrorText());
+          GlobalFree(g);
+        } else {
           memcpy(p, before.path.c_str(), bytes);
           GlobalUnlock(g);
-          SetClipboardData(CF_UNICODETEXT, g);
-        } else {
-          GlobalFree(g);
+          if (clipboard.setData(CF_UNICODETEXT, g)) {
+            copied = true;   // 成功后所有权移交系统，**不得**再 GlobalFree
+          } else {
+            Log::Warn(L"B5 复制路径：SetClipboardData 失败: " + mf::LastErrorText());
+            GlobalFree(g);   // 失败 ⇒ 所有权仍归我们
+          }
         }
       }
-      CloseClipboard();
+      clipboard.close();
+      if (!copied) return false;
       Log::Info(L"B5 复制路径: " + before.path);
       return true;
     }
@@ -937,11 +824,14 @@ bool FolderWindow::InvokeMenuItem(int cell, int id) {
     case kMenuRename: {
       // 重命名 = 只改显示名（不碰实体文件；D16 不含破坏性文件操作）
       //   走"注入即用"的夹具入口，另见 b5-test-core 对它目录/顺序的断言
-      ApplyRename(idx, RenameTarget(idx));
-      return true;
+      return ApplyRename(idx, RenameTarget(idx));
     }
     case kMenuRemoveRef: {
-      ApplyRemoveReference(idx);
+      if (before.placeholderId) return false;
+      if (!ApplyRemoveReference(idx)) {
+        ShowFeedback(L"保存失败，条目未移除", rect(), kFeedbackHoldFailMs);
+        return false;
+      }
       return true;
     }
     default:
@@ -1049,17 +939,12 @@ int FolderWindow::ShowPanelMenu() {
   return cmd == 0 ? kPanelMenuNone : cmd;
 }
 
-void FolderWindow::SortModel(bool byName) {
-  if (model_.empty()) return;
+bool FolderWindow::SortModel(bool byName) {
+  if (model_.empty()) return true;
+  auto previous = model_;
 
   // 记撤销：排序也是一次重排（A14 的"逐步还原"不能因为换了个入口就断链）
-  b5::ReorderRecord rec;
-  for (size_t i = 0; i < model_.size(); ++i) {
-    b5::ItemSnapshot s;
-    s.item = model_[i];
-    s.index = (int)i;
-    rec.before.push_back(s);
-  }
+  auto rec = b5::CaptureOrder(model_);
 
   if (byName) {
     std::stable_sort(model_.begin(), model_.end(), [](const b5::Item& a, const b5::Item& b) {
@@ -1070,25 +955,20 @@ void FolderWindow::SortModel(bool byName) {
       return an < bn;
     });
   } else {
-    // 按添加顺序 = 进入窗口时的路径快照；后加入的条目（不在快照里）稳定排在末尾
-    auto rank = [this](const std::wstring& path) {
-      for (size_t i = 0; i < addedOrder_.size(); ++i) {
-        if (addedOrder_[i] == path) return (int)i;
-      }
-      return (int)addedOrder_.size() + 1000;
-    };
-    std::stable_sort(model_.begin(), model_.end(), [&rank](const b5::Item& a, const b5::Item& b) {
-      return rank(a.path) < rank(b.path);
+    // N-06：新条目的加入次序在创建占位时已确定，与路径、插入位置和完成顺序无关。
+    std::sort(model_.begin(), model_.end(), [](const b5::Item& a, const b5::Item& b) {
+      return a.itemId < b.itemId;
     });
   }
 
   b5::UndoRecord ur;
   ur.kind = b5::UndoKind::Reorder;
   ur.reorder = std::move(rec);
-  ur.label = byName ? L"按名称排序" : L"按添加顺序排序";
+  const wchar_t* label = byName ? L"按名称排序" : L"按添加顺序排序";
+  ur.label = label;
+  if (!ApplyModelAndPersist(label, &previous)) return false;
   undo_.Push(std::move(ur));
-
-  ApplyModelAndPersist(ur.label);
+  return true;
 }
 
 bool FolderWindow::InvokePanelMenuItem(int id) {
@@ -1098,11 +978,9 @@ bool FolderWindow::InvokePanelMenuItem(int id) {
       ToggleExpand();
       return true;
     case kPanelMenuSortByName:
-      SortModel(true);
-      return true;
+      return SortModel(true);
     case kPanelMenuSortByAdded:
-      SortModel(false);
-      return true;
+      return SortModel(false);
     case kPanelMenuNewFolder:
     case kPanelMenuRenameFolder:
     case kPanelMenuOpenData:

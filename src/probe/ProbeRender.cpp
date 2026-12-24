@@ -373,6 +373,43 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
     Check(L"不透明框 = 期望矩形（±3px）", NearRect(got, want, 3),
           L"实测=" + RectStr(got) + L" 期望=" + RectStr(want));
 
+    // P3：对照帧仅关闭投影。白字合成到白底，深字合成到黑底，逐像素检查反向明暗。
+    if (!c.collapsed && (c.empty || (c.items == 9 && (c.dpi == 96 || c.dpi == 192)))) {
+      for (bool dark : {true, false}) {
+        RenderInput sample = in;
+        sample.contentDark = dark;
+        RenderSurface actual, ref;
+        const bool ok = renderer.Render(sample, &actual);
+        sample.omitTextShadowForTest = true;
+        const bool paired = ok && renderer.Render(sample, &ref) && ref.w == actual.w &&
+                            ref.h == actual.h && actual.bgra.size() == ref.bgra.size();
+        int upper = 0, lower = 0;
+        if (paired) {
+          for (size_t p = 0; p + 3 < ref.bgra.size(); p += 4) {
+            const int delta = (int)actual.bgra[p + 1] - ref.bgra[p + 1];
+            const int alpha = (int)actual.bgra[p + 3] - ref.bgra[p + 3];
+            if ((dark ? alpha - delta : delta) < 25) continue;
+            const int y = (int)(p / 4 / ref.w);
+            if (y < (want.top + want.bottom) / 2) ++upper;
+            else ++lower;
+          }
+        }
+        Check((std::wstring(L"P3 ") + (c.empty ? L"空态两行" : L"名称") +
+              (dark ? L"白字暗影" : L"深字亮影") + std::to_wstring(c.dpi)).c_str(),
+              paired && upper > 10 && lower > 10,
+              std::to_wstring(upper) + L"/" + std::to_wstring(lower));
+        if (!c.empty && c.dpi == 96) {
+          sample.expandProgress = 0.9;
+          sample.viewportOverride = lay.widget;
+          sample.morphBlockRect = lay.collapsedWidgetRect;
+          const bool noShadow = renderer.Render(sample, &ref);
+          sample.omitTextShadowForTest = false;
+          Check(dark ? L"P3 形变名称白字有投影" : L"P3 形变名称深字有投影",
+                noShadow && renderer.Render(sample, &actual) && actual.bgra != ref.bgra, L"");
+        }
+      }
+    }
+
     // ---- 圆角：角点必须**透明**（直角的话这里会是不透明）----
     // 收起态的 96×96 图标块同样是圆角（24），故两种情形用**同一个真实测量**，不再特判。
     {
@@ -510,17 +547,39 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
                                      my + 80 * (int)c.dpi / 96, 40);
       Check(L"微预览区有真实内容（颜色数≥60 且 饱和像素≥20）", colors >= 60 && sat >= 20,
             L"颜色数=" + std::to_wstring(colors) + L" 饱和=" + std::to_wstring(sat));
-      // `9+` 角标：**差分断言**（角标区必须比镜像的对照区更亮）。
-      // ⚠ 不能按"不透明白"去找：规格里角标底色是 `--glass-line` = rgba(255,255,255,.34)，
-      //   预乘后通道值只有 ~87，按不透明白匹配会**一条都找不到**（首次运行实测踩到）。
-      const int br = 8 * (int)c.dpi / 96;
-      const double badgeMean = MeanLuma(s, want.right - 2 * br, want.bottom - 2 * br, want.right,
-                                        want.bottom);
-      const double ctrlMean = MeanLuma(s, want.left, want.bottom - 2 * br, want.left + 2 * br,
-                                       want.bottom);
-      Check(L"12 项时 `9+` 角标出现（角标区比对照区亮）", badgeMean > ctrlMean + 8.0,
-            L"角标区均值=" + std::to_wstring((int)badgeMean) + L" 对照区均值=" +
-                std::to_wstring((int)ctrlMean));
+      // 96px 方块的第九格为 [64,88)²。与第九格留空的九项帧比较，排除图标颜色干扰。
+      RenderInput sample = in;
+      sample.items.resize(9);
+      sample.items[8].iconPng = icons[0].png;
+      RenderSurface nine, blank, ten, alternate;
+      bool ok = renderer.Render(sample, &nine);
+      sample.items[8].iconPng.clear();
+      ok = ok && renderer.Render(sample, &blank);
+      sample.items.resize(10);
+      ok = ok && renderer.Render(sample, &ten);
+      sample.items[8].iconPng = icons[0].png;
+      ok = ok && renderer.Render(sample, &alternate);
+      Check(L"P3 九项保留第九个微预览", ok && nine.bgra != blank.bgra, L"");
+      Check(L"P3 十项起更换第九个图标不改变画面", ok && ten.bgra == alternate.bgra, L"");
+      const int badgeX = want.left + 76, badgeY = want.top + 76;
+      const double badge = ok ? MeanLuma(ten, badgeX - 6, badgeY - 6, badgeX + 6, badgeY + 6) : 0;
+      const double control = ok ? MeanLuma(blank, badgeX - 6, badgeY - 6, badgeX + 6, badgeY + 6) : 0;
+      Check(L"P3 角标位于第九格中心", ok && badge > control + 30,
+            std::to_wstring(badge) + L"/" + std::to_wstring(control));
+      // 125% 下 60×80 的非方形格口，九宫格在纵向居中，第九格中心约 (47.5,57.5)。
+      sample.dpi = 120;
+      sample.layout.icon.right = sample.layout.icon.left + 60;
+      sample.layout.icon.bottom = sample.layout.icon.top + 80;
+      sample.items[8].iconPng.clear();
+      RenderSurface compact;
+      const bool compactOk = renderer.Render(sample, &compact);
+      sample.items.resize(9);
+      const int cx = want.left + 47, cy = want.top + 57;
+      Check(L"P3 125% 非方形格口角标与第九格对齐",
+            compactOk && renderer.Render(sample, &blank) &&
+            MeanLuma(compact, cx - 4, cy - 4, cx + 5, cy + 5) >
+                MeanLuma(blank, cx - 4, cy - 4, cx + 5, cy + 5) + 30, L"");
+      if (compactOk) Renderer::SavePng(dir + L"\\P3-compact.png", compact);
       // ---- D66（2026-10-22）：收起块必须是**玻璃**，不能退回"不透明瓦片" ----
       //   用户实测（截图）：「展开是透明玻璃，收起后整块变成不透明、变黑」。
       //   机理：收起端原来画的是预热 blur 背板 + Rgba(16,17,22,.24→.10) 深色渐变 + 白纱，
@@ -780,14 +839,18 @@ int RunTestRender(const std::wstring& outDir, bool injectBreak) {
     //   为什么不用"名称带里的暗像素"直接比：带里混着**图标本身**的深色像素（cmd 黑窗口、
     //   计算器深色图标都在格子下部）—— 本轮实测深色档也数出 393 个，判据当场假红。
     //   图标在两帧里逐像素相同 ⇒ 只比较**变化像素**的明暗方向，等于把文字单独拎出来量。
+    // 反色投影的亮度方向与字形相反。保留原判据，单独量无投影的前景色。
+    darkIn.omitTextShadowForTest = lightIn.omitTextShadowForTest = true;
+    RenderSurface inkDark, inkLight;
+    const bool inkOk = okL && renderer.Render(darkIn, &inkDark) && renderer.Render(lightIn, &inkLight);
     int brighterInDark = 0, brighterInLight = 0;
-    if (okL && sDark.w == sLight.w && sDark.h == sLight.h &&
-        sDark.bgra.size() == sLight.bgra.size()) {
-      for (size_t i = 0; i + 3 < sDark.bgra.size(); i += 4) {
-        const double ld = 0.114 * sDark.bgra[i] + 0.587 * sDark.bgra[i + 1] +
-                          0.299 * sDark.bgra[i + 2];
-        const double ll = 0.114 * sLight.bgra[i] + 0.587 * sLight.bgra[i + 1] +
-                          0.299 * sLight.bgra[i + 2];
+    if (inkOk && inkDark.w == inkLight.w && inkDark.h == inkLight.h &&
+        inkDark.bgra.size() == inkLight.bgra.size()) {
+      for (size_t i = 0; i + 3 < inkDark.bgra.size(); i += 4) {
+        const double ld = 0.114 * inkDark.bgra[i] + 0.587 * inkDark.bgra[i + 1] +
+                          0.299 * inkDark.bgra[i + 2];
+        const double ll = 0.114 * inkLight.bgra[i] + 0.587 * inkLight.bgra[i + 1] +
+                          0.299 * inkLight.bgra[i + 2];
         if (ld - ll > 8.0) ++brighterInDark;
         else if (ll - ld > 8.0) ++brighterInLight;
       }

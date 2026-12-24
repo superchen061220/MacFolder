@@ -27,7 +27,6 @@
 #include "app/CrashHandler.h"
 #include "app/SingleInstance.h"
 #include "app/TrayHost.h"
-#include "capture/CaptureService.h"
 #include "common/CmdLine.h"
 #include "common/Com.h"
 #include "common/Dpi.h"
@@ -84,14 +83,13 @@ struct AppState {
   // B6b：设置面板（懒创建：三个入口共用一个窗口）
   std::unique_ptr<mf::SettingsWindow> settings;
   size_t settingsAnchor = 0;   // 以哪个挂件的锚点定位（最近一次打开它的那个）
-  std::unique_ptr<mf::CaptureService> capture;   // B7a-2：抓帧服务（B7a-1 交付本体）
 };
 
 AppState* g_app = nullptr;
 
 // 前向声明（CreateWidget 的菜单钩子会用到；定义在下方）
 void ShowSettings(AppState* app, size_t anchorIndex);
-void ApplySettingsChange(AppState* app, const std::wstring& what);
+bool ApplySettingsChange(AppState* app, const std::wstring& what);
 
 std::wstring LogDirForApp() {
   // 日志与配置同根（%APPDATA%\MacFolder\），便于排障时对齐
@@ -168,6 +166,20 @@ bool AnyVisible(AppState* app) {
     if (w && IsWindowVisible(w->hwnd())) return true;
   }
   return false;
+}
+
+void RequestInteractiveExit(AppState* app) {
+  size_t count = 0;
+  for (auto& w : app->widgets) {
+    if (w) count += w->UnfinishedDrops();
+  }
+  if (count) {
+    const auto prompt = L"还有 " + std::to_wstring(count) +
+        L" 项正在导入。取消未完成的复制并退出吗？\n选择“否”可继续复制，完成后请再次退出。";
+    if (MessageBoxW(app->trayWnd, prompt.c_str(), L"MacFolder", MB_YESNO | MB_DEFBUTTON2 |
+                    MB_ICONQUESTION) != IDYES) return;
+  }
+  PostQuitMessage(0);
 }
 
 void ShowAbout(HWND owner) {
@@ -408,12 +420,8 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   widget->SetModel(std::move(model), ownedRoot);
 
   // 落盘钩子：**按索引**捕获（folders 扩容会让指针失效，索引不会）
-  widget->SetPersistHook([app, index](const std::vector<mf::b5::Item>& items) {
-    if (mf::FolderConfig* f = FolderAt(app, index)) {
-      mf::b5::ToConfig(items, f);
-      Persist(app, L"条目变更");
-    }
-  });
+  widget->SetPersistHook([app, index] { return FolderAt(app, index); },
+                         [app] { return Persist(app, L"条目变更"); });
   if (fc->hasItems) mf::b5::ToConfig(widget->model(), fc);   // canonical 化
 
   // 启动钩子（键盘 1-9 / Enter / 菜单共用）。B6：顺带消费 collapseAfterLaunch（D20）
@@ -496,7 +504,7 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
         ShowSettings(app, index);
         break;
       case mf::FolderWindow::kPanelMenuExit:
-        PostQuitMessage(0);
+        RequestInteractiveExit(app);
         break;
       default:
         break;
@@ -620,27 +628,38 @@ void ReRegisterHotkey(AppState* app) {
 
 // 设置面板的每一次改动：先落盘，再应用有副作用的字段（热键 / 自启）。
 //   为什么副作用放在这里而不是面板里：面板不认识注册表与消息窗口（依赖方向单向）。
-void ApplySettingsChange(AppState* app, const std::wstring& what) {
-  if (!app) return;
+//   返回值 = 是否已成功落盘（X-05，2026-12-22）：面板据此决定"保留新值"还是"回滚内存值"。
+bool ApplySettingsChange(AppState* app, const std::wstring& what) {
+  if (!app) return false;
   // P1-6（2026-12-20）：落盘结果必须**如实**反馈，且外部副作用只在确实落盘后做。
   //   修前丢弃 Persist() 返回值、无条件打印"已生效并落盘"：只读降级态（配置损坏）或磁盘满时
   //   用户以为改好了，下次启动却被配置里的旧值覆盖；自启更糟 —— 注册表写了、配置没写，
   //   下次启动 ApplyAutostart 又按配置把注册表抹回去。
   const bool saved = Persist(app, (L"设置:" + what).c_str());
+  if (!saved) {
+    // X-05（2026-12-22）：落盘失败 ⇒ **不做任何副作用**（含纯内存项），由面板把内存值回滚
+    //   到上次成功落盘的快照并重绘。修前纯内存项"照常生效"、内存新值也不回滚：
+    //   ① 热键/自启从未生效却提示"本次运行内生效"；② 之后任意一次落盘成功（移动挂件、
+    //   改条目、退出保存）都会把这次失败的值一并写进磁盘，与提示的"重启后恢复原值"相反。
+    mf::Log::Error(L"设置: " + what + L" **未落盘** → 本次改动已撤销（面板回滚到上次保存的值）");
+    if (app->tray.created()) {
+      app->tray.ShowBalloon(
+          L"设置未能保存",
+          L"「" + what + L"」写入配置文件失败，本次改动已撤销，设置保持原值。"
+          L"请检查 %APPDATA%\\MacFolder\\folders.json 是否只读、被占用或磁盘已满。");
+    }
+    return false;
+  }
   if (what == L"hotkey") {
-    if (saved) {
-      ReRegisterHotkey(app);
-      if (!app->hotkeyRegistered) {
-        app->tray.ShowBalloon(L"热键冲突",
-                              L"新热键被其它程序占用。请换一个组合键（面板里可重新录制）。");
-      }
+    ReRegisterHotkey(app);
+    if (!app->hotkeyRegistered) {
+      app->tray.ShowBalloon(L"热键冲突",
+                            L"新热键被其它程序占用。请换一个组合键（面板里可重新录制）。");
     }
   } else if (what == L"autostart") {
-    if (saved) {
-      std::wstring err;
-      if (!mf::Autostart::SetEnabled(app->store.cfg.settings.autostart, &err)) {
-        mf::Log::Error(L"设置: 自启应用失败 " + err);
-      }
+    std::wstring err;
+    if (!mf::Autostart::SetEnabled(app->store.cfg.settings.autostart, &err)) {
+      mf::Log::Error(L"设置: 自启应用失败 " + err);
     }
   } else if (what == L"glassStrength") {
     // B7a-2 C：折射强度改即生效（正展开的窗口会重订阅抓帧并重建位移场）
@@ -668,19 +687,8 @@ void ApplySettingsChange(AppState* app, const std::wstring& what) {
       if (w) w->SetThemeMode(app->store.cfg.settings.theme);
     }
   }
-  if (saved) {
-    mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
-  } else {
-    // 纯内存项（主题/玻璃参数）照常在本次运行内生效 —— 与面板上显示的值一致；
-    //   外部副作用（注册表/热键）已跳过。必须让用户知道"重启会丢"。
-    mf::Log::Error(L"设置: " + what + L" **未落盘**（本次运行内生效，重启后恢复原值）");
-    if (app->tray.created()) {
-      app->tray.ShowBalloon(
-          L"设置未能保存",
-          L"「" + what + L"」本次运行内生效，但写入配置文件失败，重启后会恢复原值。"
-          L"请检查 %APPDATA%\\MacFolder\\folders.json 是否只读、被占用或磁盘已满。");
-    }
-  }
+  mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
+  return true;
 }
 
 // 三个入口（托盘「设置」/ 面板右键「设置」/ 收起态图标右键「设置」）都走这里
@@ -690,7 +698,7 @@ void ShowSettings(AppState* app, size_t anchorIndex) {
     app->settings = std::make_unique<mf::SettingsWindow>();
     mf::SettingsWindow::Deps d;
     d.store = &app->store;
-    d.onChanged = [app](const std::wstring& what) { ApplySettingsChange(app, what); };
+    d.onChanged = [app](const std::wstring& what) { return ApplySettingsChange(app, what); };
     d.onOpenDataDir = [app]() { OpenDataDir(app->trayWnd); };
     if (!app->settings->Create(GetModuleHandleW(nullptr), std::move(d))) {
       mf::Log::Error(L"设置面板创建失败");
@@ -764,8 +772,7 @@ void HandleTrayCommand(UINT cmd) {
       ShowAbout(app->trayWnd);
       break;
     case mf::TrayHost::kMenuExit:
-      mf::Log::Info(L"托盘: 退出");
-      PostQuitMessage(0);
+      RequestInteractiveExit(app);
       break;
     default:
       break;
@@ -891,22 +898,7 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
     return 1;
   }
 
-  // ---- B7a-2：抓帧服务进生命周期（B7a-1 交付本体；无订阅者时 duplication 立即释放、空闲 0.00%）----
-  //   订阅由消费者（材质链）在展开/动画期间建立；这里只负责"服务活着 + 退出时干净停"。
-  app.capture = std::make_unique<mf::CaptureService>();
-  {
-    std::wstring cerr;
-    if (!app.capture->Start(mf::CaptureService::Options{}, &cerr)) {
-      mf::Log::Warn(L"抓帧服务启动失败（材质将走保底路径）: " + cerr);
-      app.capture.reset();
-    }
-  }
-  if (app.capture) {
-    for (auto& w : app.widgets) {
-      if (w) w->SetCaptureService(app.capture.get());
-    }
-  }
-
+  // D74：产品不订阅读屏背板。抓帧探针自行管理服务生命周期。
   // ---- 动画开关（2026-10-15 口径）----
   if (animOff) {
     for (auto& w : app.widgets) if (w) w->SetForceAnimations(false);
@@ -996,13 +988,17 @@ int RunApp(bool trialMode, const std::wstring& labelArg, bool hasLabelArg, bool 
     DispatchMessageW(&msg);
   }
 
+  // 所有窗口共享一个退出期限，避免按窗口数量累加等待时间。
+  const auto copyDeadline = GetTickCount64() + 1500;
+  for (auto& w : app.widgets) {
+    if (w) w->FinishDropCopies(copyDeadline);
+  }
   // 退出前落盘位置（每个文件夹各存自己的那一份）
   SaveAllPositions(&app);
   Persist(&app, L"退出保存位置");
   // ⚠ 必须在返回前停掉并 join 管道线程（B1 复检：否则 std::terminate → 0xC0000409）
   mf::SingleInstance::StopServer();
   if (app.hotkeyRegistered) UnregisterHotKey(app.trayWnd, 1);
-  if (app.capture) app.capture->Stop();
   if (app.settings) app.settings->Destroy();
   app.tray.Remove();
   for (auto& w : app.widgets) {

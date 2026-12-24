@@ -279,6 +279,9 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
     return false;
   }
   SetWindowLongPtrW(hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+  copies_ = std::make_unique<b5::DropCopyService>([window = hwnd_] {
+    PostMessageW(window, kDropReadyMessage, 0, 0);
+  });
   createMs_ = anim_.Now();
 
   // ---- D77b（2026-10-25）：宿主快照异步执行器 ----
@@ -354,32 +357,14 @@ void FolderWindow::SetLabel(const std::wstring& label) {
 FolderWindow::~FolderWindow() { Destroy(); }
 
 void FolderWindow::Destroy() {
+  FinishDropCopies();  // 直接销毁窗口时也要收齐结果，正常退出时已在最终保存前完成
   // D77b：先停快照线程（join），再走后面的拆解 —— 它只投消息，不持有 this，
   //   但消息目标窗口即将销毁，必须先断掉。
   if (desktopSvc_) {
     desktopSvc_->Stop();
     desktopSvc_.reset();
   }
-  // 2026-10-25（P1）：先停掉后台复制并 join。worker 只持有 copySink_（不持有 this），
-  //   置 alive=false 后它不会再往队列里投结果；join 保证退出时没有线程还在碰静态对象。
-  if (copySink_) {
-    {
-      std::lock_guard<std::mutex> lk(copySink_->mu);
-      copySink_->alive = false;
-    }
-    for (auto& t : copyThreads_) {
-      if (t.joinable()) t.join();
-    }
-    copyThreads_.clear();
-    std::lock_guard<std::mutex> lk(copySink_->mu);
-    copySink_->done.clear();
-  }
-  // 2026-10-25（P2）：撤销栈只在内存里，进程退出后备份无法再被撤销使用 ⇒ 清掉，
-  //   避免 owned 目录长期堆积隐藏副本。仍在撤销栈里的记录在退出后本来就无效。
-  for (const auto& bak : ownedBackups_) {
-    if (!bak.empty()) DeleteFileW(bak.c_str());
-  }
-  ownedBackups_.clear();
+  backups_.Clear();
   StopProcessPolling();    // B7b-3：先摘轮询定时器（窗口销毁后 KillTimer 仍可用，但没必要留）
   StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
   capture_ = nullptr;      // 2026-10-25：析构期不再持有可能先被销毁的 CaptureService
@@ -2834,9 +2819,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
 
     case WM_APP + 10:
-      // B5：取走后台复制的完成结果（只写队列的 worker → 只在这里定稿，见 FolderWindowB5.cpp 纪律②）
-      PumpDropCompletions();
       RelayoutAndRedraw();
+      return 0;
+
+    case kDropReadyMessage:
+      PumpDropCompletions();
       return 0;
 
     case kBackdropMsg: {
@@ -2869,8 +2856,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       }
       if (kind == MenuKind::Item) {
+        const int target = CellToItemIndex(cell);
+        const uint64_t targetId = target >= 0 && (size_t)target < model_.size()
+                                      ? model_[(size_t)target].itemId : 0;
         const int id = ShowItemMenu(cell);
-        if (id != kMenuNone) InvokeMenuItem(cell, id);
+        if (id != kMenuNone) InvokeMenuItem(cell, id, targetId);
       }
       return 0;
     }
@@ -3433,9 +3423,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     default:
       break;
   }
-  // ---- B5：任何消息之后顺手取走后台复制的完成结果 ----
-  //   为什么放在这里而不是只靠 WM_APP+10：动画期间的帧循环泵消息会**吞掉** WM_APP+10，
-  //   若拖入恰好发生在动画期间，结果就得等到动画结束才被看到。这里给一条兜底。
+  // 保留投递失败时的兜底。正常完成由 kReadyMessage 主动唤醒窗口。
   PumpDropCompletions();
   return DefWindowProcW(hwnd_, msg, wp, lp);
 }

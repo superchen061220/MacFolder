@@ -32,11 +32,11 @@ file(GLOB_RECURSE MF_SOURCES CONFIGURE_DEPENDS
 )
 
 # ---- KI-272（2026-10-30）：探针是否编进产品 -------------------------------------
-#   ON  = 默认，行为与改动前逐分支等价（门禁 / 夹具都靠它）。
-#   OFF = 瘦身构建：不链接 src/probe/*.cpp（16236 行 ≈ 源码 42%），改链
-#         app/NoProbeDispatch.cpp（识别到 --test-*/--probe-* 就明确拒绝，不静默起主程序）。
+#   ON  = 开发、测试和实验预设显式开启。
+#   OFF = 默认瘦身构建：不链接 src/probe/*.cpp（16236 行 ≈ 源码 42%），改链
+#         tools/no-probes/NoProbeDispatch.cpp（识别到 --test-*/--probe-* 就明确拒绝，不静默起主程序）。
 #   ⚠ 两种构建共享同一份核心代码（同一个 glob 结果），不存在"门禁跑 A、用户拿 B"。
-option(MF_WITH_PROBES "Include probe/test entry points (--test-*, --probe-*) in the binary" ON)
+option(MF_WITH_PROBES "Include probe/test entry points (--test-*, --probe-*) in the binary" OFF)
 
 # ⚠ 必须在 add_executable **之前**改 MF_SOURCES：CMake 的 target_sources 只能追加，
 #   从已创建的 target 里移除源文件是不支持的（第一版写成 target_sources 追加 ⇒ OFF 无效）。
@@ -60,13 +60,20 @@ add_executable(MacFolder WIN32 ${MF_SOURCES})
 #   `.rc` 走 MSVC 的 rc.exe，所以只在 MSVC 下加（非 MSVC 工具链不认识 .rc）。
 if(MSVC)
   target_sources(MacFolder PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/assets/MacFolder.rc)
+  # rc.exe 不一定向 Ninja 报告资源依赖，显式跟踪两个项目输入。
+  set_source_files_properties(assets/MacFolder.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/app.ico;${CMAKE_CURRENT_SOURCE_DIR}/assets/MacFolder.manifest")
   # manifest 由 .rc 里的 RT_MANIFEST 嵌入；关掉链接器自动生成的默认清单，避免两份打架
   target_link_options(MacFolder PRIVATE /MANIFEST:NO)
 endif()
 
 if(MF_WITH_PROBES)
   target_compile_definitions(MacFolder PRIVATE MF_WITH_PROBES=1)
-  message(STATUS "MF_WITH_PROBES=ON：包含探针入口（默认，门禁需要）")
+  message(STATUS "MF_WITH_PROBES=ON：包含探针入口")
+  add_custom_target(check
+    COMMAND $<TARGET_FILE:MacFolder> "--test-config=${CMAKE_CURRENT_BINARY_DIR}/check-config"
+    COMMAND $<TARGET_FILE:MacFolder> "--test-layout=${CMAKE_CURRENT_BINARY_DIR}/check-layout"
+    DEPENDS MacFolder VERBATIM)
 endif()
 
 # src/ 是 include 根（源码里写 #include "common/Log.h"）

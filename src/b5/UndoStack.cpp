@@ -1,6 +1,7 @@
 #include "b5/UndoStack.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 #include "common/Util.h"
 
@@ -150,12 +151,28 @@ UndoPlan PlanRenameUndo(const RenameRecord& rec, const std::vector<Item>& curren
   return p;
 }
 
-UndoPlan PlanReorderUndo(const ReorderRecord& rec) {
+ReorderRecord CaptureOrder(const std::vector<Item>& items) {
+  ReorderRecord rec;
+  rec.before.reserve(items.size());
+  for (const auto& item : items) rec.before.push_back(item.itemId);
+  return rec;
+}
+
+UndoPlan PlanReorderUndo(const ReorderRecord& rec, const std::vector<Item>& currentItems) {
   UndoPlan p;
   p.outcome = UndoOutcome::Ok;
-  p.itemsAfter.clear();
-  p.itemsAfter.reserve(rec.before.size());
-  for (const auto& s : rec.before) p.itemsAfter.push_back(s.item);
+  p.itemsAfter = currentItems;
+  // N-03：只重排旧记录与当前列表共有的条目。新拖入项不挪位，失败的占位不复活。
+  std::unordered_map<uint64_t, size_t> positions;
+  for (size_t i = 0; i < currentItems.size(); ++i) positions.emplace(currentItems[i].itemId, i);
+  std::vector<size_t> sources;
+  for (const auto id : rec.before) {
+    const auto it = positions.find(id);
+    if (it != positions.end()) sources.push_back(it->second);
+  }
+  auto slots = sources;
+  std::sort(slots.begin(), slots.end());
+  for (size_t i = 0; i < slots.size(); ++i) p.itemsAfter[slots[i]] = currentItems[sources[i]];
   p.message = L"已撤销排序";
   return p;
 }

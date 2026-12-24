@@ -97,13 +97,18 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
   store.Load(&err);
 
   int changed = 0;
+  std::vector<std::wstring> changedFields;
   int openedDir = 0;
+  // X-05（2026-12-22）：`onChanged` 现在返回"是否落盘成功"；探针用开关注入失败。
+  bool injectSaveFail = false;
   SettingsWindow win;
   SettingsWindow::Deps deps;
   deps.store = &store;
-  deps.onChanged = [&store, &changed, &err](const std::wstring&) {
+  deps.onChanged = [&store, &changed, &changedFields, &err, &injectSaveFail](const std::wstring& field) {
     ++changed;
-    store.SaveAtomic(&err);   // 与 main 的"改即落盘"同一条语义
+    changedFields.push_back(field);
+    if (injectSaveFail) return false;   // 模拟落盘失败（只读配置 / 磁盘满）
+    return store.SaveAtomic(&err);      // 与 main 的"改即落盘"同一条语义
   };
   deps.onOpenDataDir = [&openedDir]() { ++openedDir; };
   const bool created = win.Create(GetModuleHandleW(nullptr), std::move(deps));
@@ -366,7 +371,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     // ⚠ 2026-11-30（P2-C）：这里**必须走默认 `commit = true`**。
     //   旧写法显式传 `commit=false`，测的是"调用方自觉传 false"——而产品真正的拖动路径
     //   （`WM_MOUSEMOVE` → `ActivateRow`）用的正是默认值 ⇒ 缺陷完美绕过这条断言。
-    //   不变量已收进 `SetValue`（`draggingRow_ >= 0` 时强制 commit=false），这里才测得到。
+    //   SetValue 仅对当前拖动行强制 commit=false，这里才测得到。
     win.SetValue(SettingsWindow::kRowGlass, 23);   // 模拟拖动中（默认 commit=true）
     const int afterMove = changed;
     win.EndSliderDrag();
@@ -379,6 +384,100 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
           L"callback=" + std::to_wstring(afterEnd - before) + L" value=" +
               std::to_wstring(store.cfg.settings.glassStrength));
     win.SetValue(SettingsWindow::kRowGlass, 50);   // 复位默认档
+  }
+
+  // N-07：只走面板的交互函数，回调只保存临时配置，不触碰真实自启项或注册热键。
+  {
+    using W = SettingsWindow;
+    const RECT rr = win.rowRectForTest(W::kRowBlur);
+    const bool initial = store.cfg.settings.autostart;
+    const int blur = win.ValueOf(W::kRowBlur);
+    changedFields.clear();
+    win.ClickAt(POINT{rr.left + 2, (rr.top + rr.bottom) / 2});  // 焦点定位到模糊滑块
+    win.BeginSliderDrag(W::kRowBlur, rr.right - 6);
+    win.SetValue(W::kRowBlur, 27);
+    for (int i = W::kRowBlur; i < W::kRowAutostart; ++i) win.HandleKeyDown(VK_TAB);
+    Check(L"N-07 Tab 离开滑块时先提交一次，并释放捕获",
+          changedFields == std::vector<std::wstring>{L"backdropBlur"} && GetCapture() != win.hwnd());
+    win.HandleKeyDown(VK_SPACE);
+    win.EndSliderDrag();  // 原本的鼠标松开不能再次提交
+    Check(L"N-07 空格切换自启触发独立回调",
+          changedFields == std::vector<std::wstring>{L"backdropBlur", L"autostart"} &&
+          store.cfg.settings.autostart != initial);
+    ConfigStore re;
+    re.path = cfgPath;
+    Check(L"N-07 两个字段均已保存", re.Load(&err) && re.cfg.settings.autostart != initial &&
+          std::fabs(re.cfg.settings.backdropBlur - 0.27) < 1e-9);
+    win.SetValue(W::kRowAutostart, initial ? 1 : 0);
+    win.SetValue(W::kRowBlur, blur);
+
+    const auto hotkey = store.cfg.settings.hotkey;
+    changedFields.clear();
+    win.BeginSliderDrag(W::kRowBlur, rr.right - 6);
+    win.SetValue(W::kRowBlur, 31);
+    win.SetHotkeyText(L"ctrl+shift+f8");
+    win.EndSliderDrag();
+    Check(L"N-07 热键提交前先结束滑块预览",
+          changedFields == std::vector<std::wstring>{L"backdropBlur", L"hotkey"});
+    win.SetHotkeyText(hotkey);
+    win.SetValue(W::kRowBlur, blur);
+
+    // 跨行提交失败时，两个设置应各自回滚，不能把另一个字段带入下一次保存。
+    changedFields.clear();
+    injectSaveFail = true;
+    win.BeginSliderDrag(W::kRowBlur, rr.right - 6);
+    win.SetValue(W::kRowBlur, 42);
+    const bool toggled = win.SetValue(W::kRowAutostart, initial ? 0 : 1);
+    win.EndSliderDrag();
+    injectSaveFail = false;
+    Check(L"N-07 跨行写入失败时滑块与开关均恢复原值", !toggled &&
+          changedFields == std::vector<std::wstring>{L"backdropBlur", L"autostart"} &&
+          win.ValueOf(W::kRowBlur) == blur && store.cfg.settings.autostart == initial);
+  }
+
+  // ---- ③ 后半之五：X-05 落盘失败必须回滚内存值（2026-12-22）----
+  //   修前 `onChanged` 返回 void：落盘失败时内存保留新值、面板显示新值（热键/自启其实
+  //   从未生效），而之后任意一次落盘成功会把失败值一并写进磁盘 —— 与"重启后恢复原值"相反。
+  {
+    injectSaveFail = false;
+    const std::wstring baseTheme = store.cfg.settings.theme;
+    const std::wstring baseHotkey = store.cfg.settings.hotkey;
+    const bool baseAutostart = store.cfg.settings.autostart;
+
+    injectSaveFail = true;
+    const bool r1 = win.SetValue(SettingsWindow::kRowTheme, baseTheme == L"light" ? 0 : 1);
+    Check(L"X-05 落盘失败：SetValue 返回 false（本次改动被撤销）", !r1);
+    Check(L"X-05 落盘失败：内存 theme 回滚为上次成功落盘的值",
+          store.cfg.settings.theme == baseTheme, store.cfg.settings.theme);
+    Check(L"X-05 落盘失败：面板读数与内存一致（ValueOf 回到原值）",
+          win.ValueOf(SettingsWindow::kRowTheme) == (baseTheme == L"light" ? 1 : 0),
+          std::to_wstring(win.ValueOf(SettingsWindow::kRowTheme)));
+
+    const bool r2 = win.SetHotkeyText(L"ctrl+alt+f9");
+    Check(L"X-05 落盘失败：热键回滚（从未注册，面板也不得显示新值）",
+          !r2 && store.cfg.settings.hotkey == baseHotkey, store.cfg.settings.hotkey);
+
+    const bool r3 = win.SetValue(SettingsWindow::kRowAutostart, baseAutostart ? 0 : 1);
+    Check(L"X-05 落盘失败：自启回滚（注册表未被触碰）",
+          !r3 && store.cfg.settings.autostart == baseAutostart,
+          store.cfg.settings.autostart ? L"on" : L"off");
+
+    // 关键回归：之后一次**成功**落盘不得把失败值带进磁盘
+    injectSaveFail = false;
+    win.SetValue(SettingsWindow::kRowGrid, 1);   // 4x4，成功落盘
+    ConfigStore re;
+    re.path = cfgPath;
+    std::wstring e2;
+    const bool ok = re.Load(&e2);
+    Check(L"X-05 后续成功落盘后重新载入成功", ok, e2);
+    Check(L"X-05 失败值未被后续落盘带进磁盘（theme 仍是基线）",
+          re.cfg.settings.theme == baseTheme, re.cfg.settings.theme);
+    Check(L"X-05 失败值未被后续落盘带进磁盘（hotkey 仍是基线）",
+          re.cfg.settings.hotkey == baseHotkey, re.cfg.settings.hotkey);
+    Check(L"X-05 失败值未被后续落盘带进磁盘（autostart 仍是基线）",
+          re.cfg.settings.autostart == baseAutostart,
+          re.cfg.settings.autostart ? L"on" : L"off");
+    win.SetValue(SettingsWindow::kRowGrid, 0);   // 复位 3x3
   }
 
   // ---- ② 后半：重启保持（重新 Load 同一份文件）----
