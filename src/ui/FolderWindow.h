@@ -39,7 +39,6 @@
 
 #include "ui/FolderWindow/InteractionState.h"
 #include "ui/FolderWindow/FrameState.h"
-#include "ui/FolderWindow/SubmitSurface.h"
 
 namespace mf {
 
@@ -239,7 +238,7 @@ class FolderWindow {
   void ResetFrameIntervalStats();
   double maxFrameIntervalMs() const;
 
-  // D54: raw intervals and progress for pacing diagnostics (see FrameStats.cpp).
+  // D54: raw intervals and progress for pacing diagnostics (see Diagnostics.cpp).
   struct FrameSample {
     double intervalMs;   // 与本帧上一帧的**起点**间隔（首帧记 0）
     double progress;     // 本帧动画进度（弹簧值，可能 >1 = 过冲上屏）

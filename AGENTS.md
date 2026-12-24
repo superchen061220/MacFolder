@@ -13,11 +13,20 @@ Win32 桌面文件夹（C++20 / MSVC / CMake+Ninja）。真相文档在 `README.
 
 ## 测试门禁
 
-- 门禁是 exe 内建的 `--test-*` 开关（config / layout / widget / render / settings / undo / expand / drop / launch / material / capture / crash / crashdump / app …），通过 = 退出码 0。
+- 门禁是 exe 内建的 `--test-*` 开关（config / layout / widget / render / settings / undo / drop / launch / material / capture / crash / crashdump / app …），通过 = 退出码 0。展开/收起由 `--test-widget` 覆盖，当前未注册 `--test-expand`，误用会启动主程序。
 - 只跑与改动相关的门禁；交付前至少一条相关门禁 + 构建通过。不要用 `--test-crash` 之类的破坏性探针当日常检查。
 - 证据与复检脚本在 `tools/recheck/`、`docs/evidence/`；负向证明脚本（工装本身能报红）不可省略。
 
 ## 目录地图
+
+- 窗口帧统计见 `ui/FolderWindow/FrameState.h` 和 `Diagnostics.cpp`，GDI 提交见 `Presentation.cpp`，命中见 `InteractionState.h` 和 `LayoutAndHitTest.cpp`。渲染缓存见 `ui/Renderer/ResourceCache.cpp`。渲染和拖放用例从 `ProbeRender/Cases.h`、`ProbeB5/Fixture.h` 定位。
+- 先按职责和共用状态选择已有模块。新增文件应有独立职责，避免仅按行数拆分。历史证据先用 `./tools/agent/read-evidence.ps1 -List -Filter '*关键词*'` 查路径，去掉 `-List` 可还原到临时目录。
+
+- `FolderWindow.cpp`、`Renderer.cpp`、`ProbeWidget.cpp` 用 find.ps1 的 `-File` 查同名子目录及关联模块。窗口、渲染器的独立实现见 `ui/FolderWindow/*.cpp`、`ui/Renderer/*.cpp`，共享私有声明见 `Internal.h`、`Impl.h`。探针帧节奏和拖动回归见 `probe/ProbeWidget{Pacing,Drag}.cpp`。渲染单帧状态见 `ui/Renderer/PaintPass.h`，探针共享窗口、报告和尺寸见 `probe/ProbeWidget/Cases.h`。探针执行顺序在 `ProbeWidget.cpp`。旧复检若按原文件文本注入，先用 `$copy = ./tools/agent/legacy-copy.ps1`，在输出的临时副本里运行对应脚本。
+
+- 快速定位（PowerShell 7）：`./tools/agent/find.ps1 WM_MOUSEMOVE` 分组返回源码签名或消息分支、探针引用、KI 摘要，每组默认 5 条。可换成 `KI-308`、`RunTestUndo` 等字面量。签名为启发式匹配，查调用或漏项加 `-AllLines`。
+- 文件内导航用 `./tools/agent/find.ps1 -File FolderWindow.cpp -Limit 12`，可追加关键词。无参数列探针实现，加 `-Limit 50` 展开。开关映射查 `src/probe/ProbeDispatch.cpp`。
+- 拖放与撤销从 `ui/FolderWindowB5.cpp` → `b5/` → `ProbeB5.cpp` 定位，配置与应用探针在 `ProbeB6.cpp`，启动探针在 `ProbeShellServices.cpp`。
 
 - `src/ui/` 窗口与渲染（`FolderWindow.*`）· `src/config/` 配置 · `src/app/` 应用层 · `src/b5/` 拖放 · `src/probe/` 探针 · `src/main.cpp` 入口
 - `tools/` 构建/回归/证据脚本 · `tools/agent/` Agent 检查入口 · `docs/` 设计与验收 · `build/`、`build-slim/`、`dist/` 是生成物，不手改

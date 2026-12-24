@@ -1,5 +1,4 @@
 #include "ui/Renderer/Geometry.h"
-#include "ui/Renderer/Drawing.h"
 #include <cmath>
 #include <algorithm>
 

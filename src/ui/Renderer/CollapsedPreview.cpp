@@ -1,5 +1,4 @@
 #include "ui/Renderer/PaintPass.h"
-#include "ui/Renderer/Drawing.h"
 #include "ui/Renderer/Geometry.h"
 #include "ui/GlassShader.h"
 #include "ui/Material.h"

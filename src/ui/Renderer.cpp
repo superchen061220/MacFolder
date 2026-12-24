@@ -49,7 +49,6 @@ static constexpr float kGlassBodyOpacity = 0.85f;   // 默认档（RenderInput::
 #pragma comment(lib, "windowscodecs.lib")
 
 #include "ui/Renderer/Impl.h"
-#include "ui/Renderer/Drawing.h"
 #include "ui/Renderer/Geometry.h"
 #include "ui/Renderer/PaintPass.h"
 
