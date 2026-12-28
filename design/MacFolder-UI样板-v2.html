@@ -531,13 +531,16 @@ function glassOpts(extra){
   const p = PRESETS[state.strength];
   return Object.assign({}, p, extra || {});
 }
+const glassSignatures = new Map();
 function applyGlass(key, target, extra){
   if(!state.glass || !LG || !LG.createLiquidGlass) return;
   const el = (typeof target === 'string') ? $(target) : target;
   if(!el) return;
   if(glassHandles[key]){ try{ glassHandles[key].destroy(); }catch(e){} delete glassHandles[key]; }
   try{
-    glassHandles[key] = LG.createLiquidGlass(el, glassOpts(extra));
+    const opts = glassOpts(extra);
+    glassHandles[key] = LG.createLiquidGlass(el, opts);
+    glassSignatures.set(key, JSON.stringify(opts));
     if(glassDiag.applied.indexOf(key) < 0) glassDiag.applied.push(key);
   }catch(e){ glassDiag.errors.push(key + ':' + (e && e.message || e)); }
 }
@@ -600,7 +603,11 @@ function renderDiag(){
    布局计算（与 v1 完全一致：尺寸不变，只换材质）
    ============================================================ */
 function cols(){ return parseInt(state.grid.split('x')[0],10); }
-function rows(){ return parseInt(state.grid.split('x')[1],10); }
+function rows(){
+  const maxRows = CAP[state.grid] / cols();
+  if(state.empty) return 1;
+  return Math.min(maxRows, Math.max(1, Math.ceil(ITEMS.length / cols())));
+}
 /* v2 修正：空态面板实测宽 224（2 格 + 间距 + 内边距），但 v1 的 panelW() 仍按列数返回 324，
    导致"包围盒比面板宽 100 DIP"的空洞（影响命中测试与位置持久化）。这里让空态与实现一致。 */
 function panelW(){ if(state.empty) return 2*SZ.cell + SZ.gap + 2*SZ.pad; const c=cols(); return c*SZ.cell + (c-1)*SZ.gap + 2*SZ.pad; }
@@ -648,20 +655,33 @@ function renderTile(){
   }
   tile.title = state.empty ? '空文件夹：把快捷方式拖进来' : `单击展开（${(state.empty?0:ITEMS.length)} 项）`;
 }
+let renderedItems=[], renderedCapacity=0, renderedEmpty=false;
 function renderGrid(){
   const per = CAP[state.grid];
   const total = state.empty ? 0 : ITEMS.length;
   const pages = Math.max(1, Math.ceil(total/per));
   state.page = Math.min(state.page, pages-1);
-  const dr = $('#dropline');
-  grid.innerHTML='';
-  grid.appendChild(dr);   /* KI-001：innerHTML 清空会删掉 #dropline，须在清空前保存引用再挂回（拖拽插入线/收起路径都依赖它） */
+  const slice = state.empty ? [] : ITEMS.slice(state.page*per, state.page*per+per);
+  const unchanged = renderedCapacity===per && renderedEmpty===state.empty &&
+    slice.length===renderedItems.length && slice.every((item,i)=>item===renderedItems[i]);
+  if(unchanged){
+    grid.querySelectorAll('.cell').forEach((cell,idx)=>{
+      cell.classList.toggle('missing',state.missing);
+      cell.classList.toggle('focused',state.kbFocus && state.focus===idx);
+    });
+    renderDots(pages);
+    renderLegend();
+    return;
+  }
+  renderedItems=slice;
+  renderedCapacity=per;
+  renderedEmpty=state.empty;
+  grid.replaceChildren($('#dropline'));
   if(state.empty){
     const e=document.createElement('div'); e.className='emptystate';
     e.innerHTML='空文件夹<br><span style="opacity:.7">把桌面上的快捷方式拖进来</span>';
-    grid.appendChild(e); dots.innerHTML=''; renderLegend(); return;
+    grid.appendChild(e); renderDots(pages); renderLegend(); return;
   }
-  const slice = ITEMS.slice(state.page*per, state.page*per+per);
   slice.forEach((it,idx)=>{
     const cell=document.createElement('div');
     cell.className='cell'+(state.missing ? ' missing':'')+((state.kbFocus && state.focus===idx)?' focused':'');
@@ -672,19 +692,28 @@ function renderGrid(){
     wire(cell,it,idx);
     grid.appendChild(cell);
   });
-  dots.innerHTML='';
-  if(pages>1) for(let p=0;p<pages;p++){
-    const d=document.createElement('div'); d.className='dot'+(p===state.page?' on':'');
-    d.onclick=ev=>{ev.stopPropagation();state.page=p;renderGrid();};
-    dots.appendChild(d);
-  }
+  renderDots(pages);
   renderLegend();
 }
+function renderDots(pages){
+  const count=pages>1?pages:0;
+  while(dots.childElementCount>count) dots.lastElementChild.remove();
+  for(let p=0;p<count;p++){
+    let dot=dots.children[p];
+    if(!dot){
+      dot=document.createElement('div');
+      dot.onclick=ev=>{ev.stopPropagation();state.page=p;renderGrid();};
+      dots.appendChild(dot);
+    }
+    dot.className='dot'+(p===state.page?' on':'');
+  }
+}
+let legendMarkup='', specMarkup='';
 function renderLegend(){
   const total = state.empty?0:ITEMS.length;
   const per=CAP[state.grid], pages=Math.max(1,Math.ceil(total/per));
   const p = PRESETS[state.strength];
-  legend.innerHTML = `<b>MacFolder UI 样板 v2 · 液态玻璃</b> · 状态：<b>${state.expanded?'展开':'收起'}</b><br>
+  const markup = `<b>MacFolder UI 样板 v2 · 液态玻璃</b> · 状态：<b>${state.expanded?'展开':'收起'}</b><br>
     <span class="k">网格</span>${state.grid}（每页 ${per} 格，共 ${total} 项，第 ${state.page+1}/${pages} 页）<br>
     <span class="k">主题</span>${state.theme==='dark'?'深色':'浅色'} ·
     <span class="k">展开方向</span>${state.dir==='down'?'向下':'向右'} ·
@@ -693,6 +722,7 @@ function renderLegend(){
     n=${p.refractiveIndex} · 边缘带 ${p.bezelWidth} · 厚度 ${p.glassThickness} · blur ${p.blur} · sat ${p.saturation}<br>
     <span class="k">后端</span>${glassDiag.backend}${glassDiag.backend==='blur-fallback'?'（该浏览器无位移折射，已降级）':''}<br>
     <span class="k">动效</span>展开 300ms cubic-bezier(.16,1,.3,1) / 收起 220ms / 悬停 90ms · 控件用弹簧`;
+  if(markup!==legendMarkup) legend.innerHTML=legendMarkup=markup;
   legend.style.display = state.noLegend ? 'none' : 'block';
   renderDiag();
 }
@@ -854,11 +884,18 @@ document.addEventListener('keydown', ev=>{
   if(ev.key==='Enter'){ const it=ITEMS[state.page*per+state.focus]; if(it) launch(it); }
   if(/^[1-9]$/.test(ev.key)){ const it=ITEMS[state.page*per+(+ev.key-1)]; if(it) launch(it); }
 });
+let wheelFrame=0;
 panel.addEventListener('wheel', ev=>{
   const per=CAP[state.grid], pages=Math.max(1,Math.ceil((state.empty?0:ITEMS.length)/per));
   if(pages<2) return;
   ev.preventDefault();
-  state.page=(state.page+(ev.deltaY>0?1:-1)+pages)%pages; renderGrid();
+  if(!ev.deltaY || wheelFrame) return;
+  const step=ev.deltaY>0?1:-1;
+  wheelFrame=requestAnimationFrame(()=>{
+    wheelFrame=0;
+    const total=Math.max(1,Math.ceil((state.empty?0:ITEMS.length)/CAP[state.grid]));
+    state.page=(state.page+step+total)%total; renderGrid();
+  });
 },{passive:false});
 let hoverTimer=null;
 tile.addEventListener('mouseenter',()=>{ if(state.hoverExpand && !state.expanded) hoverTimer=setTimeout(()=>setExpanded(true),400); });
@@ -910,7 +947,8 @@ $('#btnSave').onclick = ()=>{ hideSettings(); toastMsg('设置已保存（样板
     const b=Math.round(bMin + v/100*(bMax-bMin));
     if(p.refractiveIndex!==n || p.bezelWidth!==b){ p.refractiveIndex=n; p.bezelWidth=b; if(state.glass) reapplyAllGlass(); }
     renderLegend(); };
-  const set=ev=>{ const r=sl.getBoundingClientRect(); v=Math.max(0,Math.min(100,(ev.clientX-r.left)/r.width*100)); dirty=true; paint(); apply(); };
+  let pendingFrame=0;
+  const set=ev=>{ const r=sl.getBoundingClientRect(); v=Math.max(0,Math.min(100,(ev.clientX-r.left)/r.width*100)); dirty=true; paint(); if(!pendingFrame) pendingFrame=requestAnimationFrame(()=>{ pendingFrame=0; apply(); }); };
   sl.addEventListener('pointerdown',e=>{ sl.setPointerCapture(e.pointerId); set(e); 
     const mv=e2=>set(e2), up=()=>{ sl.removeEventListener('pointermove',mv); sl.removeEventListener('pointerup',up); sl.removeEventListener('pointercancel',up); };
     sl.addEventListener('pointermove',mv); sl.addEventListener('pointerup',up); sl.addEventListener('pointercancel',up); });
@@ -977,14 +1015,14 @@ $('#btnSpec').onclick = ()=>{ spec.classList.toggle('show'); drawSpec(); $('#btn
 /* KI-014：模拟拖入必须真正改数据（此前只改提示，与"拖放排序"同病） */
 $('#btnAdd').onclick = ()=>{ const n='新快捷方式 '+(ITEMS.length+1);
   ITEMS.push({n:n, e:'📄', c:'linear-gradient(160deg,#9aa5b1,#55606b)'});
-  state.page=0; renderTile(); renderGrid();
+  state.page=0; applyLayout(); renderTile(); renderGrid(); drawSpec();
   toastMsg('已加入 1 个快捷方式（'+n+'）'); };
 $('#btnMissing').onclick = ()=>{ state.missing=!state.missing;
   $('#btnMissing').textContent = state.missing?'恢复目标':'模拟目标丢失';
   if(!state.expanded) setExpanded(true); else renderGrid(); };
 $('#btnEmpty').onclick = ()=>{ state.empty=!state.empty;
   $('#btnEmpty').textContent = state.empty?'退出空态':'演示空态';
-  if(!state.expanded) setExpanded(true); else { renderTile(); renderGrid(); } };
+  if(!state.expanded) setExpanded(true); else { applyLayout(); renderTile(); renderGrid(); drawSpec(); } };
 $('#btnStrength').onclick = ()=>{ state.strength = state.strength==='soft'?'strong':'soft';
   $('#btnStrength').textContent = state.strength==='soft'?'折射：克制':'折射：强';
   $('#btnStrength').classList.toggle('on', state.strength==='strong');
@@ -1010,7 +1048,7 @@ function reapplyAllGlass(){
        #toast（display:block 但 opacity:0）与 display:none 容器内的 #matB 会被误建玻璃 */
     const cs = getComputedStyle(el);
     if(!el.isConnected || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return;
-    if(glassHandles[k]) destroyGlass(k);
+    if(glassHandles[k] && glassSignatures.get(k) === JSON.stringify(glassOpts())) return;
     applyGlass(k, map[k]);
   });
 }
@@ -1019,7 +1057,7 @@ function reapplyAllGlass(){
    规格标注（v2：玻璃物理参数 + 产品端 Direct2D 效果映射）
    ============================================================ */
 function drawSpec(){
-  if(!spec.classList.contains('show')){ spec.innerHTML=''; return; }
+  if(!spec.classList.contains('show')){ spec.replaceChildren(); specMarkup=''; return; }
   const t=tile.getBoundingClientRect();
   const g=state.expanded? grid.getBoundingClientRect():null;
   const cell=state.expanded? grid.querySelector('.cell'):null;
@@ -1047,7 +1085,7 @@ function drawSpec(){
     parts.push(box(dr));
     list.push(
       ['面板：单层玻璃（禁止玻璃叠玻璃）· 圆角 30 · 内边距 16 · 无实底色板',0],
-      ['网格 '+state.grid+' · 格子 '+SZ.cell+'×'+SZ.cell+' · 间距 '+SZ.gap+'（面板 '+panelW()+' × '+panelH()+' DIP，与 v1 尺寸完全一致）',0],
+      ['网格 '+state.grid+' · 显示 '+rows()+' 行 · 格子 '+SZ.cell+'×'+SZ.cell+' · 间距 '+SZ.gap+'（面板 '+panelW()+' × '+panelH()+' DIP）',0],
       ['条目：图标 48 · 名称 11/14 两行 · 悬停=玻璃高光（内高光 + 7% 描边），不再叠第二层玻璃',0],
       ['分页圆点 6 · 间距 8 · 当前页 scale 1.15',0],
       ['动效：展开 300ms cubic-bezier(.16,1,.3,1)（弹簧感）· 收起 220ms · 悬停 90ms · 按压 .96',0],
@@ -1062,7 +1100,8 @@ function drawSpec(){
   const x0=(g? g.right : t.right)+18, y0=t.top;
   parts.push(line((g? g.right : t.right)+2, y0, x0-6, y0, 2));
   list.forEach((row,i)=> parts.push(lab(x0, y0+i*21, row[0], row[1])));
-  spec.innerHTML=parts.join('');
+  const markup=parts.join('');
+  if(markup!==specMarkup) spec.innerHTML=specMarkup=markup;
 }
 
 /* ============================================================
@@ -1076,16 +1115,16 @@ if(q.get('theme')==='light'){ state.theme='light'; document.body.classList.add('
 if(q.get('expand')==='right'){ state.dir='right'; $('#btnExpandDir').textContent='向右展开'; }
 if(q.get('strength')==='strong'){ state.strength='strong'; $('#btnStrength').textContent='折射：强'; $('#btnStrength').classList.add('on'); }
 if(q.get('glass')==='0'){ state.glass=false; $('#btnGlass').textContent='折射：关'; $('#btnGlass').classList.add('on'); }
-const pos = (q.get('pos')||'120,430').split(',').map(Number);
+const xy = (q.get('pos')||'120,430').split(',').map(Number);
+const pos = xy.length===2 && xy.every(Number.isFinite) ? xy : [120,430];
 widget.style.left=pos[0]+'px'; widget.style.top=pos[1]+'px';
 
 probeBackend();
-applyLayout(); renderTile(); renderGrid();
 
 /* 顶层玻璃元素（#taskbar 始终可见；#toast 延迟到首次显示时再施加，避免对 opacity:0 元素白付一次滤镜成本） */
 if(state.glass){ applyGlass('taskbar','#taskbar'); }
 
-if(q.get('state')==='expanded'){ widget.classList.add('expanded','settled'); state.expanded=true; applyLayout(); renderTile(); renderGrid(); }
+if(q.get('state')==='expanded'){ widget.classList.add('expanded','settled'); state.expanded=true; }
 if(q.get('hover')==='1'){ state.hoverExpand=true; $('#btnHover').textContent='悬停展开：开'; $('#btnHover').classList.add('on'); $('#swHover').classList.add('on'); }
 if(q.get('missing')==='1'){ state.missing=true; $('#btnMissing').textContent='恢复目标'; }
 if(q.get('empty')==='1'){ state.empty=true; $('#btnEmpty').textContent='退出空态'; }
@@ -1101,7 +1140,12 @@ if(q.get('hud')==='0'){ $('#hud').style.display='none'; diag.style.display='none
 /* 所有参数就位后统一重绘（保证截图反映最终状态） */
 applyLayout(); renderTile(); renderGrid(); ensureTileGlass(); ensurePanelGlass();
 if(spec.classList.contains('show')) drawSpec();
-window.addEventListener('resize', ()=>{ applyLayout(); if(spec.classList.contains('show')) drawSpec(); });
+let resizeFrame=0;
+window.addEventListener('resize', ()=>{
+  if(!resizeFrame) resizeFrame=requestAnimationFrame(()=>{
+    resizeFrame=0; applyLayout(); if(spec.classList.contains('show')) drawSpec();
+  });
+});
 /* KI-013：时钟确定性 —— ?clock= 冻结时钟（截图可复现），否则实时更新 */
 const clockSeed = q.get('clock');
 if(clockSeed){ $('#clock').textContent = clockSeed; }

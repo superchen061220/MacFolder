@@ -61,18 +61,22 @@ $dumperr = $dump + '.err'
 # KI-012：stderr 不再混入报告（旧方案 Edge 的 QQBrowser 提示曾污染 stdout）
 function Dump-Dom {
   param([string]$Url, [int]$Budget = 4000, [string]$WantJson = '')
-  $port = Get-Random -Minimum 9500 -Maximum 9900
+  $profileDir = Join-Path $prof ([guid]::NewGuid().ToString('N'))
+  $portFile = Join-Path $profileDir 'DevToolsActivePort'
   $p = Start-Process -FilePath $edge -ArgumentList @(
     '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
     '--window-size=1440,900',
-    "--user-data-dir=$prof", "--remote-debugging-port=$port", $Url
+    ("--user-data-dir=" + [char]34 + $profileDir + [char]34), '--remote-debugging-port=0', $Url
   ) -PassThru -WindowStyle Hidden
   $title = ''
   try {
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     while ([DateTime]::UtcNow -lt $deadline) {
       Start-Sleep -Milliseconds 400
-      try { $tabs = Invoke-RestMethod ("http://127.0.0.1:{0}/json" -f $port) -TimeoutSec 2 }
+      try {
+        $port = [int](Get-Content -LiteralPath $portFile -TotalCount 1 -ErrorAction Stop)
+        if ($port -lt 1 -or $port -gt 65535) { continue }
+        $tabs = Invoke-RestMethod ("http://127.0.0.1:{0}/json" -f $port) -TimeoutSec 2 }
       catch { continue }
       # 等待样板把自证 JSON 写入 title（静态 title 无 '| {'，避免抓到初始页）
       $page = @($tabs) | Where-Object { $_.type -eq 'page' -and $_.title -like 'MacFolder UI 样板*' -and $_.title -match '[|]\s*\{' } | Select-Object -First 1
@@ -82,7 +86,7 @@ function Dump-Dom {
   } finally {
     # 仅清理本次实例（按独立 profile 识别），不动用户常驻 Edge
     Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" -ErrorAction SilentlyContinue |
-      Where-Object { $_.CommandLine -like "*$prof*" } |
+      Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profileDir) } |
       ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   }
   return $title
@@ -96,7 +100,7 @@ $reTitle = '[|]\s*(\{.*\})$'
 
 # KI-005：用例 7 → 13 个 URL（01-11 交付图 + 折射关闭对照 + 5x4 网格）；P2-5：+1 负向（?grid=constructor）共 14
 
-# KI-004：size 取 panelW()/panelH() 公式值（3x3=324x336 / 4x4=424x436 / 5x4=524x436 / 空态=224x136）；收起态 panel 隐藏 → [0,0]
+# KI-004：14 项夹具。5x4 单页收为三行，3x3 多页始终三行，4x4 显示四行。
 
 $cases = @(
 
@@ -124,7 +128,7 @@ $cases = @(
 
   @{ n='对照:折射关闭';       q='?state=expanded&glass=0&hud=0&pos=120,300';      want=@{theme='dark'; glass='off'; grid='3x3'; cell=9;  probe='off';    size=@(324,336); cols=3} },
 
-  @{ n='5x4 网格';            q='?state=expanded&grid=5x4&hud=0&pos=120,200';     want=@{theme='dark'; glass='on'; grid='5x4'; cell=14; probe='panel';   size=@(524,436); cols=5} },
+  @{ n='5x4 单页三行';        q='?state=expanded&grid=5x4&hud=0&pos=120,200';     want=@{theme='dark'; glass='on'; grid='5x4'; cell=14; probe='panel';   size=@(524,336); cols=5} },
 
   @{ n='负向:非法grid';       q='?state=expanded&grid=constructor&hud=0&pos=120,300'; want=@{theme='dark'; glass='on'; grid='3x3'; cell=9; probe='panel'; size=@(324,336); cols=3} }
 
