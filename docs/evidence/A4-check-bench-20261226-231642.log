@@ -1,0 +1,16 @@
+# 证据: A4-check-bench
+Seconds=1 Tag=A4-check ResourcesOnly=True Slim=True
+环境: PowerShell 7.7.0 / Microsoft Windows 11 专业工作站版 Insider Preview
+时间: 2026-12-26 23:16
+--- 原始输出开始 ---
+
+## CPU / 工作集（A4 初测，3 文件夹 × 30 项，采样 1s × 2 工况）
+夹具: C:\Users\19155\AppData\Local\Temp\mf-bench-fix-73389bac\folders.json（3 文件夹 × 30 项）
+SHA256=467096A2F57E3140C7A2E8DD063637D4A51A588F738220C34B86A892AE67B7A4 CPU=one-core privateLimitBytes=41943040 warmup=4s
+mode sample elapsedMs WorkingSetPrivateBytes WorkingSetBytes
+collapsed PID=13428 startToLoopMs=311 polling=25ms
+collapsed 1 1085 15650816 40833024
+collapsed privatePeakMiB=14.926 totalPeakMiB=38.941 cpuPercent=0.0000 inBudget=True
+expanded PID=21224 startToLoopMs=310 polling=25ms
+expanded 1 1064 25239552 54673408
+expanded privatePeakMiB=24.070 totalPeakMiB=52.141 cpuPercent=0.0000 inBudget=True

@@ -1,0 +1,48 @@
+MacFolder 2026-12-23 | Windows x64 / MSVC / Ninja | 第五部分定向复检
+基线 tools/regression.ps1 -Batch B1
+结论: pass（检查项 2，失败 0）
+tools/build-b1.cmd Release + slim
+[OK] build succeeded: build\bin\MacFolder.exe
+[OK] build succeeded: build-slim\bin\MacFolder.exe
+PASS startup has no CaptureService dependency
+PASS build probes=True stub=False exit=0
+PASS build-slim probes=False stub=True exit=2
+BUILD OK Release (3.6s)
+PASS --test-config (0.2s)
+PASS --test-layout (0.1s)
+--test-drop
+OK   P5 拒绝空批次和不匹配的占位 ID
+OK   P5 两条结果只唤醒一次，消费前保留占位
+OK   P5 无窗口按 ID 定稿外部引用与副本
+OK   P5 已消费结果不重复应用，关闭后不接收任务
+checks=71 fail=0
+--test-undo
+OK   P5 保存失败精确回滚未初始化的条目表
+OK   P5 重新获取配置，待重试结果只写当前文件夹
+OK   P5 目标配置已消失时不调用保存
+OK   P5 恢复冲突后清理保留原备份与占用文件
+OK   P5 仅清理本实例未请求恢复的备份
+checks=60 fail=0
+--test-widget
+checks=324 fail=0
+--test-drop-break
+OK   P5 拒绝空批次和不匹配的占位 ID
+OK   P5 两条结果只唤醒一次，消费前保留占位
+OK   P5 无窗口按 ID 定稿外部引用与副本
+OK   P5 已消费结果不重复应用，关闭后不接收任务
+FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+checks=70 fail=1
+--test-undo-break
+OK   P5 保存失败精确回滚未初始化的条目表
+OK   P5 重新获取配置，待重试结果只写当前文件夹
+OK   P5 目标配置已消失时不调用保存
+OK   P5 恢复冲突后清理保留原备份与占用文件
+OK   P5 仅清理本实例未请求恢复的备份
+FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=1
+checks=59 fail=1
+pwsh -NoProfile -File tools/doc-linkcheck.ps1
+checked=352 broken=0 (docs/*.md + README.md)
+RESULT: PASS (exit 0)
+负向验证 -InjectBroken P5-missing-fixture.md
+checked=354 broken=2 (docs/*.md + README.md)
+RESULT: FAIL (exit 2)

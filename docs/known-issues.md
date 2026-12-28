@@ -1,5 +1,7 @@
 # MacFolder 已知问题登记（known-issues）
 
+> [当前审查报告与状态](current-status.md) 汇总 2026-12-23 更新与 2026-12-25 对全部历史审查报告的复核，包括 §105.3、§106.2、§106.3 及后续报告问题的现行状态。以下记录保留各批次当时的判断。
+
 | 项 | 值 |
 |---|---|
 | 版本 | v1（首次建立；逐条维护中） |
@@ -123,10 +125,10 @@
 | **KI-037** | P2 | [代码审查-性能与安全-v1.md](代码审查-性能与安全-v1.md)（PF-01…PF-06 / SEC-01…SEC-08） | 该报告 2026-10-11 产出、已分级、有修复建议，但**未登记 KI、未排期、无归属批次** —— 处于"已发现、无落点"状态（FD-10 同款掉档风险） | **R6（登记）/ B1（§4 红线）** | **已登记（本表）**：PF/SEC 十项按上表逐条指派（KI-035 承接 SEC-04；SEC-02 即 KI-034 已修）；**代码审查 §4 的 8 条产品端 C++ 红线要求 B1 并入设计文档附录**，否则 B1 将"无红线文档地"开始写代码 |
 | **KI-038** | P2 | 设计-v3 §7.1 · UI-v3 §5.1 · decisions.md D20 | **schema 2 的 `settings` 缺 3 个字段**：`collapseAfterLaunch`（**D20 已定稿决策的落点位**）、`grid`（新建文件夹默认值）、`coexistWarn`（F20 缓议预留）；且 `glassStrength` **单位口径漂移**（schema 存 0–1、UI 滑块 0–100，换算落点未定） | **B6** | **待实现**：B6 开工前补齐 5 字段 + 逐字段默认值/单位/与每文件夹字段的关系 <br>**已闭合（2026-10-21 · B6）**：`Settings` 全字段全部落盘（`settings{}`），读取按 §7.1.1 的白名单/区间/类型校验，非法值回落默认**并把原值写进日志**（`--test-config` S3 用唯一 token 断言"原值真的进了日志"）；`glassStrength` 存 0–1，UI 换算（0–100）留给 B6b。**新增一条契约冲突 KI-197**（`expand` 字段在 D29 后无消费方） |
 | **KI-039** | P2 | 设计-v3 §3:97 · UI-v3 §5:255-256 · 批次计划-v4 B6:272 | **菜单项清单三处不一致**：面板右键菜单 设计-v3 = 8 项（含"换图标"/"打开数据文件夹"/"重命名"）vs UI-v3 = 5 项；且"换图标"对应 F16（缓议）、"打开数据文件夹"在 B6 范围无对应条目、"重命名文件夹"无实现项 | **B5** | **待实现**：B5 ① 计划步冻结三份菜单的最终项数/项序/文案/快捷键列 <br>**已闭合（2026-10-21 · B6）**：`TrayHost::MenuLabels()`（6 项）/ `FolderWindow::PanelMenuLabels()`（7 项）/ `FolderWindow::MenuLabels()`（条目 6 项）各自**单点提供**文案与顺序，菜单构建只读这份清单；`--test-app` 按项数 + 逐项项序断言。「设置」这一项目前只弹提示框（面板本体 = B6b，见 KI-200） |
-| **KI-040** | P2 | 设计-v3 §3:95 · §7.3:272 · §7.9:323 · decisions D17 | **撤销栈与"拖出=移动 owned 副本"叠加时还原语义未定义**：① 拖出 effect 为 `DROP_LINK`（拖到聊天窗/回收站）时栈里记哪种；② 拖出后用户删了目标再 Ctrl+Z，"正确"是什么；③ 拖出=移动后 `owned` 副本被搬走而条目保留 → 条目立刻变 A7 灰显，与"拖出"直观预期相反 | **B5** | **待实现**：B5 计划须写"撤销条目结构 + 三条边界语义" |
+| **KI-040** | P2 | 设计-v3 §3:95 · §7.3:272 · §7.9:323 · decisions D17 | **撤销栈与"拖出=移动 owned 副本"叠加时还原语义未定义**：① 拖出 effect 为 `DROP_LINK`（拖到聊天窗/回收站）时栈里记哪种；② 拖出后用户删了目标再 Ctrl+Z，"正确"是什么；③ 拖出=移动后 `owned` 副本被搬走而条目保留 → 条目立刻变 A7 灰显，与"拖出"直观预期相反 | **B5** | **待实现**：B5 计划须写"撤销条目结构 + 三条边界语义" <br>**后续已闭合（2026-12-25 复核）**：`设计-v6` §7.9.1 已定 copy/move/link 三分与目标存在性语义，`src/b5/UndoStack.cpp` `PlanDragOutUndo` 与 `FolderWindowB5.cpp` 实现，`--test-undo` 60/0（详见 `current-status.md`） |
 | **KI-041** | P2 | 批次计划-v4 B7a · [液态玻璃备忘 §5/§7.2](液态玻璃原生落地路径备忘-v1.md) | **B7a 的"抓帧常驻循环"无批次承接**：屏幕变更驱动、脏区域、跨屏拆分、`Suspended` 挂起/恢复、`DXGI_ERROR_ACCESS_LOST` 重建、与动画帧率解耦 —— 这些是**运行时行为**，B1 探针只覆盖一次性可行性 | **B7a-1（新拆分）** | **待实现**：B7a 拆为 B7a-1（抓帧常驻化 4–6h）+ B7a-2（效果链 + 保底 5–8h）<br>**已闭合（2026-10-21 · B7a-1）**：`src/capture/CaptureService.{h,cpp}` —— 每 output 一个 duplication、专用线程、脏区过滤、`Suspend/Resume`、`ACCESS_LOST` 重建、HDR 分支、跨屏纯函数；`--test-capture` **27/0**、门禁 0 exit=2。仍未接进 App 生命周期（B7a-2 消费者出现时接），见 §62 |
-| **KI-042** | P3 | 设计-v3 §6.2 | `--probe-glass-chain` 只测 96×96 / 524×436 两极值，**缺 bezelWidth 余量**（`bMax=28`，真实拷贝区 = 580×492）—— 而后者才是 B7a 的最大开销点 | **B1** | **待实现**：B1 探针加第三尺寸 580×492（或按 bezelWidth 参数化输出小表） |
-| **KI-043** | P3 | 设计-v3 §6.2:187-196 | `--probe-desktop-layer` 6 项实验中第 3/4/5 项（Alt+Tab / Win+D / 全屏独占）**是人工项**（且硬约束禁止注入输入），却承担 L1/L2/L3 拍板的全部判据；A9 首次通过批次 = B1 → B1 停等点要看的东西有相当部分 B1 自己给不出 | **B1** | **待实现**：B1 卡片把 6 项拆为「机器可判（句柄/样式/层级/任务栏相交/Alt+Tab 间接判定）+ 人工可判（Win+D/全屏/多屏观感）」 |
+| **KI-042** | P3 | 设计-v3 §6.2 | `--probe-glass-chain` 只测 96×96 / 524×436 两极值，**缺 bezelWidth 余量**（`bMax=28`，真实拷贝区 = 580×492）—— 而后者才是 B7a 的最大开销点 | **B1** | **待实现**：B1 探针加第三尺寸 580×492（或按 bezelWidth 参数化输出小表） <br>**后续已闭合（2026-12-25 复核）**：`src/probe/ProbeGlassChain.cpp:257` 已含 `含折射带余量 580x492`，`src/probe/ProbeMaterial.cpp:158` 尺寸组同含 `580×492` |
+| **KI-043** | P3 | 设计-v3 §6.2:187-196 | `--probe-desktop-layer` 6 项实验中第 3/4/5 项（Alt+Tab / Win+D / 全屏独占）**是人工项**（且硬约束禁止注入输入），却承担 L1/L2/L3 拍板的全部判据；A9 首次通过批次 = B1 → B1 停等点要看的东西有相当部分 B1 自己给不出 | **B1** | **待实现**：B1 卡片把 6 项拆为「机器可判（句柄/样式/层级/任务栏相交/Alt+Tab 间接判定）+ 人工可判（Win+D/全屏/多屏观感）」 <br>**后续已闭合分组契约（2026-12-25 复核）**：`设计-v6` §6.2 已分机器可判/人工可判两组，L1 挂载由双路径发现实测 `l1=PASS`（KI-044）；Win+D/全屏/UAC 等 A9 人工环境复检仍在 `current-status.md` REV-09 跟踪 |
 
 > **R6 审查的可复核入口**：[设计方案审查-R6-v1.md](设计方案审查-R6-v1.md) §1 十条发现 · §3 落地对照表 · §4 实测原始输出。
 > **R6 本轮已修**：KI-034（P1，含门禁 0 负向证明）· KI-035 · KI-036 · KI-037（登记）。
@@ -3843,7 +3845,7 @@ capture 34 / material 39 / crash 19 / crashdump 3` = **946 项 ALL GREEN**（`ru
 
 | # | 位置 | 现象 | 现状 |
 |---|---|---|---|
-| **KI-307** | `probe/ProbeB6.cpp` A5（`--test-crash`） | 「A5 多数轮次子进程真的写过」要求 ≥12/16（`roundsWithWrite*10 >= rounds*7`）。**连跑 12 支门禁**时首次全量跑掉到 **9/16** 报红；单独跑三次为 **14 / 13 / 15** 全绿。根因是首次写盘（600 项序列化 + `FlushFileBuffers`）在负载/杀软过滤驱动介入时超过 400ms 宽限（KI-286 已把宽限从 90ms 提到 400ms）。 | **与本轮改动无关**（该子进程走 `--save-loop`，不经过 `RunApp`）。是否再放宽宽限 / 改成"轮询到首次写完再开始计偏移"**待拍板** —— ⚠ 不能改成"轮询到 crash-N 再杀"，那会系统性偏向"刚写完"，正是 §60 否定的做法 |
+| **KI-307** | `probe/ProbeB6.cpp` A5（`--test-crash`） | 「A5 多数轮次子进程真的写过」要求 ≥12/16（`roundsWithWrite*10 >= rounds*7`）。**连跑 12 支门禁**时首次全量跑掉到 **9/16** 报红；单独跑三次为 **14 / 13 / 15** 全绿。根因是首次写盘（600 项序列化 + `FlushFileBuffers`）在负载/杀软过滤驱动介入时超过 400ms 宽限（KI-286 已把宽限从 90ms 提到 400ms）。 | **与本轮改动无关**（该子进程走 `--save-loop`，不经过 `RunApp`）。是否再放宽宽限 / 改成"轮询到首次写完再开始计偏移"**待拍板** —— ⚠ 不能改成"轮询到 crash-N 再杀"，那会系统性偏向"刚写完"，正是 §60 否定的做法 <br>**后续已修（2026-12-25 代码核对）**：未采用轮询文件方案，改为每轮独立命名事件由子进程首写完成 `SetEvent`（`ProbeB6.cpp:871-874`），父进程 `WaitForMultipleObjects` 等首写后再按偏移终止（`:922-958`），`run-gate.ps1` `Expect` 已同步为 21；本轮未重跑破坏性 `--test-crash` |
 
 ### 106.3 未做
 
@@ -3873,3 +3875,27 @@ capture 34 / material 39 / crash 19 / crashdump 3` = **946 项 ALL GREEN**（`ru
 **局限**：X-02 / X-03 仍是合成消息（未真实跨不同缩放显示器 / 未真实 Alt+Tab）；X-05 ~ X-07 未修。
 
 **全量门禁观察（2026-12-21 13:18，`MF_GATE_TAG=xfix-20261221`）**：`render 181 / layout 80 / drop 42 / undo 36 / config 68 / app 69 / crash 19 / crashdump 3 / settings 81 / material 39 / capture 34` 全部 OK；`test-widget` 在该次全量跑里出现 1 条 `KI-187②` 偶发红（单独立即复跑 `checks=324 fail=0` 通过，与已知 KI-187 偶发同型）；`probe-glass-snapshot` 与 `-break` 在本机写前两张 PNG 后以 `0xC0000005` 退出（该探针不引用本轮改动的 FolderWindow/Undo 分支，属既有/环境问题，未在本轮修）。故本轮结论限定为"相关两支正例 + 负向证明 + 独立夹具全过"，不把全量 run-gate 宣称为全绿。
+
+---
+
+## 108. 补充审计第二部分（X-05 ~ X-07）修复（2026-12-22）
+
+> 来源：[MacFolder-补充审计-20261220.md](MacFolder-补充审计-20261220.md) §2（代码路径确证的三条）。用户拍板"接续修第二部分"，并对 X-05 选**一律回滚**语义。
+> 改动：`src/main.cpp`、`src/ui/SettingsWindow.{h,cpp}`、`src/ui/FolderWindowB5.cpp`、`src/config/ConfigStore.cpp`、`src/probe/ProbeSettings.cpp`、`src/probe/ProbeB5.cpp`、`tools/recheck/run-gate.ps1`。
+
+| 编号 | 级别 | 位置 | 缺陷 | 修法与验证 |
+|---|---|---|---|---|
+| **KI-312**（X-05） | **P1** | `main.cpp::ApplySettingsChange` + `SettingsWindow::{SetValue,SetHotkeyText}` | 落盘失败时 `cfg.settings` 已被面板改成新值且**不回滚**：热键/自启实际未生效却提示"本次运行内生效"；之后任意一次落盘成功（移动挂件、改条目、退出保存）会把失败值一并写进磁盘，与"重启后恢复原值"相反 | **语义定为"一律回滚"**：`Deps::onChanged` 由 `void` 改为 `bool`（返回是否落盘成功）；面板新增 `committed_` 快照（`Create`/`ShowAt` 建立、每次提交成功前移），失败时把 `cfg.settings` 整体回滚并重绘；`ApplySettingsChange` 落盘失败即 **return false，不做任何副作用**（含纯内存项），提示改为"本次改动已撤销，设置保持原值"。`--test-settings` 新增 9 条断言（81 → **90**） |
+| **KI-313**（X-06） | P3 | `FolderWindowB5.cpp::InvokeMenuItem` 的 `kMenuCopyPath` | `GlobalAlloc`/`SetClipboardData` 失败仍写成功日志并 `return true`；`SetClipboardData` 失败时未 `GlobalFree` ⇒ 泄漏一个 HGLOBAL；`OpenClipboard` 失败无提示 | 逐调用检查返回值：`OpenClipboard` 失败记 Warn 并返回 false；`EmptyClipboard` 失败只记 Warn（后续仍会覆盖 `CF_UNICODETEXT`）；`GlobalLock` 失败 `GlobalFree`；`SetClipboardData` 失败 `GlobalFree` + Warn，只有真成功才记成功日志并返回 true。`--test-undo` 新增 4 条断言（36 → **40**） |
+| **KI-314**（X-07） | P3 | `ConfigStore.cpp::WriteFileAtomic` | `FlushFileBuffers` / `CloseHandle` 返回值被忽略：刷盘失败仍继续 `ReplaceFileW`/`MoveFileEx` 替换正式配置，破坏"写全并落盘后才替换"的原子写承诺 | 检查两者返回值，任一失败即 `DeleteFileW(tmp)` 并返回 false，**不进入替换阶段**；记 Warn（带 flushed/closed 两位）。`--test-config` 68 项复跑全绿（成功路径未回归） |
+
+**断言数**：`--test-settings` 81 → **90**（+9）、`--test-undo` 36 → **40**（+4）；`run-gate.ps1` 的 `Expect` 已同步。
+
+**门禁 0（负向证明）**：把 `SettingsWindow::CommitOrRollback` 临时改回"忽略落盘结果、不回滚"、`kMenuCopyPath` 改回"失败也报成功"重建后 ——
+- `--test-settings` **exit=2**，X-05 相关 **8 条如期报红**（`SetValue` 返回值、theme/热键/自启回滚、面板读数、三条"失败值未被后续落盘带进磁盘"）—— **负向证明成立**。
+- `--test-undo` **exit=0（未红）** —— ⚠ **X-06 的负向证明不成立**：新增断言注入的是"剪贴板已被占用 ⇒ `OpenClipboard` 失败"，而**修前代码本来就 `return false`**（`if (!OpenClipboard(hwnd_)) return false;`）⇒ 该断言测的是修前已正确的路径。真正的缺陷分支（`GlobalAlloc` / `SetClipboardData` 失败）**没有确定性注入手段**，本轮未做负向证明，X-06 的正确性仅由代码路径保证。X-07 同理（`FlushFileBuffers` 失败无法在门禁里确定性注入）。
+- 换回修复版重建：`settings 90/0`、`undo 40/0`、`config 68/0`、`app 69/0` 全绿。
+
+**局限**：① X-06 / X-07 缺负向证明（无确定性失败注入手段）；② X-05 的失败注入是**探针侧开关**（`injectSaveFail` 直接让 `onChanged` 返回 false），未构造真实只读配置/满盘；③ 产品路径未实机验证（未在真实只读配置下点面板）。
+
+**全量门禁观察（2026-12-22 12:55，`MF_GATE_TAG=xfix2-20261222`，exe sha256 `D0FF6C9C…AFCA6`）**：总计 **989 项**；正例 12 支里 **11 支全绿**（`widget 324 / render 181 / layout 80 / drop 42 / undo 40 / config 68 / app 69 / crashdump 3 / settings 90 / material 39 / capture 34 / probe-glass-snapshot 4`），破坏组 3 支如期红（`drop-break / undo-break / glass-snapshot-break`）。唯一红项是 `test-crash` 的 **A5「多数轮次真的写过」9/16** —— 即 **KI-307 已知抖动**（连跑 12 支负载下掉到 9/16，单跑三次实测 **19/0 全绿**），与本轮改动无关。日志：`docs/evidence/ANIM-scale-gate-xfix2-20261222-20261222-1255.log`。故本轮结论：**除 KI-307 抖动外全量绿**。

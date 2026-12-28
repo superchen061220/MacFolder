@@ -1,0 +1,5 @@
+3x30 local exe, wall CPU per core, WS MiB, warmup 4s, 10 samples 1s, 20ms readiness polling; CPUs=16; sha256=17B2DF05E9B8624A2C06C9B1F72442F52B313FA2FDC666C915D9A8F1288A5AEB
+collapsed startToLoopMs=510
+collapsed cpuPercent=0 peakMiB=48.72 samples=48.72 48.72 48.72 48.72 48.72 48.72 48.72 48.72 48.72 48.72
+expanded startToLoopMs=329
+expanded cpuPercent=0.62 peakMiB=55.12 samples=52.42 54.93 54.93 54.93 52.81 52.81 52.81 55.12 55.12 55.12

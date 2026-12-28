@@ -1,5 +1,7 @@
 # MacFolder 补充审计（2026-12-20）
 
+> **状态导引（2026-12-25 复核）**：本报告 **X-01～X-07 七项全部已完成代码修复**（KI-308～314，分述见下两节修复状态与 `known-issues.md` §107/§108），已从当前问题清单移出，本文件保留复现、独立夹具与负向证明细节作历史证据。X-06/X-07 的确定性失败注入负向证明缺口仍在 [当前审查报告与状态](current-status.md) REV-17 跟踪；其余当前问题亦以该文件为唯一现行清单。
+
 > 问题：除已登记问题外，还能找到什么其他问题。
 > 范围：当前工作区（含未提交改动）；只读源码 + 一个**临时独立夹具**（链接 `build\` 里的产品 `.obj`，不含 `main.cpp.obj` 与探针）在进程内调用产品同一路径。夹具不改产品代码、不注入真实键鼠。
 > 基线：`docs/known-issues.md`（KI-001…KI-307）、`docs/MacFolder-排查与清理报告-20261220.md`、`docs/MacFolder-UI观感审计-20261207.md`。以下 7 条在写报告时均**未见登记**。
@@ -32,6 +34,18 @@
 - 门禁 0（负向证明）：临时把 `FolderWindow.cpp` / `FolderWindowB5.cpp` 换回修复前版本（探针保持新版）重建后 —— `--test-widget` **checks=324 fail=3**（X-01/X-02/X-03 如期红）、`--test-undo` **checks=36 fail=5**（X-04 及其连带重试断言如期红）；换回修复后版本重建，两支全绿。
 - 独立夹具复跑：[EXTRA-FIX-20261221-window-harness.log](evidence/EXTRA-FIX-20261221-window-harness.log) —— Test1 锚点 delta `(0,0)`、Test2 取消后 `captureIsWindow=0 captureHeld=0`、Test3 `undo=0 model n=0` 且备份仍在、Test4 拖动 +30px ⇒ 锚点 delta `(30,0)`；夹具 `exit=0`。
 - X-05 ~ X-07 本轮**未修**，仍待排期。
+
+### 修复状态（2026-12-22，第二部分）
+
+用户拍板接续修 §2 的三条（X-05 ~ X-07），并对 X-05 选**一律回滚**语义。已修并登记为 **KI-312 ~ KI-314**（见 `docs/known-issues.md` §108）：
+
+| 编号 | KI | 修复 | 验证 |
+|---|---|---|---|
+| **X-05** | **KI-312** | `Deps::onChanged` 由 `void` 改为 `bool`（返回是否落盘成功）；面板新增 `committed_` 快照，失败时整体回滚 `cfg.settings` 并重绘；`ApplySettingsChange` 落盘失败即 return false，**不做任何副作用**（含纯内存项），提示改为"本次改动已撤销，设置保持原值" | `--test-settings` 81 → **90**（+9）；负向证明：改回"忽略落盘结果、不回滚" ⇒ **8 条如期红、exit=2** |
+| **X-06** | **KI-313** | 逐调用检查返回值：`OpenClipboard` 失败记 Warn 返回 false；`GlobalLock`/`SetClipboardData` 失败 `GlobalFree`；只有真成功才记成功日志并返回 true | `--test-undo` 36 → **40**（+4）；⚠ **负向证明不成立**（注入的 `OpenClipboard` 失败路径修前本就 return false，真正的 `GlobalAlloc`/`SetClipboardData` 失败分支无法确定性注入） |
+| **X-07** | **KI-314** | `WriteFileAtomic` 检查 `FlushFileBuffers` / `CloseHandle` 返回值，任一失败即删临时文件并返回 false，不进入替换阶段 | `--test-config` 68 项复跑全绿（成功路径未回归）；⚠ 同样无确定性失败注入手段 |
+
+**局限**：X-06 / X-07 缺负向证明；X-05 的失败注入是探针侧开关（`injectSaveFail`），未构造真实只读配置/满盘；产品路径未实机验证。
 
 ---
 

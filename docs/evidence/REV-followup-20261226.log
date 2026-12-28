@@ -1,0 +1,37 @@
+Release SHA256 F0A8D29CB05A92D577A44FAC69AC13CEA32FC9543D3E87DCA0859FD853077CC7
+slim SHA256 27829F4FE07530DC1407E0B8266EB3AEA6627BD2CB0917E020C24EDC6FC0C240
+BUILD OK Release (5.1s)
+PASS --test-config (0.1s)
+PASS --test-layout (0.1s)
+--test-launch=3
+2026-12-26 23:13:29.786 [INF] test-launch 完成 ok=3/3 失败=0 allExited=1 handleTimeoutLeft=0 pidSnapshotNoise=0 坏目标失败分支=目标不存在或已被移动(err=2) 失败映射单元断言=6+1 全通过
+--probe-shots
+2026-12-26 23:12:31.428 [INF] 收起预览图标数=4
+2026-12-26 23:12:36.903 [WRN] SKIP B1-shot-03-desktop-layer.png：SetParent 之后窗口沉在桌面图标层之下，该区域被桌面图标覆盖（A/B 无变化）。这是 SetParent 的固有行为，不是缺陷；此图需在窗口区域无桌面图标时才能拍到。产品已于 2026-10-22 改为 owner(Progman)（图标之上），不再走这条路径 —— 本图仅作为该档位的实测记录保留。
+2026-12-26 23:12:40.006 [WRN] SKIP 托盘截图：托盘图标当前没有**可见**的区域 —— 图标矩形=(1580,1198)-(1620,1258)（几乎全在屏幕外）。任务栏被隐藏或图标在溢出区，本机拍不到。如实跳过，不产出假图。
+2026-12-26 23:12:40.007 [INF] PROBE-SHOTS-RESULT failures=0
+2026-12-26 23:12:40.007 [INF] 主体图全部通过像素 A/B 自证（未能拍到者已如实 SKIP 并写明原因，不交假图）
+--probe-glass-snapshot
+OK   背板非黑（宿主快照拿到了壁纸）  1000/1000
+OK   背板真的进了着色器（合成灰背板，中心亮度必须变）  合成灰=73 无背板=27 | 真实桌面Δ=13（诊断）
+OK   [GS-03] 棋盘边缘色散 |Δ(R−B)| > 8  合成=59 真实桌面=42（真实桌面值只作诊断，不作判据）
+OK   [GS-04] 无背板时开关色散应逐像素一致  
+contrast name dark pixels=1782 p10=12.6496 median=15.5826
+contrast name light pixels=1485 p10=10.0596 median=12.1461
+contrast empty dark pixels=530 p10=7.60459 median=10.2931
+contrast empty light pixels=432 p10=6.58467 median=7.63054
+checks=4 fail=0
+--probe-glass-snapshot-break
+OK   背板非黑（宿主快照拿到了壁纸）  1000/1000
+OK   背板真的进了着色器（合成灰背板，中心亮度必须变）  合成灰=73 无背板=27 | 真实桌面Δ=13（诊断）
+FAIL [GS-03] 棋盘边缘色散 |Δ(R−B)| > 8  合成=0 真实桌面=42（真实桌面值只作诊断，不作判据）
+OK   [GS-04] 无背板时开关色散应逐像素一致  
+checks=4 fail=1
+Before text treatment, same desktop fixture:
+contrast name dark pixels=1629 p10=4.14475 median=6.18751
+contrast name light pixels=1562 p10=1.83957 median=4.00067
+contrast empty dark pixels=483 p10=2.71997 median=3.77441
+contrast empty light pixels=450 p10=1.77618 median=2.43334
+OK   收起态图标右键 → 应弹出菜单且首项为"展开"    after=展开    expect=展开    被点节点仍在文档=True
+
+自检全部通过。

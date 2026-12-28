@@ -1,0 +1,20 @@
+仅运行所选门禁 test-settings, test-app, test-config, test-layout, test-render, b5-test-drop, b5-test-undo, test-material, test-capture, probe-glass-snapshot, probe-glass-snapshot-break
+=== MacFolder gate run: tag=rev28 at 2026-12-28 19:08:42 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 84728C947768D8AECBE6DFD1288D5BFC9B2A59DB61643EE85509E5304A4D5F42
+
+--- test-render: exit=0 checks=233 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=89 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=73 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=62 fail=0 非自证FAIL行=0 [OK]
+--- test-config: exit=0 checks=75 fail=0 非自证FAIL行=0 [OK]
+--- test-app: exit=0 checks=69 fail=0 非自证FAIL行=0 [OK]
+--- test-settings: exit=0 checks=97 fail=0 非自证FAIL行=0 [OK]
+--- test-material: exit=0 checks=39 fail=0 非自证FAIL行=0 [OK]
+--- test-capture: exit=0 checks=34 fail=0 非自证FAIL行=0 [OK]
+--- probe-glass-snapshot: exit=0 checks=4 fail=0 非自证FAIL行=0 [OK]
+--- probe-glass-snapshot-break: exit=2 checks=4 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [GS-03] 棋盘边缘色散 |Δ(R−B)| > 8  合成=0 真实桌面=42（真实桌面值只作诊断，不作判据）
+
+总计 checks=775（10 支正例）
+=== RESULT: ALL GREEN ===

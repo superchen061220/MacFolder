@@ -1,0 +1,52 @@
+MacFolder 审查报告历史问题复核（2026-12-25）
+范围：当前本地工作区（HEAD 2daee87 + 未提交改动）
+复核时 git status --porcelain：81 条记录（29 条已跟踪文件修改、52 条未跟踪条目；未跟踪目录按折叠条目计）
+被测二进制：build/bin/MacFolder.exe
+  mtime = 2026-12-25 21:46:04（src 最新源码 mtime = 2026-12-25 21:45:59，二进制较新）
+  SHA-256 = 689a364166b92df5b91cb0492dd2460fc8dd34f365d57ea77a392795f23aa1ed
+
+一、非破坏定向门禁（直接在新建临时目录运行 build/bin/MacFolder.exe --test-<name>=<tmpdir>，未改 docs/evidence 原证据）
+  test-render   : exit=0  报告 checks=208 fail=0（含 1 行刻意报红的 [自证] 行，不计入 fail）
+  test-layout   : exit=0  报告 checks=80  fail=0（含 1 行 [自证]）
+  test-widget   : exit=0  报告 checks=331 fail=0（含 1 行 [自证]，本次未复现 KI-187② 偶发）
+  test-settings : exit=0  报告 checks=95  fail=0
+  test-drop     : exit=0  报告 checks=73  fail=0
+  test-undo     : exit=0  报告 checks=60  fail=0
+  test-config   : exit=0  报告 checks=72  fail=0
+  test-app      : exit=0  报告 checks=69  fail=0
+  test-material : exit=0  报告 checks=39  fail=0
+  test-capture  : exit=0
+  上述 9 支有 checks 汇总的套件合计：实际 1027 / fail=0；run-gate.ps1 对这 9 支的 Expect 合计 1002。
+
+二、新确认：run-gate.ps1 Expect 计数漂移（P1）
+  tools/recheck/run-gate.ps1 当前值与本次实测报告值：
+    line 62  test-widget : Expect=324，实测 checks=331（+7）
+    line 63  test-render : Expect=192，实测 checks=208（+16）
+    line 69  test-drop   : Expect=71， 实测 checks=73（+2）
+  脚本 line 160-165 将 checks != Expect 置为 COUNT-MISMATCH，line 173/188 将 $countNote 非空计入 $bad 并置 $anyFail=$true。
+  结论：这 9 支单跑全部 exit=0 且报告 fail=0，但按当前 run-gate.ps1 跑全量必因上述 3 支 COUNT-MISMATCH 判红。
+  未直接执行 run-gate.ps1 的原因：其 line 139 会强杀所有运行中的 MacFolder.exe，且上述静态+实测条件已足以判定结果。
+
+三、新确认：probe-glass-snapshot 正例失败且破坏组失去目标区分力（P1）
+  调用方式：MacFolder.exe --probe-glass-snapshot=<临时目录> / --probe-glass-snapshot-break=<临时目录>
+  注意：该探针报告文件在 ProbeGlassSnapshot.cpp:105-108 把非 ASCII 字符写成 '?'，以下为 UTF-16LE stdout 解码后的原文：
+  [正例] exit=2，checks=4 fail=1
+    OK   背板非黑（宿主快照拿到了壁纸）  1000/1000（host=Progman，348x348）
+    OK   背板真的进了着色器（合成灰背板，中心亮度必须变）  合成灰=73 无背板=27 | 真实桌面Δ=4（诊断）
+    OK   色散在跑（合成棋盘背板，边缘带 |R−B| > 8）  合成=72 真实桌面=42
+    FAIL 无背板时不应有色散（对照组必须≈0）  19
+    诊断：边缘带色散 max|R-B| 有背板=42 无背板=19；中心亮度 有背板=89 无背板=84
+  [破坏组] exit=2，checks=4 fail=2
+    OK   背板非黑  1000/1000
+    FAIL 背板真的进了着色器  合成灰=27 无背板=27（预期报红，符合）
+    OK   色散在跑  合成=19（按 ProbeGlassSnapshot.cpp:188-189,296 注释此条本应红，实际仍绿）
+    FAIL 无背板时不应有色散  19（此条在正例也已失败）
+  根因（源码）：
+    ProbeGlassSnapshot.cpp:352,355 直接用边缘带像素 |R−B| 最大值判断色散与“无色散对照”；
+    GlassShader.cpp:308-310,332-341 无论是否有背板都会混入蓝色天光/高光（目标色 (186,226,255)/(176,211,255)），
+    因此无背板也有约 19 的 |R−B|，使正例第 4 条恒红、破坏组第 3 条不红。
+    run-gate.ps1:173-186 的 ExpectRed 只判 exit=2 与非零 fail 数，不校验哪条断言红 ⇒ 该破坏组会被误记为 RED-AS-EXPECTED。
+  与历史对比：2026-12-21/22 记录的 0xC0000005 崩溃本轮两次均未复现；当前失败形态是断言判据与报告编码问题。
+
+四、未跑的破坏性/重型项
+  --test-crash（强杀子进程探针）未在本轮重跑：KI-307 的修复代码已核对（ProbeB6.cpp:922-958 每轮独立命名事件 + WaitForMultipleObjects 等首写完成再按 10+((i*11+7)%140)ms 偏移终止；ProbeB6.cpp:871-874 子进程首次保存后 SetEvent；run-gate Expect 已更新为 21）。
