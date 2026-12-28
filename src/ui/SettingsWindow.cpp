@@ -47,21 +47,7 @@ constexpr float kSliderH = 6.0f;
 constexpr float kBtnW = 62.0f;
 constexpr float kBtnH = 23.0f;
 
-// 颜色（深色底板；主题在 B7b 才成为消费方 —— 本窗口不读 settings.theme）
-const D2D1_COLOR_F kSheet = D2D1::ColorF(0.11f, 0.115f, 0.135f, 0.97f);
-const D2D1_COLOR_F kBorder = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.16f);
-const D2D1_COLOR_F kTitle = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.94f);
-const D2D1_COLOR_F kGroup = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.62f);
-const D2D1_COLOR_F kLabel = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f);
-const D2D1_COLOR_F kHint = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.44f);
-const D2D1_COLOR_F kSegTrack = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f);
-const D2D1_COLOR_F kSegSel = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f);
-const D2D1_COLOR_F kSegSelText = D2D1::ColorF(0.07f, 0.07f, 0.08f, 1.0f);
-const D2D1_COLOR_F kTrack = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f);
-const D2D1_COLOR_F kAccent = D2D1::ColorF(0.04f, 0.52f, 1.0f, 1.0f);
-const D2D1_COLOR_F kKnob = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f);
-const D2D1_COLOR_F kBtn = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.13f);
-const D2D1_COLOR_F kDivider = D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f);
+
 
 float ScaleOf(UINT dpi) { return (float)dpi / 96.0f; }
 
@@ -123,7 +109,7 @@ struct SettingsWindow::Impl {
 };
 
 // ---------------------------------------------------------------------------
-// 结构：3 组 / 9 行（D77c 起"背景模糊/不透明度/白纱"三行**都在默认路径生效**；
+// 结构：3 组 / kRowCount 行（D77c 起"背景模糊/不透明度/白纱"三行**都在默认路径生效**；
 //   "导出/导入"仍按 F12 缓议不渲染）
 // ---------------------------------------------------------------------------
 const std::vector<std::wstring>& SettingsWindow::GroupTitles() {
@@ -355,11 +341,16 @@ void SettingsWindow::ShowAt(const RECT& anchor, const RECT& work, UINT dpi) {
   const RECT r = ComputeWindowRect(anchor, widthPx_, heightPx_, work);
   SetWindowPos(hwnd_, HWND_TOP, r.left, r.top, widthPx_, heightPx_,
                SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  dismissOnDeactivate_ = false;
+  shownAt_ = GetTickCount64();
   visible_ = true;
   recording_ = false;
   Paint();
   SetForegroundWindow(hwnd_);
-  SetFocus(hwnd_);
+  if (GetForegroundWindow() == hwnd_) {
+    SetFocus(hwnd_);
+    dismissOnDeactivate_ = true;
+  }
   Log::Info(L"SettingsWindow: 显示 rect=(" + std::to_wstring(r.left) + L"," +
             std::to_wstring(r.top) + L") " + std::to_wstring(widthPx_) + L"x" +
             std::to_wstring(heightPx_) + L" @dpi" + std::to_wstring(dpi_));
@@ -386,19 +377,19 @@ void SettingsWindow::Hide() {
 namespace {
 // 2026-11-01（KI-284）：行 → 配置字段名（**提交用**）。与 SetValue 的 switch 一一对应；
 //   这里只给名字，不做任何值换算（换算仍然只在 SetValue 里，纪律 1）。
-const wchar_t* FieldNameForRow(int row) {
+SettingField FieldForRow(int row) {
   switch (row) {
-    case SettingsWindow::kRowTheme: return L"theme";
-    case SettingsWindow::kRowGlass: return L"glassStrength";
-    case SettingsWindow::kRowBlur: return L"backdropBlur";
-    case SettingsWindow::kRowOpacity: return L"glassOpacity";
-    case SettingsWindow::kRowVeil: return L"veilStrength";
-    case SettingsWindow::kRowGrid: return L"grid";
-    case SettingsWindow::kRowCollapse: return L"collapseAfterLaunch";
-    case SettingsWindow::kRowAutostart: return L"autostart";
-    case SettingsWindow::kRowCoexist: return L"coexistWarn";
-    case SettingsWindow::kRowPortable: return L"portable";
-    default: return nullptr;   // 热键 / 数据目录走各自的专门入口
+    case SettingsWindow::kRowTheme: return SettingField::Theme;
+    case SettingsWindow::kRowGlass: return SettingField::GlassStrength;
+    case SettingsWindow::kRowBlur: return SettingField::BackdropBlur;
+    case SettingsWindow::kRowOpacity: return SettingField::GlassOpacity;
+    case SettingsWindow::kRowVeil: return SettingField::VeilStrength;
+    case SettingsWindow::kRowGrid: return SettingField::Grid;
+    case SettingsWindow::kRowCollapse: return SettingField::CollapseAfterLaunch;
+    case SettingsWindow::kRowAutostart: return SettingField::Autostart;
+    case SettingsWindow::kRowCoexist: return SettingField::CoexistWarn;
+    case SettingsWindow::kRowPortable: return SettingField::Portable;
+    default: return SettingField::None;
   }
 }
 }  // namespace
@@ -449,7 +440,6 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
   }
   Settings& s = deps_.store->cfg.settings;
   bool changed = false;
-  std::wstring field;
 
   switch (row) {
     case kRowTheme: {
@@ -458,7 +448,6 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (s.theme != kThemes[i]) {
         s.theme = kThemes[i];
         changed = true;
-        field = L"theme";
       }
       break;
     }
@@ -468,7 +457,6 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (std::fabs(s.glassStrength - nv) > 1e-9) {
         s.glassStrength = nv;
         changed = true;
-        field = L"glassStrength";
       }
       break;
     }
@@ -478,7 +466,6 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (std::fabs(s.backdropBlur - nv) > 1e-9) {
         s.backdropBlur = nv;
         changed = true;
-        field = L"backdropBlur";
       }
       break;
     }
@@ -488,7 +475,6 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (std::fabs(s.glassOpacity - nv) > 1e-9) {
         s.glassOpacity = nv;
         changed = true;
-        field = L"glassOpacity";
       }
       break;
     }
@@ -498,7 +484,6 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (std::fabs(s.veilStrength - nv) > 1e-9) {
         s.veilStrength = nv;
         changed = true;
-        field = L"veilStrength";
       }
       break;
     }
@@ -508,7 +493,6 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (s.grid != kGrids[i]) {
         s.grid = kGrids[i];
         changed = true;
-        field = L"grid";
       }
       break;
     }
@@ -516,28 +500,24 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
       if (s.collapseAfterLaunch != (value != 0)) {
         s.collapseAfterLaunch = (value != 0);
         changed = true;
-        field = L"collapseAfterLaunch";
       }
       break;
     case kRowAutostart:
       if (s.autostart != (value != 0)) {
         s.autostart = (value != 0);
         changed = true;
-        field = L"autostart";
       }
       break;
     case kRowCoexist:
       if (s.coexistWarn != (value != 0)) {
         s.coexistWarn = (value != 0);
         changed = true;
-        field = L"coexistWarn";
       }
       break;
     case kRowPortable:
       if (s.portable != (value != 0)) {
         s.portable = (value != 0);
         changed = true;
-        field = L"portable";
       }
       break;
     default:
@@ -547,13 +527,12 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
   if (changed || force) {
     if (changed) ++changedCount_;
     if (commit) {
-      // 2026-11-01（KI-284）：提交用的字段名走**一处映射**（`FieldNameForRow`），
-      //   不再依赖 switch 里的局部 `field` —— 松手时的 force 提交没有 changed，
-      //   switch 里那个 field 是空的（旧写法等于通知一个空字段名 = 不落盘）。
-      const wchar_t* fn = FieldNameForRow(row);
-      if (fn) {
+      // KI-284：松手强制提交时即使没有 changed，也能从行号取到字段。
+      const auto fn = FieldForRow(row);
+      if (fn != SettingField::None) {
+        const std::wstring field = SettingFieldName(fn);
         if (changed) Log::Info(L"SettingsWindow: " + field + L" 改变 → 通知落盘");
-        else Log::Info(L"SettingsWindow: " + std::wstring(fn) + L" 拖动结束 → 提交一次落盘");
+        else Log::Info(L"SettingsWindow: " + field + L" 拖动结束 → 提交一次落盘");
         // X-05：落盘失败 ⇒ 回滚内存值并重绘（不再让失败值继续存活）。
         if (!CommitOrRollback(fn)) {
           Paint();
@@ -571,7 +550,7 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
 //   而热键/自启等外部副作用被跳过 ⇒ "面板显示"与"实际状态"不一致；更糟的是之后任意一次
 //   落盘成功（移动挂件、改条目、退出保存）都会把这个失败值一并写进磁盘，与提示里的
 //   "重启后恢复原值"正好相反。
-bool SettingsWindow::CommitOrRollback(const wchar_t* field) {
+bool SettingsWindow::CommitOrRollback(SettingField field) {
   if (!deps_.store) return false;
   if (!hasCommitted_) {
     // 兜底：正常路径由 Create/ShowAt 建立快照（那时内存值 == 磁盘值）。这里若真走到，
@@ -581,7 +560,7 @@ bool SettingsWindow::CommitOrRollback(const wchar_t* field) {
     hasCommitted_ = true;
   }
   bool saved = true;
-  if (deps_.onChanged) saved = deps_.onChanged(field ? field : L"");
+  if (deps_.onChanged) saved = deps_.onChanged(field);
   if (saved) {
     committed_ = deps_.store->cfg.settings;   // 成功 ⇒ 快照前移
     return true;
@@ -589,7 +568,7 @@ bool SettingsWindow::CommitOrRollback(const wchar_t* field) {
   // 失败 ⇒ 内存值回滚（面板读的就是这份 cfg.settings，回滚后重绘即与磁盘一致）
   const Settings failed = deps_.store->cfg.settings;
   deps_.store->cfg.settings = committed_;
-  Log::Warn(L"SettingsWindow: " + std::wstring(field ? field : L"?") +
+  Log::Warn(L"SettingsWindow: " + std::wstring(SettingFieldName(field)) +
             L" 落盘失败 → 内存值已回滚到上次成功落盘的状态");
   // 逐字段记下被丢弃的值，便于排查（不打印整份 settings，避免噪声）
   if (failed.theme != committed_.theme) {
@@ -619,7 +598,7 @@ bool SettingsWindow::SetHotkeyText(const std::wstring& text) {
   ++changedCount_;
   Log::Info(L"SettingsWindow: hotkey 改变 → " + canon + L"（通知落盘 + 重新注册）");
   // X-05：落盘失败 ⇒ 回滚内存值（热键从未注册，面板也不得显示新值）。
-  if (!CommitOrRollback(L"hotkey")) {
+  if (!CommitOrRollback(SettingField::Hotkey)) {
     Paint();
     return false;
   }
@@ -853,6 +832,18 @@ void SettingsWindow::Paint() {
   const D2D1_ROUNDED_RECT sheet =
       D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, widthPx_ - 0.5f, heightPx_ - 0.5f),
                         kRadius * s, kRadius * s);
+  const auto& mode = deps_.store ? deps_.store->cfg.settings.theme : std::wstring(L"dark");
+  const bool light = mode == L"light" || (mode == L"auto" && !SystemPrefersDarkApps());
+  const auto ink = [light](float alpha) {
+    return light ? D2D1::ColorF(0.06f, 0.07f, 0.10f, alpha) : D2D1::ColorF(1.f, 1.f, 1.f, alpha);
+  };
+  const auto kSheet = light ? D2D1::ColorF(.96f, .97f, .99f, .98f) : D2D1::ColorF(.11f, .115f, .135f, .97f);
+  const auto kBorder = ink(.16f), kTitle = ink(.94f), kGroup = ink(.68f), kLabel = ink(.88f);
+  const auto kHint = ink(.65f), kSegTrack = ink(.10f), kSegSel = ink(.90f);
+  const auto kSegSelText = light ? D2D1::ColorF(1.f, 1.f, 1.f) : D2D1::ColorF(.07f, .07f, .08f);
+  const auto kTrack = ink(.18f), kBtn = ink(.13f), kDivider = ink(.10f);
+  const auto kAccent = light ? D2D1::ColorF(.01f, .33f, .76f) : D2D1::ColorF(.04f, .52f, 1.f);
+  const auto kKnob = D2D1::ColorF(1.f, 1.f, 1.f, .96f);
   impl_->brush->SetColor(kSheet);
   impl_->rt->FillRoundedRectangle(sheet, impl_->brush.Get());
   impl_->brush->SetColor(kBorder);
@@ -910,7 +901,7 @@ void SettingsWindow::Paint() {
   for (int i = 0; i < kRowCount; ++i) {
     const RECT rr = rowRects_[(size_t)i];
     if (i == focusRow_) {
-      impl_->brush->SetColor(D2D1::ColorF(1, 1, 1, 0.04f));
+      impl_->brush->SetColor(ink(.04f));
       impl_->rt->FillRoundedRectangle(
           D2D1::RoundedRect(D2D1::RectF((float)rr.left - 4, (float)rr.top + 2,
                                         (float)rr.right + 4, (float)rr.bottom - 2),
@@ -1184,7 +1175,16 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
   switch (msg) {
     case WM_ACTIVATE:
       // 点面板外 = 关闭（与 §6 面板外点击同规则）
-      if (LOWORD(wp) == WA_INACTIVE && self->visible_) self->Hide();
+      if (self->visible_) {
+        if (LOWORD(wp) != WA_INACTIVE) self->dismissOnDeactivate_ = true;
+        else if (self->dismissOnDeactivate_) {
+          // 托盘交还焦点时可能瞬间失活，实际鼠标点击仍立即关闭。
+          const bool opening = GetTickCount64() - self->shownAt_ < 180;
+          if (!opening || ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
+                            GetAsyncKeyState(VK_MBUTTON)) & 0x8000))
+            self->Hide();
+        }
+      }
       return 0;
     case WM_LBUTTONDOWN: {
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};

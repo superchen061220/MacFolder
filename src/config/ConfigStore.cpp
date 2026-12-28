@@ -24,13 +24,18 @@ std::wstring AppDataRoot() {
     CoTaskMemFree(raw);
     return out;
   }
-  // 兜底：旧实现返回字面量 L"%APPDATA%\\MacFolder"（不会展开），会在当前目录建出
-  //   一个名为 `%APPDATA%` 的目录。这里优先读环境变量，拿不到再落到当前目录。
-  wchar_t buf[MAX_PATH]{};
-  const DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH);
-  if (n > 0 && n < MAX_PATH) out = std::wstring(buf, n) + L"\\MacFolder";
-  else out = L".\\MacFolder";
-  return out;
+  // 只接受绝对路径，启动目录不参与配置根目录的选择。
+  wchar_t buf[32768]{};
+  const DWORD n = GetEnvironmentVariableW(L"APPDATA", buf, 32768);
+  if (n > 0 && n < 32768 && ((n >= 3 && buf[1] == L':' && buf[2] == L'\\') ||
+                            (n >= 2 && buf[0] == L'\\' && buf[1] == L'\\')))
+    return std::wstring(buf, n) + L"\\MacFolder";
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw)) && raw) {
+    out = std::wstring(raw) + L"\\MacFolder";
+    CoTaskMemFree(raw);
+    return out;
+  }
+  return {};
 }
 
 mf::json::Value PosToJson(const Position& p) {
@@ -443,7 +448,10 @@ void NormalizeAppConfig(AppConfig* app) {
   }
 }
 
-std::wstring ConfigStore::DefaultRoot() { return AppDataRoot(); }
+std::wstring ConfigStore::DefaultRoot() {
+  static const auto root = AppDataRoot();
+  return root;
+}
 
 FolderConfig* ConfigStore::FindFolder(const std::wstring& id) {
   for (auto& f : cfg.folders) {
@@ -464,7 +472,7 @@ bool ConfigStore::Load(std::wstring* err) {
   // B5：只在调用方**没有**指定路径时才回落到默认位置。
   if (path.empty()) path = DefaultRoot() + L"\\folders.json";
 
-  // B6：清理**崩溃遗留**的临时文件（folders.json.tmp.<pid>）。
+  // B6：清理**崩溃遗留**的临时文件（目标文件名.tmp.<pid>）。
   //   为什么能做：单实例互斥保证不会有第二个写者；这些文件只可能来自上一次被强杀的进程。
   //   不清的后果：每次崩溃在数据目录留一个几十 KB 的垃圾，长期看会被误认为"配置文件"。
   {
@@ -472,19 +480,18 @@ bool ConfigStore::Load(std::wstring* err) {
     const size_t slash = dir.find_last_of(L"\\/");
     dir = (slash == std::wstring::npos) ? L"." : dir.substr(0, slash);
     WIN32_FIND_DATAW fd{};
-    HANDLE hf = FindFirstFileW((dir + L"\\folders.json.tmp.*").c_str(), &fd);
+    const auto prefix = mf::FileNameOf(path) + L".tmp.";
+    HANDLE hf = FindFirstFileW((path + L".tmp.*").c_str(), &fd);
     if (hf != INVALID_HANDLE_VALUE) {
       do {
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
           // A5：ReplaceFileW 可能在旧文件改名为 .bak 后被终止。
           // 只在主文件缺失且仍有该写入器的临时文件时恢复，绝不覆盖现有配置。
-          constexpr std::wstring_view prefix = L"folders.json.tmp.";
           const std::wstring_view name(fd.cFileName);
-          if (name.starts_with(prefix) && name.size() > prefix.size() &&
-              name.find_first_not_of(L"0123456789", prefix.size()) == std::wstring_view::npos &&
-              !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
-              _wcsicmp(mf::FileNameOf(path).c_str(), L"folders.json") == 0 &&
-              GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+          if (!name.starts_with(prefix) || name.size() == prefix.size() ||
+              name.find_first_not_of(L"0123456789", prefix.size()) != std::wstring_view::npos ||
+              (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+          if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES &&
               GetLastError() == ERROR_FILE_NOT_FOUND) {
             const auto backup = path + L".bak";
             const DWORD attr = GetFileAttributesW(backup.c_str());
@@ -785,11 +792,8 @@ bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string&
   // 夹具会指向独立目录：目录不存在时先建（否则 CreateFile 直接失败，报错指向不明）
   SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
 
-  wchar_t tmpName[MAX_PATH]{};
-  _snwprintf_s(tmpName, _TRUNCATE, L"%s\\folders.json.tmp.%lu", dir.c_str(), GetCurrentProcessId());
-  const std::wstring tmp = tmpName;
-
-  HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+  const std::wstring tmp = target + L".tmp." + std::to_wstring(GetCurrentProcessId());
+  HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                          FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) {
     if (err) *err = L"临时文件创建失败: " + mf::LastErrorText();
@@ -799,18 +803,26 @@ bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string&
   BOOL ok = WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
   // X-07：Flush / Close 的返回值也必须检查 —— 刷盘失败（磁盘满、I/O 错误、卷失效）时
   //   数据可能只在系统缓存里，此时继续替换正式配置会破坏"写全并落盘后才替换"的原子写承诺。
-  const BOOL flushed = FlushFileBuffers(h);
-  const BOOL closed = CloseHandle(h);
+  BOOL flushed = FlushFileBuffers(h);
+  DWORD flushError = flushed ? ERROR_SUCCESS : GetLastError();
+  BOOL closed = CloseHandle(h);
+  DWORD closeError = closed ? ERROR_SUCCESS : GetLastError();
+#ifdef MF_WITH_PROBES
+  // 真句柄始终关闭，只替换返回结果。
+  if (saveFault == SaveFault::Flush) { flushed = FALSE; flushError = ERROR_WRITE_FAULT; }
+  if (saveFault == SaveFault::Close) { closed = FALSE; closeError = ERROR_INVALID_HANDLE; }
+#endif
   if (!ok || written != utf8.size()) {
     if (err) *err = L"临时文件写入失败";
     DeleteFileW(tmp.c_str());
     return false;
   }
   if (!flushed || !closed) {
-    if (err) *err = std::wstring(L"临时文件刷盘失败: ") + mf::LastErrorText();
-    mf::Log::Warn(std::wstring(L"ConfigStore: Flush/Close 失败（flushed=") +
-                  (flushed ? L"1" : L"0") + L" closed=" + (closed ? L"1" : L"0") +
-                  L"），不进入替换阶段: " + mf::LastErrorText());
+    SetLastError(!flushed ? flushError : closeError);
+    const auto detail = mf::LastErrorText();
+    const auto message = std::wstring(!flushed ? L"临时文件刷盘失败: " : L"临时文件关闭失败: ") + detail;
+    if (err) *err = message;
+    mf::Log::Warn(L"ConfigStore: 未替换正式配置，" + message);
     DeleteFileW(tmp.c_str());   // 不留下垃圾临时文件，也不碰正式配置
     return false;
   }

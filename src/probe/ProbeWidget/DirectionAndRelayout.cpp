@@ -148,8 +148,8 @@ void WidgetCases::DirectionAndRelayout() {
                 (rEmpty.bottom - rEmpty.top) == (lEmpty.widget.bottom - lEmpty.widget.top),
             L"win=" + RectStr(rEmpty) + L" widget=" + RectStr(lEmpty.widget));
       // 再喂回 21 项 @5×4（2 页）→ 必须重排到 5×4 包围盒
+      std::vector<mf::FolderWindow::Item> many;
       {
-        std::vector<mf::FolderWindow::Item> many;
         for (int i = 0; i < 21; ++i) {
           mf::FolderWindow::Item it;
           it.name = L"条目 " + std::to_wstring(i);
@@ -157,7 +157,7 @@ void WidgetCases::DirectionAndRelayout() {
           many.push_back(it);
         }
         widget.SetGrid(mf::GridSpec{5, 4});
-        widget.SetItems(std::move(many));
+        widget.SetItems(many);
       }
       const RECT r21 = widget.rect();
       const auto& l21 = widget.layout();
@@ -169,6 +169,22 @@ void WidgetCases::DirectionAndRelayout() {
                 (r21.right - r21.left) > (rEmpty.right - rEmpty.left),
             L"空态宽=" + std::to_wstring(rEmpty.right - rEmpty.left) + L" 21项宽=" +
                 std::to_wstring(r21.right - r21.left));
+      widget.SetPage(1);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const RECT lastPage = widget.rect();
+      gate.Check(L"REV-22 末页单项时窗口不缩小",
+                 widget.layout().page == 1 && widget.layout().itemsOnPage == 1 &&
+                 EqualRect(&r21, &lastPage), RectStr(lastPage));
+      widget.SetItems(std::vector<mf::FolderWindow::Item>(many.begin(), many.begin() + 9));
+      const auto& compact = widget.layout();
+      const RECT r9 = widget.rect();
+      gate.Check(L"REV-22 21 项减至 9 项自动回首页，宽度不变并收掉两行",
+                 compact.page == 0 && compact.pageCount == 1 && compact.perPage == 20 &&
+                 compact.gridUsed.rows == 2 && compact.cellCount == 9 && !compact.dotsVisible &&
+                 r9.right - r9.left == r21.right - r21.left &&
+                 (r21.bottom - r21.top) - (r9.bottom - r9.top) == 2 * pxStepSq,
+                 L"原窗口=" + RectStr(r21) + L" 收行后=" + RectStr(r9));
+      widget.SetItems(std::move(many));
     }
 
     // ---- 缺陷 B：`SetGrid` 不重排 ⇒ 网格切换后窗口尺寸/命中表还是旧的 ----
@@ -296,6 +312,30 @@ void WidgetCases::DirectionAndRelayout() {
       const bool hadCapture = (GetCapture() == h);
       gate.Check(L"兜底模式：确实持有鼠标捕获", hadCapture,
             std::wstring(L"GetCapture()==hwnd? ") + (hadCapture ? L"是" : L"否"));
+
+      // 菜单夹具模拟系统接管捕获并取消，不向桌面发送真实输入。
+      for (auto kind : {FolderWindow::MenuKind::Panel, FolderWindow::MenuKind::Item}) {
+        const RECT panel = widget.layout().panel;
+        POINT pt{};
+        bool found = false;
+        for (int y = panel.top + 2; y < panel.bottom && !found; y += 3) {
+          for (int x = panel.left + 2; x < panel.right; x += 3) {
+            pt = {x, y};
+            if (widget.MenuKindForPoint(pt) == kind) { found = true; break; }
+          }
+        }
+        const bool item = kind == FolderWindow::MenuKind::Item;
+        if (found && ScreenToClient(h, &pt)) {
+          if (item) widget.InjectMenuChoiceForTest(FolderWindow::kMenuNone);
+          else widget.InjectPanelMenuChoiceForTest(FolderWindow::kPanelMenuNone);
+          SendMessageW(h, WM_RBUTTONUP, 0, MAKELPARAM(pt.x, pt.y));
+        } else {
+          found = false;
+        }
+        gate.Check(item ? L"展开态图标右键取消后仍展开且恢复捕获"
+                        : L"展开态玻璃空白右键取消后仍展开且恢复捕获",
+                   found && widget.expanded() && GetCapture() == h, L"");
+      }
 
       // 模拟"点到窗外"：把捕获交给别的窗口 ⇒ 我们收到 WM_CAPTURECHANGED
       static HWND s_other = CreateWindowExW(0, L"STATIC", L"mf-capture-steal", WS_POPUP,

@@ -168,8 +168,8 @@ struct Content {
   Rgba iconFallback = MakeRgba(1.0f, 1.0f, 1.0f, 0.12f);
   // 空态：虚线框 / 主文案 / 次文案
   Rgba emptyDash = MakeRgba(1.0f, 1.0f, 1.0f, 0.34f);
-  Rgba emptyPrimary = MakeRgba(1.0f, 1.0f, 1.0f, 0.90f);
-  Rgba emptySecondary = MakeRgba(1.0f, 1.0f, 1.0f, 0.62f);
+  Rgba emptyPrimary = MakeRgba(1.0f, 1.0f, 1.0f, 0.96f);
+  Rgba emptySecondary = MakeRgba(1.0f, 1.0f, 1.0f, 0.84f);
   // ---- B7b-2（2026-10-24）：分页圆点 + 悬停/按压 ----
   //   圆点（UI-v8 §5）：当前页 .90、其余 .32；仅 pageCount>1 时出现。
   Rgba dotActive = MakeRgba(1.0f, 1.0f, 1.0f, 0.90f);

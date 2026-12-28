@@ -115,7 +115,7 @@ struct LayoutResult {
   //   探针据此断言"面板边 → 图标 == cellMarginPx"（接线级判据）。
   int cellOffsetPx = 0;
 
-  GridSpec gridUsed{};
+  GridSpec gridUsed{};     // 可见列数和行数。单页折叠尾部空行，空态 2×1。
   bool empty = false;
   // ⚠ 2026-10-15（D29）：`dirRequested` / `flip` / `nudge` / `flipReason` 已**整体删除** ——
   //   面板改为以块中心为中心（对称放大），不再有"朝某一侧展开 / 翻转 / 避开图标"这些概念。
@@ -123,7 +123,7 @@ struct LayoutResult {
   bool clampedL = false, clampedT = false, clampedR = false, clampedB = false;
   bool fullyVisible = false;   // 面板完整落在工作区内（clamp 的判定列）
 
-  int perPage = 0;
+  int perPage = 0;         // 配置容量，不能用 gridUsed 反推。空态沿用 2×1。
   int pageCount = 0;
   int page = 0;             // 已按 pageCount 收窄
   int itemsOnPage = 0;
@@ -236,13 +236,9 @@ class LayoutEngine {
   static int ContentBlockHeightPx(int graphicPx, UINT dpi) {
     return graphicPx + ScaleDip(kContentNameGapDip, dpi) + ScaleDip(kContentNameLineDip, dpi);
   }
-  static constexpr int kAnchorGapDip = 8;   // 图标与面板之间的 8 DIP
-  static constexpr int kFlipGapDip = 16;    // 翻转判据里的 "+16"
+  static constexpr double kActiveDotScale = 1.15;
   static constexpr int kDotsSizeDip = 6;
   static constexpr int kDotsGapDip = 8;
-  static constexpr int kDotsBottomDip = 2;
-  static constexpr int kDotsBandDip = 18;
-  static constexpr int kNudgeStepDip = 8;   // 规则④的 8 DIP
 
   // ---- B4k（D23）收起态标签几何（对齐 Windows 桌面图标标签观感）----
   static constexpr int kLabelGapDip = 4;      // 块底到标签顶

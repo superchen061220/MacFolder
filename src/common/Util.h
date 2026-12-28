@@ -10,6 +10,8 @@
 
 namespace mf {
 
+bool SystemPrefersDarkApps();
+
 std::wstring HrText(HRESULT hr);        // "0x80070057 (E_INVALIDARG)" 之类
 std::wstring LastErrorText();           // GetLastError 的可读形式
 

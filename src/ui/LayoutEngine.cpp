@@ -258,10 +258,14 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.empty = (in.itemCount <= 0);
   int cols = out.empty ? kEmptyCols : in.grid.cols;
   int rows = out.empty ? kEmptyRows : in.grid.rows;
-  if (cols <= 0 || rows <= 0 || cols * rows > 20) {
+  if (cols <= 0 || rows <= 0 || cols > 20 / rows) {
     out.ok = false;
     return out;   // 非法网格：调用方应回落到 3×3（不猜）
   }
+  // REV-22：分页与拖入用配置容量，几何只收掉单页末尾的空行。
+  out.perPage = cols * rows;
+  if (!out.empty && in.itemCount <= out.perPage)
+    rows = 1 + (in.itemCount - 1) / cols;
   out.gridUsed = GridSpec{cols, rows};
 
   // ---- 面板尺寸（D33：格边长 = **publishing 排版量 kTileStepDip**，不再跟桌面网格走）----
@@ -343,9 +347,8 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
     out.widget = out.collapsedWidgetRect;
   }
 
-  // ---- 分页（设计-v4 §7.7：perPage = cols*rows）----
-  out.perPage = cols * rows;
-  out.pageCount = out.empty ? 0 : (in.itemCount + out.perPage - 1) / out.perPage;
+  // 多页共用完整几何，末页不会改变面板高度。
+  out.pageCount = out.empty ? 0 : 1 + (in.itemCount - 1) / out.perPage;
   out.page = 0;
   if (out.pageCount > 0) out.page = std::clamp(in.currentPage, 0, out.pageCount - 1);
   out.itemsOnPage = (out.pageCount == 0) ? 0
@@ -360,7 +363,9 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   const double fallbackTile = Scale((double)kTileDip, in.dpi);
   const double pitch = (tileStepSq > 0) ? (double)tileStepSq : fallbackPitch;
   const double cellSide = (tileStepSq > 0) ? (double)tileStepSq : fallbackTile;
-  for (int i = 0; i < out.itemsOnPage && i < 20; ++i) {
+  // 滑到未满的末页时，离场页仍需要完整格位。命中数量只算当前页实际条目。
+  out.cellCount = std::min(out.itemsOnPage, 20);
+  for (int i = 0; i < cols * rows; ++i) {
     int c = i % cols, r = i / cols;
     RECT cell{};
     cell.left = (LONG)std::floor(panel.l + cellMarginPx + c * pitch + 0.5);
@@ -368,7 +373,6 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
     cell.right = cell.left + (LONG)cellSide;
     cell.bottom = cell.top + (LONG)cellSide;
     out.cells[i] = cell;
-    out.cellCount = i + 1;
   }
 
   // ---- 分页圆点（UI-v8 §5：直径 6 / 间距 8；仅 pageCount>1）----
@@ -389,7 +393,7 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
     const double cy = panel.b - bottomMargin / 2.0;
     // 半径（px）→ 夹到留白内 → 折回 DIP（`dotRadiusDip` 的语义保持"由渲染器乘 scale"）
     double rpx = Scale(kDotsSizeDip / 2.0, in.dpi);
-    const double maxRpx = (bottomMargin - 1.0) / 2.0;
+    const double maxRpx = (bottomMargin - 1.0) / (2.0 * kActiveDotScale);
     if (rpx > maxRpx) rpx = (maxRpx > 0.5 ? maxRpx : 0.5);
     out.dotRadiusDip = rpx * 96.0 / (double)(in.dpi ? in.dpi : 96);
     out.dotCount = out.pageCount;

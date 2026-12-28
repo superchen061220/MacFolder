@@ -37,7 +37,7 @@ struct ConfigItem {
 };
 
 // ---------------------------------------------------------------------------
-// B6：全局 settings（**9 字段，设计-v6 §7.1.1 是唯一口径**（D60 前为 10，`expand` 已删除））
+// B6：全局 settings（字段见下方定义，D60 已删除 expand）
 // ---------------------------------------------------------------------------
 // ⚠ "写而不读"标注（设计-v6 §7.1.1 纪律 2 / §7.11 纪律 3）——**禁止**把"字段能存"读成"已生效"：
 //   · theme          → **已消费（D73，2026-10-24）**：`FolderWindow::SetThemeMode` →
@@ -153,6 +153,10 @@ class ConfigStore {
   bool Load(std::wstring* err = nullptr);
   bool Save(std::wstring* err = nullptr) const;
   bool SaveAtomic(std::wstring* err = nullptr) const;
+#ifdef MF_WITH_PROBES
+  enum class SaveFault { None, Flush, Close };
+  SaveFault saveFault = SaveFault::None;
+#endif
 
   // B6：本次 Load 是否发生了 1→2 迁移（KI-032 的证据项）
   bool migratedFromV1() const { return migratedFromV1_; }

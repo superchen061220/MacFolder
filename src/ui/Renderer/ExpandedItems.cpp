@@ -6,6 +6,17 @@ using namespace drawing;
 
 void Renderer::PaintPass::DrawExpanded() {
   PreparePanel();
+  // 图标不可用但目标仍有效时，用文档轮廓区分空格和失效条目。
+  const auto drawFileGlyph = [&](float x, float y, float size) {
+    if (size < 8.f) return;
+    brush->SetColor(PaletteColor(pale.nameText, .82f));
+    const float stroke = std::max(1.f, size * .045f);
+    rt->DrawRectangle(RectF(x + size*.25f, y + size*.16f, x + size*.75f, y + size*.84f),
+                      brush.Get(), stroke);
+    for (float offset : {.40f, .57f})
+      rt->DrawLine(D2D1::Point2F(x + size*.35f, y + size*offset),
+                   D2D1::Point2F(x + size*.65f, y + size*offset), brush.Get(), stroke);
+  };
   const D2D1::Matrix3x2F curXf = (hasFill ? fillXf : D2D1::Matrix3x2F::Identity());
   // ================= 条目 =================
   // ⚠ D46：容器的**绘制调用**已下移到"内容包络算完之后"（见下方 D46 段）——
@@ -44,7 +55,9 @@ void Renderer::PaintPass::DrawExpanded() {
                           ? (float)(in.layout.cells[0].bottom - in.layout.cells[0].top)
                           : tileDip;
   const float iconOffY = ExpandedIconOffsetY(cellH, scale);
-  const int n = (int)in.items.size();
+  // 格号和交互状态均为页内下标，只有读取条目时才加上本页偏移。
+  const size_t first = (std::min)(in.pageItemOffset, in.items.size());
+  const int n = (int)(in.items.size() - first);
 
   // ================= D46：内容包络 → 把容器撑到装得下它 =================
   // 用户：「內部和外部的速度可以调整一下，尽量让内部始终在外框里面」。
@@ -218,6 +231,23 @@ void Renderer::PaintPass::DrawExpanded() {
   // 内容（条目）改用 contentXf：Fill 时与上面相同；Contain/Cover 时是等比+居中（KI-128）
   rt->SetTransform(hasFill ? contentXf : curXf);
 
+  // 玻璃、阴影和分页圆点固定。只绘制视口内至多两页的条目。
+  const int capacity = in.layout.perPage;
+  const bool sliding = !morphHere && in.pagePosition >= 0.0 && in.layout.pageCount > 1 &&
+                       capacity > 0 && capacity <= 20;
+  const double position = sliding
+      ? std::clamp(in.pagePosition, 0.0, double(in.layout.pageCount - 1)) : double(in.layout.page);
+  const int leftPage = (int)position;
+  const RECT panel = in.layout.panel;
+  const int stride = panel.right - panel.left;
+  const int shift = (int)std::lround((position - leftPage) * stride);
+  if (sliding) {
+    const float inset = 4.0f * scale;
+    rt->PushAxisAlignedClip(RectF(panel.left - origin.left + inset, panel.top - origin.top + inset,
+                                  panel.right - origin.left - inset, panel.bottom - origin.top - inset),
+                            D2D1_ANTIALIAS_MODE_ALIASED);
+  }
+
   // ---- KI-128 B：形变期走"单一内容趟"（下面的常规条目循环被跳过）----
   // 逐条目把图标矩形从"微预览位"插值到"面板格位"，并让条目名在后段淡入。
   //   坐标系：直接以**窗口坐标**作图（SetTransform(Identity)），两端点各自先经
@@ -260,7 +290,7 @@ void Renderer::PaintPass::DrawExpanded() {
       //   不要在这里再写一遍插值式，否则"撑容器用的内容"与"画出来的内容"会分叉。
       float x = 0.0f, y = 0.0f, sz = 0.0f;
       itemBoxAt(i, &x, &y, &sz);
-      const RenderItem& it = in.items[(size_t)i];
+      const RenderItem& it = in.items[first + (size_t)i];
       if (ComPtr<ID2D1Bitmap> bmp = GetIcon(it.iconPng)) {
         rt->DrawBitmap(bmp.Get(), RectF(x, y, x + sz, y + sz), it.missing ? 0.42f : 1.0f,
                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -269,6 +299,7 @@ void Renderer::PaintPass::DrawExpanded() {
         brush->SetColor(PaletteColor(pale.iconFallback, pale.iconFallback.a));
         rt->FillRoundedRectangle(
             D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
+        if (!it.missing) drawFileGlyph(x, y, sz);
       }
       // B7b-3：形变期的运行指示点（与静态同口径；图标与名称的几何差由 itemBoxAt 统一给）
       if (it.running && !it.missing) {
@@ -316,9 +347,14 @@ void Renderer::PaintPass::DrawExpanded() {
       const float la = LabelAlphaFor((double)t);
       const RECT& lr = in.layout.collapsedLabelRect;
       if (la > 0.01f && lr.right > lr.left && !in.label.empty()) {
-        //  D59：同样补视口偏移（标签与图标/容器同属"画在窗口坐标里"的内容）
-        const float lx = (float)(lr.left - origin.left) + vl;
-        const float ly = (float)(lr.top - origin.top) + vt;
+        // 容器已在画布坐标系中，直接沿用静态标签相对块中心和底边的偏移。
+        const float lx = containerConverged
+            ? (containerRect.left + containerRect.right) * 0.5f +
+                  (float)(lr.left - (cIcon.left + cIcon.right) / 2)
+            : (float)(lr.left - origin.left);
+        const float ly = containerConverged
+            ? containerRect.bottom + (float)(lr.top - cIcon.bottom)
+            : (float)(lr.top - origin.top);
         const float lw = (float)(lr.right - lr.left);
         const float lh = (float)(lr.bottom - lr.top);
         // ---- B7c 热点②：收起态标签同样走缓存（kind=1，无行距覆盖 ⇒ spacing=0）----
@@ -335,16 +371,21 @@ void Renderer::PaintPass::DrawExpanded() {
       }
     }
   } else
-  for (int i = 0; i < in.layout.itemsOnPage && i < n; ++i) {
+  for (int slot = 0; slot < (sliding ? 2 * capacity : in.layout.itemsOnPage); ++slot) {
+    const int i = sliding ? slot % capacity : slot;
+    const size_t idx = (sliding ? (size_t)leftPage * capacity : first) + slot;
+    if (idx >= in.items.size()) break;
+    const int dx = sliding ? (slot >= capacity ? stride : 0) - shift : 0;
     const RECT cell = in.layout.cells[i];
-    const float cellX = (float)(cell.left - origin.left);
+    if (sliding && (cell.right + dx <= panel.left || cell.left + dx >= panel.right)) continue;
+    const float cellX = (float)(cell.left - origin.left + dx);
     const float cellY = (float)(cell.top - origin.top);
 
     // ---- B7b-2（2026-10-24）：悬停 / 按压反馈 ----
     //   口径取自 UI-v8 §5.1 第 4 行：**不做第二层玻璃**（违反 §4 硬规则 1），
     //   改用"淡填充 + 1px 内描边"表达高光。画在图标之前 ⇒ 天然是条目内容的底。
     //   ⚠ 只画**展开态**（本分支）；收起态块不做条目级反馈（块本身是整体按下/拖动对象）。
-    if (i == in.pressIndex || i == in.hoverIndex) {
+    if ((!sliding || idx == first + i) && (i == in.pressIndex || i == in.hoverIndex)) {
       const bool pressed = (i == in.pressIndex);
       const theme::Rgba& fill = pressed ? pale.pressFill : pale.hoverFill;
       const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
@@ -359,7 +400,7 @@ void Renderer::PaintPass::DrawExpanded() {
       }
     }
 
-    const RenderItem& it = in.items[(size_t)i];
+    const RenderItem& it = in.items[idx];
     const float ix = cellX + iconOffX;
     const float iy = cellY + iconOffY;
     const float opacity = it.missing ? 0.42f : 1.0f;
@@ -396,6 +437,7 @@ void Renderer::PaintPass::DrawExpanded() {
       // 没有图标也要**看得见东西**（不许静默画成透明 —— 那会让"缺图标"伪装成"渲染失败"）
       brush->SetColor(PaletteColor(pale.iconFallback, pale.iconFallback.a));
       rt->FillRoundedRectangle(iconRR, brush.Get());
+      if (!it.missing) drawFileGlyph(ix, iy, iconPx);
     }
 
     // ---- B7b-3（F7 / D19）：运行中指示点 ----
@@ -474,7 +516,8 @@ void Renderer::PaintPass::DrawExpanded() {
   //     · index == count ⇒ 画在最后一格的**右缘**（"放到最后"）。
   //   只在展开静止态画（形变期 `layout` 是终态、跟当前容器不同步，画了会飘）。
   //   ⚠ 默认 `dropIndex = -1` ⇒ 既有夹具与探针的像素**逐字节不变**。
-  if (!in.collapsed && !morphHere && in.dropIndex >= 0 && in.layout.itemsOnPage > 0 &&
+  if (sliding) rt->PopAxisAlignedClip();
+  if (!in.collapsed && !morphHere && !sliding && in.dropIndex >= 0 && in.layout.itemsOnPage > 0 &&
       in.dropIndex <= in.layout.itemsOnPage) {
     const int anchor =
         (in.dropIndex < in.layout.itemsOnPage) ? in.dropIndex : (in.layout.itemsOnPage - 1);
@@ -507,12 +550,14 @@ void Renderer::PaintPass::DrawExpanded() {
       in.layout.dotCount > 1) {
     const float r0 = (float)in.layout.dotRadiusDip * scale;
     for (int i = 0; i < in.layout.dotCount && i < 20; ++i) {
-      const bool active = (i == in.layout.page);
-      const float r = r0 * (active ? 1.15f : 1.0f);
+      const float weight = (float)std::max(0.0, 1.0 - std::fabs(position - i));
+      const float r = r0 * (1.0f + float(LayoutEngine::kActiveDotScale - 1.0) * weight);
       const float cx = (float)(in.layout.dotCenters[i].x - origin.left) + vl;
       const float cy = (float)(in.layout.dotCenters[i].y - origin.top) + vt;
-      const theme::Rgba& col = active ? pale.dotActive : pale.dotInactive;
-      brush->SetColor(PaletteColor(col, col.a));
+      const auto& a = pale.dotInactive;
+      const auto& b = pale.dotActive;
+      brush->SetColor(D2D1::ColorF(a.r + (b.r - a.r) * weight, a.g + (b.g - a.g) * weight,
+                                   a.b + (b.b - a.b) * weight, a.a + (b.a - a.a) * weight));
       rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush.Get());
     }
   }

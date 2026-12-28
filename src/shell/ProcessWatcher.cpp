@@ -4,10 +4,10 @@
 #include "shell/ProcessWatcher.h"
 
 #include <windows.h>
-#include <psapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
-#include <vector>
+#include <utility>
 
 #include "shell/ShortcutService.h"
 #include "common/Util.h"
@@ -65,28 +65,24 @@ std::wstring ProcessWatcher::TrackableExeName(const std::wstring& rawPath) {
 
 std::set<std::wstring> ProcessWatcher::Snapshot() {
   std::set<std::wstring> names;
-  std::vector<DWORD> pids(1024);
-  DWORD needed = 0;
-  for (int attempt = 0; attempt < 3; ++attempt) {
-    if (!EnumProcesses(pids.data(), (DWORD)(pids.size() * sizeof(DWORD)), &needed)) return names;
-    const size_t count = needed / sizeof(DWORD);
-    if (count < pids.size()) {
-      pids.resize(count);
-      break;
+  // F7 只匹配文件名，直接读快照自带的文件名，避免对每个 PID 再查一次完整路径。
+  HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snapshot == INVALID_HANDLE_VALUE) return names;
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  if (Process32FirstW(snapshot, &entry)) {
+    do {
+      if (!entry.th32ProcessID || !entry.szExeFile[0]) continue;
+      auto name = BasenameLower(entry.szExeFile);
+      if (names.contains(name)) continue;
+      // 继续跳过不可访问的进程，同名进程只需有一个可以访问。
+      HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID);
+      if (!h) continue;
+      CloseHandle(h);
+      names.insert(std::move(name));
+    } while (Process32NextW(snapshot, &entry));
     }
-    pids.resize(pids.size() * 2);   // 进程数在两次调用之间涨了 ⇒ 扩容重来
-  }
-  for (DWORD pid : pids) {
-    if (pid == 0) continue;
-    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!h) continue;   // 提权/系统进程：打不开就跳过（不假装它在跑）
-    wchar_t buf[MAX_PATH * 2]{};
-    DWORD size = (DWORD)(sizeof(buf) / sizeof(buf[0]));
-    if (QueryFullProcessImageNameW(h, 0, buf, &size) && size > 0) {
-      names.insert(BasenameLower(std::wstring(buf, size)));
-    }
-    CloseHandle(h);
-  }
+  CloseHandle(snapshot);
   return names;
 }
 

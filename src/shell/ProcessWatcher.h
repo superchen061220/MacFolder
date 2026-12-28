@@ -23,7 +23,7 @@ class ProcessWatcher {
   static std::wstring TrackableExeName(const std::wstring& path);
 
   // 运行中进程的文件名快照（小写 basename 集合）。
-  //   实现：`EnumProcesses` + `QueryFullProcessImageNameW`；打不开的进程（提权进程）跳过。
+  //   从进程快照获取名称，仍跳过打不开的进程，同名进程合并。
   static std::set<std::wstring> Snapshot();
 
   // 大小写不敏感匹配。空名**恒 false** —— "不跟踪"不能因为快照里恰好有空项而变 true。

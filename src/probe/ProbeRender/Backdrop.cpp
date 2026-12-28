@@ -126,6 +126,7 @@ void Cases::Backdrop() {
         mid.backdrop.h = ph;
         mid.backdrop.stride = pw * 4;
         mid.backdrop.screenRect = pnl;
+        mid.glassOpacity = 1.0f;  // 隔离玻璃本身，不让下方直绘的背板掩盖过期缓存
         RenderSurface ms;
         if (renderer.Render(mid, &ms)) {
           const int row = (vp.top + vp.bottom) / 2 - vp.top;
@@ -138,6 +139,35 @@ void Cases::Backdrop() {
           gate.Check(L"B7a-2 背板：形变期屏幕对齐（竖线不随容器缩放）",
                 firstMagenta >= 0 && std::abs(firstMagenta - expect) <= 3,
                 L"实测x=" + std::to_wstring(firstMagenta) + L" 期望≈" + std::to_wstring(expect));
+          // 相同几何连续两帧，快照更新必须立即生效，不能等动画结束才重新采样。
+          RenderSurface refreshed;
+          auto updated = mid;
+          updated.backdrop = with.backdrop;
+          updated.backdropSeq = 1;
+          const bool changed = renderer.Render(updated, &refreshed) &&
+              refreshed.Px(ms.w / 2, row)[2] > ms.Px(ms.w / 2, row)[2] + 50;
+          gate.Check(L"玻璃：动画帧及时响应背板更新", changed, L"");
+
+          // 让形变末帧和静止帧使用同一屏幕区域，中心细线不应在落定后突然变清晰。
+          mid.viewportOverride = pnl;
+          mid.viewportF = mf::FloatRect{(float)pnl.left, (float)pnl.top,
+                                        (float)pnl.right, (float)pnl.bottom};
+          mid.backdropSeq = 2;
+          mid.expandProgress = 0.998;
+          RenderSurface tail, settled;
+          const bool gotTail = renderer.Render(mid, &tail);
+          mid.expandProgress = 1.0;
+          int delta = -1;
+          if (gotTail && renderer.Render(mid, &settled) && tail.w == pw && tail.h == ph &&
+              settled.w == pw && settled.h == ph) {
+            delta = 0;
+            for (int x = 55; x <= 72; ++x) {
+              const int a = tail.Px(x, ph / 2)[2], b = settled.Px(x, ph / 2)[2];
+              delta = (std::max)(delta, std::abs(a - b));
+            }
+          }
+          gate.Check(L"玻璃：展开末帧与静止帧细线一致", delta >= 0 && delta <= 3,
+                     L"最大红通道差=" + std::to_wstring(delta));
         } else {
           gate.Check(L"B7a-2 背板：形变期渲染成功", false, L"");
         }

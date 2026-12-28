@@ -10,6 +10,25 @@
 #pragma comment(lib, "dwmapi.lib")
 
 namespace mf {
+// ---- B7b-1（2026-10-24）：主题（settings.theme）----
+//   `auto` 的判据 = 系统"应用使用浅色主题"（HKCU\...\Themes\Personalize\AppsUseLightTheme）。
+//   ⚠ 读的是 **AppsUseLightTheme**（应用/任务栏），不是 SystemUsesLightTheme（任务栏/开始菜单）：
+//     挂件属于"应用"，跟错旋钮会在"系统深色 + 应用浅色"的机器上给出反的结果。
+//   ⚠ 读不到（缺键/非 Windows 默认布局）⇒ 回落深色档 = 现有产品形态，不猜。
+bool SystemPrefersDarkApps() {
+  HKEY k = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
+                    KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) {
+    return true;
+  }
+  DWORD v = 1, sz = sizeof(v), type = 0;
+  const LSTATUS st = RegQueryValueExW(k, L"AppsUseLightTheme", nullptr, &type, (LPBYTE)&v, &sz);
+  RegCloseKey(k);
+  if (st != ERROR_SUCCESS || type != REG_DWORD) return true;
+  return v == 0;  // 1 = 应用用浅色 ⇒ 内容要深字
+}
+
 
 std::wstring HrText(HRESULT hr) {
   wchar_t buf[64]{};

@@ -118,10 +118,12 @@ struct Renderer::Impl {
   // ---- D72（2026-10-23）：形变期玻璃**重组缓存** ----
   //   实测（MF_TRACE_COMPOSE）：275² 合成 3.65ms/帧，而大窗口末段容器每帧只变 1px ——
   //   逐帧重合成把自走循环工作顶过 8.33ms 合成边界（D54 抖动 50%、间隔锁 16.7ms）。
-  //   ⇒ 尺寸变 ≥8px / 半径变 ≥4px / 观感变 才重合成；命中帧把缓存位图**缩放**画到当前矩形
-  //   （≤8px/275 ≈ 3% 的边带缩放，运动中不可辨）。⚠ 有背板时缩放会错位背板采样 ——
-  //   D71 后产品无背板（hasBg=false），恢复背板（GPU 批次）时本缓存必须重审。
+  //   无背板时允许小范围缩放；有背板时，采样位置、尺寸和背景都要匹配。
   ComPtr<ID2D1Bitmap> morphBmp;
+  RECT morphScreen{};
+  uint64_t morphSeq = 0;
+  uint32_t morphStamp = 0;
+  bool morphHalfRes = false;
   int morphW = 0, morphH = 0;
   float morphRadius = -1.0f;
   float morphStrength = -1.0f, morphBlur = -1.0f;

@@ -48,9 +48,10 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case kBackdropMsg: {
       // D77b：工作线程只置了"有结果"，这里在 UI 线程取走并落进背板缓存，
       //   再重画（跨线程不碰 D2D/窗口，与 B7a-2 同一口径）。
-      TakeBackdropIfReady();
-      // B7a-2：抓帧线程只放了缓冲，这里在 UI 线程重画（不跨线程碰 D2D/窗口）
-      UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
+      bool unchanged = false;
+      TakeBackdropIfReady(&unchanged);
+      // 只有确实取到同一张宿主快照才跳过提交。保留旧抓帧路径和下方预热清理。
+      if (!unchanged || capture_) UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
       if (prewarmOnly_) {
         // 预热只取首帧：若此刻没有展开/动画则退订；若展开已开始，则把它转为正常订阅
         //   （否则动画期间丢掉后续帧，背板会停在预热那一帧）。
@@ -64,13 +65,24 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     //   收起态图标右键 = 同款菜单（FD-17）：此时 cell<0，菜单里只有对"整个文件夹"有意义的项
     //   会生效（移除引用/重命名针对条目，条目下标非法时会明确返回 false，不静默）。
     case WM_RBUTTONUP: {
+      if (contextMenuOpen_) return 0;
       POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       ClientToScreen(hwnd_, &pt);
       int cell = -1;
       const MenuKind kind = MenuKindForPoint(pt, &cell);
+      // TrackPopupMenuEx 会转移捕获。主动让出，避免误判为外部点击；
+      // 返回后按当前展开状态恢复，即使取消菜单也能继续点外部收起。
+      auto showMenu = [&]() {
+        contextMenuOpen_ = true;
+        SyncCapture();
+        const int choice = kind == MenuKind::Panel ? ShowPanelMenu() : ShowItemMenu(cell);
+        contextMenuOpen_ = false;
+        if (hwnd_) SyncCapture();
+        return choice;
+      };
       if (kind == MenuKind::Panel) {
         // 展开态空白 / 收起态图标块 → 面板菜单（设计-v6 §3 / UI-v8 §5）
-        const int id = ShowPanelMenu();
+        const int id = showMenu();
         if (id != kPanelMenuNone) InvokePanelMenuItem(id);
         return 0;
       }
@@ -78,7 +90,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         const int target = CellToItemIndex(cell);
         const uint64_t targetId = target >= 0 && (size_t)target < model_.size()
                                       ? model_[(size_t)target].itemId : 0;
-        const int id = ShowItemMenu(cell);
+        const int id = showMenu();
         if (id != kMenuNone) InvokeMenuItem(cell, id, targetId);
       }
       return 0;
@@ -346,6 +358,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       const HitPart part = HitTestPart(pt, &cell);
       // 拖动只从"图标块"发起：面板里的点击仍归条目/面板语义（条目拖放是 B5 的 OLE，两套机制不混）
       if (part == HitPart::IconTile) {
+        MaybePrewarmBackdrop(true);
         drag_.active = true;
         drag_.moved = false;
         drag_.startScreen = pt;

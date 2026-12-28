@@ -293,16 +293,23 @@ void WidgetCases::TextAndCollapse(std::span<const WidgetSource> srcs) {
       int fr = 0;
       RECT prev{};
       long long jump = 0;
+      const RECT start = widget.AnimatedRectForTest(0), finish = widget.AnimatedRectForTest(1);
+      const double distance = (std::abs(start.left + start.right - finish.left - finish.right) +
+                               std::abs(start.top + start.bottom - finish.top - finish.bottom)) / 2.0;
+      double lastProgress = 0, excess = 0;
       while (widget.animating() && fr < 300) {
         if (widget.TickAnimation()) {
           // KI-290：轨迹要画**内容**（窗口已恒定），否则整段轨迹是一串相同值、诊断失效
-          const RECT r = widget.AnimatedRectForTest(widget.animatorForTest().progress());
+          const double progress = widget.animatorForTest().progress();
+          const RECT r = widget.AnimatedRectForTest(progress);
           const int cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
           if (fr > 0) {
             const long long d = llabs((long long)cx - ((long long)prev.left + prev.right) / 2) +
                                 llabs((long long)cy - ((long long)prev.top + prev.bottom) / 2);
             if (d > jump) jump = d;
+            excess = std::max(excess, d - distance * std::abs(progress - lastProgress));
           }
+          lastProgress = progress;
           if (fr < 10 || fr % 4 == 0) {
             tr += L"#" + std::to_wstring(fr) + L"(" + std::to_wstring(r.right - r.left) + L"x" +
                   std::to_wstring(r.bottom - r.top) + L"@" + std::to_wstring(cx) + L"," +
@@ -315,8 +322,9 @@ void WidgetCases::TextAndCollapse(std::span<const WidgetSource> srcs) {
       }
       gate.Row(L"     收起轨迹：展开=" + RectStr(weTr) + L" → 末帧=" + RectStr(prev));
       gate.Row(L"     " + tr);
-      gate.Row(L"     相邻帧窗口中心位移最大值=" + std::to_wstring(jump) +
-          L"px（远大于每帧应有位移 ⇒ 有跳）");
+      // 两轴两帧分别向外取整与中心取整，每个中心误差至多 1px。
+      gate.Check(L"收起：相邻帧内容中心位移不超过进度对应行程 + 4px", excess <= 4.0,
+                 L"最大位移=" + std::to_wstring(jump) + L" 超额=" + std::to_wstring(excess));
       gate.Check(L"收起：轨迹帧数 ≥3（诊断有效）", fr >= 3, L"frames=" + std::to_wstring(fr));
 
       // ---- D38（2026-10-16 用户：「过渡动画不完整，收缩时会到一个大小后立刻变成一格大小，

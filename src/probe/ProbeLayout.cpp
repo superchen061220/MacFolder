@@ -135,6 +135,31 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
       Check(nm2, r.perPage == c.expPerPage, L"实测=" + std::to_wstring(r.perPage) +
                                                 L" 期望=" + std::to_wstring(c.expPerPage));
     }
+    // REV-22：显示行数只改变几何，不能改变翻页、拖放和命中的索引基准。
+    struct CompactCase { int cols, rows, items, visibleRows; };
+    for (const auto& c : {CompactCase{3,3,1,1}, {3,3,3,1}, {3,3,4,2},
+                          {4,4,8,2}, {5,4,9,2}, {5,4,15,3}, {5,4,16,4}}) {
+      LayoutInput in;
+      in.grid = {c.cols, c.rows};
+      in.itemCount = c.items;
+      in.currentPage = 1;  // 删除条目后从原末页回到唯一的一页
+      in.anchor = anchorCenter;
+      in.workArea = work;
+      in.dpi = dpi96;
+      in.graphicPx = 48;
+      const auto r = LayoutEngine::Compute(in);
+      const auto expected = expPanelDip(c.cols, c.visibleRows);
+      const auto& last = r.cells[c.items - 1];
+      const POINT center{(last.left + last.right) / 2, (last.top + last.bottom) / 2};
+      const int expectedRows = injectBreak && c.items == 9 ? c.rows : c.visibleRows;
+      Check((L"REV-22 单页收行 " + std::to_wstring(c.cols) + L"列 " + std::to_wstring(c.items) + L"项").c_str(),
+            r.ok && r.page == 0 && r.pageCount == 1 && r.perPage == c.cols * c.rows &&
+            r.gridUsed.cols == c.cols && r.gridUsed.rows == expectedRows &&
+            r.panelDip.W() == expected.first && r.panelDip.H() == expected.second &&
+            r.cellCount == c.items && last.bottom <= r.panel.bottom &&
+            LayoutEngine::CellIndexAtPoint(r, center, r.perPage) == c.items - 1,
+            L"行数=" + std::to_wstring(r.gridUsed.rows) + L" 期望=" + std::to_wstring(expectedRows));
+    }
   }
   {
     // 空态（2×1 格）—— 现行契约：与有内容态**同一套** M 与 S（D33 明确"否则会有两套格距"）
@@ -212,12 +237,26 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
     Check(L"第 2 页 itemsOnPage=1", (r.page == 0) && (r.itemsOnPage == 20), L"page0 items=" + std::to_wstring(r.itemsOnPage));
     in.currentPage = 1;
     LayoutResult r2 = LayoutEngine::Compute(in);
+    Check(L"REV-22 末页仅一项也保留完整分页几何与离场格位",
+          r.gridUsed.rows == 4 && r2.gridUsed.rows == 4 && r2.perPage == 20 &&
+          EqualRect(&r.panel, &r2.panel) && EqualRect(&r.cells[19], &r2.cells[19]) &&
+          !IsRectEmpty(&r2.cells[19]) && r2.cellCount == 1, L"5×4，21 项");
     Check(L"翻到第 2 页 itemsOnPage=1", r2.page == 1 && r2.itemsOnPage == 1,
           L"page=" + std::to_wstring(r2.page) + L" items=" + std::to_wstring(r2.itemsOnPage));
     in.currentPage = 99;   // 越界页 → 必须收窄，不越界访问
     LayoutResult r3 = LayoutEngine::Compute(in);
     Check(L"越界 currentPage 收窄到末页", r3.page == 1, L"实测 page=" + std::to_wstring(r3.page));
     Check(L"圆点出现且数量=页数", r3.dotsVisible && r3.dotCount == 2, L"dots=" + std::to_wstring(r3.dotCount));
+    bool fits = true;
+    for (UINT dpi : {96u, 120u, 144u, 192u}) {
+      auto sample = in;
+      sample.dpi = dpi;
+      const auto layout = LayoutEngine::Compute(sample);
+      fits &= layout.dotCount == 2 && layout.dotRadiusDip > 0 &&
+              layout.dotRadiusDip * dpi / 96.0 * LayoutEngine::kActiveDotScale * 2.0 + 1.0
+                  <= layout.cellMarginYPx + 1e-6;
+    }
+    Check(L"活动分页圆点在四档 DPI 均留出抗锯齿边距", fits, L"");
     // 格子几何（D33/D36 现行契约：第 1 格落在 面板左上 + M；节距 == S）
     in.currentPage = 0;
     in.grid = GridSpec{3, 3};

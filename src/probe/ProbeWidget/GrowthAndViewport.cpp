@@ -167,6 +167,8 @@ std::vector<long long> WidgetCases::GrowthAndViewport() {
   //   记录点在真正使用它的 `RenderPass` 里，不是探针另算一份。
   {
     widget.SetGrowAnimForTest(false);
+    const int early = widget.earlyResizeCountForTest();
+    const int resized = widget.surfaceResizeCountForTest();
     widget.SetExpanded(false);   // 先复位到收起态并跑完（清掉上一段遗留的动画状态）
     // G3：同 ProbeSettings——固定次数在 DComp（无 flush）下覆盖不到动画时长
     for (int guard = 0; guard < 20000 && widget.animating(); ++guard) {
@@ -201,6 +203,13 @@ std::vector<long long> WidgetCases::GrowthAndViewport() {
     RenderSurface tmp;
     widget.RenderToSurface(1.0, &tmp);   // 静止路径（产品同一处 `if (anim_.running() && …)` 守卫）
     const mf::FloatRect after = widget.rendererForTest().viewportFForTest();
+    if (!widget.DCompPresentationEnabled()) {
+      const int changes = widget.surfaceResizeCountForTest() - resized;
+      const int premature = widget.earlyResizeCountForTest() - early;
+      gate.Check(L"开合换画布：新帧提交前窗口仍保持上一帧尺寸",
+                 changes >= 2 && premature == 0,
+                 L"换画布=" + std::to_wstring(changes) + L" 提前改窗=" + std::to_wstring(premature));
+    }
     gate.Check(L"D59 接线：生长期间渲染器**每帧**都收到浮点视口（漏接 viewportF ⇒ 0 帧 ⇒ 红）",
           validFrames >= 10,
           L"收到=" + std::to_wstring(validFrames) + L" 帧（展开段约 60 帧）");

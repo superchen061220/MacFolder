@@ -18,6 +18,7 @@ struct LogConfig {
   std::wstring prefix;   // 文件名前缀，默认 L"MacFolder"
   LogLevel minLevel = LogLevel::Debug;
   bool alsoStdout = true;
+  bool redactPaths = false;
 };
 
 class Log {

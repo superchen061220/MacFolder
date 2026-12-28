@@ -51,12 +51,11 @@ void Renderer::PaintPass::PreparePanel() {
     //   ⚠ 内容越界的问题**不靠**改收敛目标解决，而靠下面"按内容包络撑大容器"（D46 主修法）。
     const RECT blk = in.layout.collapsedIconRect;
     if (blk.right > blk.left && blk.bottom > blk.top && tt < 0.999) {
-      // ---- 把"块"映射到**当前窗口** ----
-      //   ⚠⚠ 块（collapsedIconRect）与 viewportOverride 在**同一套 layout 坐标**里，
-      //     所以正确做法是"块相对 viewport 的偏移"按 viewport 尺寸缩放到窗口 ——
-      //     我第一版错把它当"面板局部坐标"再乘面板→窗口的 kx/ky，结果容器被缩小过多
-      //     （实测 49x76 vs 目标 62x83，像素只有目标的 40%）。
-      const RECT& vp = in.viewportOverride;
+      // 固定画布包含展开区域和阴影，不能作为收起块的缩放基准。
+      // 与微预览共用收起态包围盒，避免首帧容器和下方名称一起跳位。
+      const RECT& vp = (in.viewportF.valid() && in.morphBlockRect.right > in.morphBlockRect.left &&
+                        in.morphBlockRect.bottom > in.morphBlockRect.top)
+                           ? in.morphBlockRect : in.viewportOverride;
       const float vpw = (float)(vp.right - vp.left);
       const float vph = (float)(vp.bottom - vp.top);
       //  D59：映射目标改用**浮点视口**（vw×vh + 偏移 vl/vt），与 fillXf 同一口径。
@@ -170,13 +169,14 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
       const bool contentChanged = (in.backdropSeq != 0)
                                       ? (owner.impl_->plateSeq != in.backdropSeq)
                                       : (owner.impl_->plateStamp != stamp);
-      // D70：形变期**跳过**这张静止贴图的重建 —— 形变帧画的是上面 D68 的"按当前容器
-      //   逐帧合成"，这张 275 贴图根本不被使用；而背板序号在动画期会变（30fps），
-      //   跟着重建等于每帧多付 2–3ms（用户实测"过渡动画不流畅"）。动画停在终态的那一帧
-      //   走静止路径，条件自然重新生效、一次性补建。
+      // 固定画布可能大于终态窗口，必须在同一局部坐标系下比较四条边。
+      const D2D1_RECT_F dst = ToLocal(panel, origin);
+      const float remaining = (std::max)({std::fabs(cr.left - dst.left), std::fabs(cr.top - dst.top),
+                                          std::fabs(cr.right - dst.right), std::fabs(cr.bottom - dst.bottom)});
       const bool morphingNow = (in.morphT > 0.0 || IsCollapseOvershoot(in));
+      const bool atPanel = !morphingNow || (containerConverged && remaining <= 0.75f);
       bool rebuild = !owner.impl_->plateBmp ||
-                     (!morphingNow && (owner.impl_->plateW != pw || owner.impl_->plateH != ph ||
+                     ((atPanel || !containerConverged) && (owner.impl_->plateW != pw || owner.impl_->plateH != ph ||
                      std::fabs(owner.impl_->plateRadiusPx - nominalRadiusPx) > 0.25f ||
                      std::fabs(owner.impl_->plateStrength - in.glassStrength) > 1.0e-4f ||
                      std::fabs(owner.impl_->plateBlur - in.backdropBlur) > 1.0e-4f ||
@@ -223,11 +223,8 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
         //   缩进去的后果是"形变期背景跟着放大"—— B7a-2 B 段复检已经定性过这条路是错的
         //   （观感是壁纸在膨胀，而不是玻璃在长大）。形变期正确的做法是：
         //   玻璃**原地**铺着，用当前容器的形状去**裁**它 ⇒ 露出的桌面始终 1:1。
-        const D2D1_RECT_F dst = ToLocalF(RectF((float)panel.left, (float)panel.top,
-                                               (float)panel.right, (float)panel.bottom),
-                                         origin);
-        const bool needClip = (in.morphT > 0.0 || IsCollapseOvershoot(in));
-        if (!needClip) {
+        // 不足一个像素时直接复用静止贴图，落定无需换图或再次合成。
+        if (atPanel) {
           rt->SetTransform(D2D1::Matrix3x2F::Identity());
           rt->DrawBitmap(owner.impl_->plateBmp.Get(), dst, 1.0f,
                          D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
@@ -254,9 +251,18 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
             const int iw = (int)(cwW + 0.5f);
             const int ih = (int)(cwH + 0.5f);
             if (iw > 8 && ih > 8) {
-              // ---- D72 重组缓存：命中则缩放绘制，不重合成 ----
+              const bool hasBg = in.backdrop.valid();
+              const LONG left = origin.left + (LONG)std::lround(containerRect.left);
+              const LONG top = origin.top + (LONG)std::lround(containerRect.top);
+              const RECT sampleRect{left, top, left + iw, top + ih};
+              // 末段提前恢复原分辨率，避免最后一帧壁纸细节和高光突然跳变。
+              const bool halfRes = (iw * ih > 150 * 150) && remaining > 10.0f * scale;
               const bool cacheHit =
                   owner.impl_->morphBmp &&
+                  owner.impl_->morphHalfRes == halfRes &&
+                  owner.impl_->morphSeq == in.backdropSeq &&
+                  owner.impl_->morphStamp == stamp &&
+                  (!hasBg || EqualRect(&sampleRect, &owner.impl_->morphScreen)) &&
                   std::fabs((float)iw - (float)owner.impl_->morphW) <= 8.0f &&
                   std::fabs((float)ih - (float)owner.impl_->morphH) <= 8.0f &&
                   std::fabs(radiusPx - owner.impl_->morphRadius) <= 4.0f &&
@@ -278,7 +284,6 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
               //   玻璃 = 中性基底 + 边带渐变（无背板），2× 放大只让边缘柔化 ~2px，
               //   运动中不可辨；静止端点走全分辨率路径不受影响。
               //   ⚠ 绝对像素值（band/rim/innerShadow）按同比例减半 ⇒ 放大后与全分辨率同宽。
-              const bool halfRes = (iw * ih > 150 * 150);
               const int cw = halfRes ? (iw + 1) / 2 : iw;
               const int ch = halfRes ? (ih + 1) / 2 : ih;
               const float geomScale = halfRes ? (float)cw / (float)iw : 1.0f;
@@ -287,10 +292,7 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
               spec.h = ch;
               // 容器矩形是**窗口坐标**浮点（收敛分支口径）⇒ 加回 origin 得屏幕矩形，
               //   背板按它对齐采样。宽高用 iw/ih 回填，保证与贴图像素一一对应。
-              spec.panelScreen.left = in.viewportOverride.left + (LONG)std::floor(containerRect.left);
-              spec.panelScreen.top = in.viewportOverride.top + (LONG)std::floor(containerRect.top);
-              spec.panelScreen.right = spec.panelScreen.left + iw;
-              spec.panelScreen.bottom = spec.panelScreen.top + ih;
+              spec.panelScreen = sampleRect;
               spec.radiusPx = radiusPx * geomScale;   // 与容器几何同一半径 ⇒ 轮廓与掩码同族同值
               spec.scale = scale * geomScale;
               spec.look = LookForInput(in);
@@ -309,6 +311,10 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
                                  D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
                   rt->SetTransform(xf);
                   owner.impl_->morphBmp = bmp;
+                  owner.impl_->morphScreen = sampleRect;
+                  owner.impl_->morphSeq = in.backdropSeq;
+                  owner.impl_->morphStamp = stamp;
+                  owner.impl_->morphHalfRes = halfRes;
                   owner.impl_->morphW = iw;
                   owner.impl_->morphH = ih;
                   owner.impl_->morphRadius = radiusPx;

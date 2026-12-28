@@ -154,19 +154,24 @@ class FolderWindow {
   //   产品侧由 WM_MOUSEMOVE / WM_LBUTTONDOWN/UP / WM_MOUSELEAVE 驱动，渲染器只负责画。
   //   为什么给探针读：悬停是"鼠标消息 → 命中表 → 渲染输入"三跳，任何一跳漏了都看不出来
   //   （像素断言能证明"画了高光"，但证明不了"鼠标移上去会亮"）。
+#ifdef MF_WITH_PROBES
   int hoverIndexForTest() const { return hoverIndex_; }
   int pressIndexForTest() const { return pressIndex_; }
+#endif
 
   // ---- B7b-3（F7）：运行中指示点 ----
   //   判定口径在 `ProcessWatcher`（exe 按文件名 / .lnk 解析目标 / 文档与 URL 不显示）；
   //   本类只负责"什么时候刷新"与"把结果填进渲染输入"。
   //   **刷新时机**（UI-v8 §11.2）：展开时立刻枚举一次 + 每 2s 轮询；收起即停（静止不占 CPU）。
   void SetRunningSet(std::set<std::wstring> runningExeNames);   // 探针/产品共用
-  int RefreshRunningNow();          // 立即枚举一次，返回"在跑"的条目数（探针用）
+  int RunningCount() const;
+  int RefreshRunningNow();          // 共用 1500ms 内的进程快照，返回在跑的条目数
+#ifdef MF_WITH_PROBES
   bool processPollingForTest() const { return processPolling_; }
-  int runningCountForTest() const;
+  int runningCountForTest() const { return RunningCount(); }
   // 探针直接喂一个**客户区坐标**（避免夹具自己算屏幕坐标，坐标系弄错会假红/假绿）
   void HoverAtForTest(POINT clientPt) { UpdateHover(clientPt); }
+#endif
 
   // 命中测试（设计-v4 §7.6：自绘命中表，不用子窗口）
   enum class HitPart { None, IconTile, Panel, Cell };
@@ -183,8 +188,10 @@ class FolderWindow {
   // KI-187 探针判据：某点是否落在**可见面板**的圆角区域内（矩形 ∩ 圆角）。
   //   走产品同一个 PanelShape::contains —— 不另写一份（KI-102 纪律）：
   //   探针传入"面板 ∩ 窗口"（与 RebuildPanelShape 的 box 同一口径），本函数只加圆角那一层。
+#ifdef MF_WITH_PROBES
   static bool PanelContainsForTest(const RECT& panelInsideWindow, UINT dpi, POINT pt);
   int PanelRadiusPxForTest() const;
+#endif
   RECT GlassRect() const;
   // KI-187 探针诊断：某点为何命中/未命中（只读，供判定表的诊断列）。
   //   ⚠⚠ 2026-10-18 实测踩过的坑（改这里前必读）：
@@ -200,7 +207,9 @@ class FolderWindow {
     RECT box;
     int k;
   };
+#ifdef MF_WITH_PROBES
   HitTrace HitTraceForTest(POINT ptScreen) const;
+#endif
 
   // 供探针用：当前矩形（屏幕坐标）
   RECT rect() const;
@@ -246,11 +255,13 @@ class FolderWindow {
   static constexpr int kMaxFrameSamples = 512;   // 120Hz × 500ms 只需 60；512 是安全余量
   int frameSampleCount() const;
   FrameSample frameSample(int i) const;
+#ifdef MF_WITH_PROBES
   int timerWakeDrivesForTest() const;
   // 供探针：关掉 DwmFlush（做"有它 / 没它"的对照实测，而不是靠推断下结论）
   void SetDwmFlushDisabledForTest(bool off) { dwmFlushDisabled_ = off; }
   // 供探针：强制动画总开关（验证"显示动画关闭 ⇒ 时长归零、直接落终态"）
   Animator& animatorForTest() { return anim_; }
+#endif
 
   // ---- --force-anim（2026-10-15）：强制播放动画，忽略系统「动画效果」总开关 ----
   // 用途：本机 SPI_GETCLIENTAREAANIMATION=0（用户关了系统动画），默认永远看不到动画，
@@ -287,6 +298,7 @@ class FolderWindow {
   double TravelPx() const;
   // 供探针：与产品**同一条路径**（照 SnapForTest/BlockSizeForTest 既有纪律，
   //   避免"钩子读缓存、产品走函数"导致的分叉 —— KI-102 同族弱断言）。
+#ifdef MF_WITH_PROBES
   static RECT GrowRectForTest(double p, RECT from, RECT to) { return GrowRect(p, from, to); }
   static FloatRect GrowRectFForTest(double p, RECT from, RECT to);
   RECT AnimatedRectForTest(double p) const { return AnimatedWidgetRect(p); }
@@ -295,6 +307,7 @@ class FolderWindow {
   RECT expandedWidgetRectForTest() const { return expandedWidgetRect_; }
   // 定序截图时动画器并未运行，需显式让 RenderToSurface 走"生长"路径（见其实现注释）
   void SetGrowAnimForTest(bool on) { growAnimForTest_ = on; }
+#endif
 
   // 按指定动画进度渲染到内存缓冲（**不碰窗口、不抓屏**）—— 供 --test-expand 出定序截图。
   //   progress=1 → 终态；0..1 → 动画中间态。
@@ -303,6 +316,7 @@ class FolderWindow {
   // 供探针（KI-121/KI-124）：**上一次 RenderToSurface 那一帧**实际画了几个容器。
   //   直接转给 Renderer 的审计（记录点在真正绘制容器的调用处，不是另算一份）。
   //   ⚠ KI-177（D56）：`morphContainerGeomEqualForTest()` 已删除（两趟复合删除后恒为真，永远绿）。
+#ifdef MF_WITH_PROBES
   int morphContainerDrawsForTest() const { return renderer_.morphContainerDrawsForTest(); }
   // D34：形变期"外框尺度 vs 内容尺度"审计（判"内外缩放是否同步"，见 Renderer.h 的 MorphScaleAudit）
   Renderer& rendererForTest() { return renderer_; }
@@ -321,6 +335,7 @@ class FolderWindow {
   int paintSkippedDuringAnimForTest() const;
   // 投递一条 WM_PAINT（只投递、不注入系统输入；供探针在动画中途触发重绘路径）。
   bool PostPaintForTest() { return hwnd_ != nullptr && PostMessageW(hwnd_, WM_PAINT, 0, 0) != FALSE; }
+#endif
 
   // ---- 测试钩子：强制进入 / 退出"捕获兜底"模式（仅供探针）----
   // 为什么需要它：兜底路径**只在真实激活被系统拒绝时**才生效（后台进程/前台锁）。
@@ -328,8 +343,10 @@ class FolderWindow {
   //   兜底分支就成了"写了但永远不会被测到"的死代码（比不写更糟：看起来覆盖了）。
   //   本钩子只改 captureFallback_ 这一个状态位，随后走**与产品完全相同**的
   //   SyncCapture / WM_CAPTURECHANGED 路径 —— 因此它测的仍是真实机制。
+#ifdef MF_WITH_PROBES
   void SetCaptureFallbackForTest(bool on);
   bool captureHeldForTest() const { return captureHeld_; }
+#endif
 
   // ---- 挂件本体拖动（B4 停等点补充；设计 §7.6 允许 SetCapture 路径，不用全局钩子）----
   // 为什么补：此前 WM_NCHITTEST 恒 HTCLIENT 且无鼠标移动处理 ⇒ **挂件完全动不了**
@@ -347,6 +364,7 @@ class FolderWindow {
   //   ② 要让探针能断言"吸附真的发生了"，就得能拿到：
   //        · 当前锚点（lastPos_）——判断它是否落在格点上；
   //        · 本轮查询到的格步长 ——否则探针得自己去查桌面（会把系统状态耦合进判定）。
+#ifdef MF_WITH_PROBES
   POINT anchorForTest() const { return lastPos_; }
   bool hasAnchorForTest() const { return hasLastPos_; }
   // 走**与产品完全相同**的吸附路径（SnapThenClamp），返回吸附结果但不改状态 ——
@@ -378,8 +396,15 @@ class FolderWindow {
   // 2026-10-31：清掉手里的背板（**不计入** backdropDrops_ —— 那是"产品路径作废"的计数，
   //   夹具主动清理不该污染它）。用途：验证"无背板时拖动可以只移窗口不重绘"。
   void ClearBackdropForTest();
+#endif
   // 2026-10-31：拖动"只移不画"的命中次数（探针判"这条优化真的生效了"，而不是只写在注释里）
+#ifdef MF_WITH_PROBES
+  int earlyResizeCountForTest() const { return earlyResizeCount_; }
+  int surfaceResizeCountForTest() const { return surfaceResizeCount_; }
+#endif
+#ifdef MF_WITH_PROBES
   int dragSkipRedrawCountForTest() const { return dragSkipRedrawCount_; }
+#endif
 
   // 静止时必须为 0（A3 验收项；切片 4 的 Animator 靠它自证零重绘）
   long long frameCount() const { return frames_; }
@@ -388,7 +413,9 @@ class FolderWindow {
   // 探针把"发帧节拍对不对"判在**本机真实刷新率**上，而不是把 120Hz 写死
   //   （60Hz 机器上正确的帧间隔是 16.67ms ⇒ 写死 120Hz 的断言在别的机器上永远红）。
   // 放在产品侧做**唯一实现**，探针不另写一份（KI-102 同族：两处各写一份必然分叉）。
+#ifdef MF_WITH_PROBES
   static double CompositionRefreshPeriodMsForTest();
+#endif
   // 当前布局（探针断言用）
   const LayoutResult& layout() const { return layout_; }
 
@@ -399,6 +426,7 @@ class FolderWindow {
   //   **会分叉** ⇒ 断言看到的仍是旧值，破坏注入测不出来（门禁假绿同族）。
   //   现在改为**调用与产品完全相同的 CollapsedPx()**（照 SnapForTest 的既有纪律：
   //   "走与产品完全相同的路径"），于是任何绕过/篡改产品路径的行为都会被断言抓到。
+#ifdef MF_WITH_PROBES
   int CollapsedSizeForTest(int* px, bool* fromShell) const {
     const int v = CollapsedPx();          // ← 产品同路径（不再是缓存成员）
     if (px) *px = v;
@@ -415,6 +443,7 @@ class FolderWindow {
     if (fromRegistry) *fromRegistry = blockFromRegistry_;
     return v;
   }
+#endif
 
   // 2026-12-20（工具链）：窗口类注册在 .cpp 的匿名命名空间里做（RegisterClassOnce 是自由函数），
   //   它要取 `WndProc` 的地址填 WNDCLASSEXW。`WndProc` 保持 private（外部不得直接当回调用），
@@ -427,8 +456,7 @@ class FolderWindow {
   static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
   LRESULT OnMessage(UINT, WPARAM, LPARAM);
 
-  void UpdateLayeredContent();
-  void UpdateLayeredContent(double expandProgress);   // 切片 4：按动画进度重绘
+  void UpdateLayeredContent(double expandProgress, const POINT* destination = nullptr);
   void ApplyDpiForWindow();
   void BuildHitTable();
 
@@ -550,12 +578,12 @@ class FolderWindow {
   //   下一批会把整条背板链（订阅/材质/BackdropInput）一并删除，届时此声明也删。
   void StartBackdropCaptureLegacy(const RECT& travelScreen, bool oneShot);
   void StopBackdropCapture();
-  void MaybePrewarmBackdrop();      // 收起态预热一次背板，避免首次展开"先灰后跳"
+  void MaybePrewarmBackdrop(bool openingSoon = false);
   void RefreshBackdropWhenIdle();   // D77：动画落定后补抓（只在静止时抓，不占动画预算）
   // D77b：把工作线程的结果搬进 backdropCur_。
   //   为什么渲染前也要调：消息路径（kBackdropMsg）只在真正跑消息循环时有；
   //   探针/夹具（`--dump-widget` 用 Sleep 等背板、不发消息）会永远取不到 ⇒ 出图是假的。
-  bool TakeBackdropIfReady();
+  bool TakeBackdropIfReady(bool* unchanged = nullptr);
   void RestartBackdropForGlass();   // 滑块去抖后重建（正展开时）
 
   Renderer renderer_;
@@ -574,10 +602,15 @@ class FolderWindow {
   bool animFrameLoopActive_ = false;
   // 探针用：关掉 DwmFlush 做对照（产品默认 false = 照契约调用）
   bool dwmFlushDisabled_ = false;
+#ifdef MF_WITH_PROBES
   // 探针用：强制 RenderToSurface 走"窗口生长"路径（见 SetGrowAnimForTest 注释）
   bool growAnimForTest_ = false;
   // 形变期内容缩放模型。默认值 = **产品默认**（KI-128 后为 Contain）；探针只把它当"三模型对照"的开关。
   RenderInput::MorphScale morphScaleForTest_ = RenderInput::MorphScale::Contain;
+#else
+  static constexpr bool growAnimForTest_ = false;
+  static constexpr auto morphScaleForTest_ = RenderInput::MorphScale::Contain;
+#endif
   // ⚠ KI-177（D56）：`morphSingleContentForTest_` 已删除（两趟复合路径与其对照段落一并删除）。
   int focusedCell_ = -1;
   int lastActivated_ = -1;
@@ -594,6 +627,7 @@ class FolderWindow {
   bool captureHeld_ = false;      // 我们当前是否持有鼠标捕获
   bool captureFallback_ = false;  // 是否因"激活失败"而改用捕获兜底
   bool selfReleasing_ = false;    // 区分"主动 ReleaseCapture"与"被外力夺走"
+  bool contextMenuOpen_ = false;  // 自己的弹出菜单运行期间由系统管理鼠标捕获
   void PrepareForInteraction();   // 展开时：激活（失败则捕获兜底）
   void ReleaseInteraction();      // 收起时：解除兜底
   void SyncCapture();             // 按 (drag_.active || 兜底) 收敛捕获 —— 唯一实现
@@ -618,6 +652,8 @@ class FolderWindow {
   RECT expandedWidgetRect_{};
   bool expanded_ = false;
   int currentPage_ = 0;
+  double pageStart_ = 0.0;  // 快速翻页时可以从两页之间继续
+  double PagePosition(double progress) const;
   std::vector<RECT> hitTable_;   // 与 HitPart 对应：0=图标块，1=面板，其后=条目格
   long long frames_ = 0;
 
@@ -668,13 +704,16 @@ class FolderWindow {
   // 菜单项 id ↔ 冻结清单下标（v0.5 起：顺序即菜单顺序，**别处不得再写一份**）
   static int idForIndex(int index);
   // 夹具：不弹真实菜单，直接注入"用户点了哪一项"
+#ifdef MF_WITH_PROBES
   void InjectMenuChoiceForTest(int id) { injectedMenuChoice_ = id; }
+#endif
   // 剪贴板操作按调用传入。setData 成功后接管句柄，失败时仍由调用方释放。
   struct ClipboardOps {
     std::function<BOOL(HWND)> open;
     std::function<BOOL()> empty;
     std::function<HANDLE(UINT, HANDLE)> setData;
     std::function<BOOL()> close;
+    std::function<HGLOBAL(UINT, SIZE_T)> allocate = GlobalAlloc;
   };
   // 对第 cell 个条目执行菜单动作（产品与夹具**同一条路径**）
   //   返回 false = 该动作本次未执行（例如条目已失效、或不是可执行文件）
@@ -710,7 +749,9 @@ class FolderWindow {
   int ShowPanelMenu();   // 弹出并返回所选 id（排序子项直接返回 kPanelMenuSortBy*）
   // 执行面板菜单动作。返回 false = 该 id 不被本窗口接受（由调用方决定是否报错）
   bool InvokePanelMenuItem(int id);
+#ifdef MF_WITH_PROBES
   void InjectPanelMenuChoiceForTest(int id) { injectedPanelChoice_ = id; }
+#endif
   // 排序（产品与夹具同一条路径）：按名称升序 / 按**进入本窗口时**的添加顺序
   bool SortModel(bool byName);
   // 最近一次面板菜单动作（供 main 分派；测试断言用）
@@ -784,16 +825,19 @@ class FolderWindow {
   //   WM_MOUSELEAVE 把 hover 清掉（实测踩到），那样测到的是"离开后不该弹"。
   static constexpr UINT_PTR kNameTipTimerId = 0x4D4B;    // 'MK'
   static constexpr UINT_PTR kBubbleHideTimerId = 0x4D4C; // 'ML'
+#ifdef MF_WITH_PROBES
   const std::wstring& tooltipTextForTest() const { return tooltipText_; }
   const std::wstring& feedbackTextForTest() const { return feedbackText_; }
   int tooltipCellForTest() const { return tipCell_; }   // -1 = 无待弹提示
   int tooltipFireCountForTest() const { return tipFireCount_; }   // 真的弹了几次（观测）
   BubbleWindow* bubbleForTest() { return bubble_.get(); }
+#endif
 
   // 撤销（F6 / D17）：Ctrl+Z 或菜单。返回被撤销的那条记录的种类（用于日志/断言）
   bool Undo();
   size_t undoDepth() const { return undo_.depth(); }
   // 夹具：清空撤销栈（每个用例独立，避免上一条用例的记录混进来）
+#ifdef MF_WITH_PROBES
   void undoStackClearForTest() { undo_.Clear(); }
   std::wstring topRemoveBackupForTest() const;
   // 夹具：模拟"拖出后发生的破坏性变更"——**走产品同一条落盘+记撤销路径**。
@@ -802,6 +846,7 @@ class FolderWindow {
   //   （真实的 DoDragDrop 不能无人值守地发起 —— 它会接管用户鼠标，违反"不打扰用户"的原则）
   void simulateDragOutMoveForTest(int cell, const std::wstring& destPath);
   void simulateDragOutCopyForTest(int cell, const std::wstring& destPath);
+#endif
 
   // 拖去 / 拖出（S4）：对第 cell 个条目发起 OLE 拖出。effect **读回**目标实际采用的值。
   //   onFinished 在 DoDragDrop 返回后同步调用（参数为实际 effect 与目标路径，后者可能为空）。
@@ -845,7 +890,9 @@ class FolderWindow {
   // 拖入后台复制：每个 HWND 独立队列，FinishDropCopies 后不再接收新任务。
   std::unique_ptr<b5::DropCopyService> copies_;
   uint64_t nextItemId_ = 1;
+#ifdef MF_WITH_PROBES
   int injectedMenuChoice_ = -2;   // -2 = 未注入（走真实菜单）
+#endif
   int dropIndex_ = -1;            // 当前插入位（供日志与断言）
   // ---- B7b-4a（2026-10-28）：外投影的**窗口留边距**（DIP）----
   //   0 = 关闭（旧契约"窗口矩形 = 内容包围盒"逐值成立，既有夹具/断言全不受影响）。
@@ -859,6 +906,10 @@ class FolderWindow {
   //   记录**上一次真正出图时**的窗口尺寸与"面板相对窗口左上角"的偏移。
   //   三者都没变 ⇒ 位图内容相对窗口是同一幅 ⇒ 可以直接 SetWindowPos 平移（拖动跟手的关键）。
   //   ⚠ 有背板快照时**不能**跳过（玻璃要采样新位置的桌面），判据里显式排除。
+#ifdef MF_WITH_PROBES
+  int earlyResizeCount_ = 0;
+  int surfaceResizeCount_ = 0;
+#endif
   int drawnW_ = 0;
   int drawnH_ = 0;
   int drawnRelL_ = 0;
@@ -892,7 +943,9 @@ class FolderWindow {
 
   // B6：面板菜单（钩子 + 夹具注入 + 添加顺序快照）
   std::function<void(int)> panelMenu_;
+#ifdef MF_WITH_PROBES
   int injectedPanelChoice_ = -2;   // -2 = 未注入（走真实菜单）
+#endif
   int lastPanelMenuAction_ = kPanelMenuNone;
 
   folder_detail::InternalDrag idrag_;

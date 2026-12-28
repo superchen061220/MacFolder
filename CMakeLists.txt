@@ -88,7 +88,7 @@ target_link_libraries(MacFolder PRIVATE
   d2d1 dwrite
   d3d11 dxgi dxguid dcomp dwmapi
   windowscodecs
-  shell32 comctl32 advapi32 shlwapi ole32
+  shell32 comctl32 version advapi32 shlwapi ole32
   dbghelp
 )
 

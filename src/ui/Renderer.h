@@ -66,7 +66,9 @@ struct FloatRect {
 
 struct RenderInput {
   LayoutResult layout{};                 // 矩形全部来自 LayoutEngine（物理像素）
-  std::vector<RenderItem> items{};       // 与 layout.cells[0..itemsOnPage) 一一对应
+  std::vector<RenderItem> items{};       // 收起预览从头取，展开从 pageItemOffset 取
+  size_t pageItemOffset = 0;             // 已传入单页条目的调用方保持 0
+  double pagePosition = -1.0;           // 翻页时的连续页坐标，负值表示静止
   bool collapsed = false;                // 收起态：只画收起块（B4k：块 + 底部标签）
   UINT dpi = 96;
   // ---- B4k（D23）：收起态标签（空 = 不画；矩形来自 layout.labelRect）----
@@ -90,6 +92,8 @@ struct RenderInput {
   //     也不影响收起态块下方标签（它画在桌面壁纸上，与系统桌面标签同口径）。
   bool contentDark = true;
 #ifdef MF_WITH_PROBES
+  enum class InkProbe { Normal, Hidden, White, Black };
+  InkProbe inkProbe = InkProbe::Normal;
   bool omitTextShadowForTest = false;  // 对照帧只关展开态文字投影
 #endif
   // ---- B4 切片 4：动画 ----
@@ -384,7 +388,7 @@ class Renderer {
   static constexpr int kIconRadiusDip = 12;
   static constexpr int kCollapsedRadiusDip = 24;
   static constexpr int kNameFontDip = 11;
-  static constexpr int kNameLineDip = 14;
+  static constexpr int kNameLineDip = LayoutEngine::kContentNameLineDip;
   // ---- D32 方形口径：条目名**最多能放几行**（1 = 只放一行，末尾省略号）----
   //   为什么需要它：桌面纵向格步 128 里那 33px 就是**给名称行**的；方形口径把格高压到
   //   `min(95,128) = 95` 之后，垂直预算 = 图标偏移 7 + 图标 60 + 间隙 5 + 名称两行 35 = 107 > 95

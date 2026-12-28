@@ -63,8 +63,8 @@ Content ContentFor(bool dark) {
   c.nameText = MakeRgba(0.09f, 0.09f, 0.11f, 1.0f);
   c.iconFallback = MakeRgba(0.0f, 0.0f, 0.0f, 0.10f);
   c.emptyDash = MakeRgba(0.0f, 0.0f, 0.0f, 0.30f);
-  c.emptyPrimary = MakeRgba(0.09f, 0.09f, 0.11f, 0.88f);
-  c.emptySecondary = MakeRgba(0.09f, 0.09f, 0.11f, 0.58f);
+  c.emptyPrimary = MakeRgba(0.09f, 0.09f, 0.11f, 0.96f);
+  c.emptySecondary = MakeRgba(0.09f, 0.09f, 0.11f, 0.84f);
   // B7b-2：浅色主题下圆点与悬停同样要翻成深色（否则白点在明亮玻璃上等于消失）
   c.dotActive = MakeRgba(0.09f, 0.09f, 0.11f, 0.82f);
   c.dotInactive = MakeRgba(0.09f, 0.09f, 0.11f, 0.30f);

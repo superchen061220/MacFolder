@@ -4,10 +4,12 @@ namespace mf {
 // KI-187 探针诊断：可见玻璃区域内缩多少像素（= 圆角半径，物理像素）。
 //   夹具需要它来避开四个圆角选点 —— 若夹具自己另写一份"DIP×dpi/96"，那就是两处各算一遍
 //   （KI-102 纪律）。面板无效时返回 0。
+#ifdef MF_WITH_PROBES
 int FolderWindow::PanelRadiusPxForTest() const {
   if (layout_.panel.right <= layout_.panel.left) return 0;
   return (int)LayoutEngine::ScaleDip(Renderer::kPanelRadiusDip, dpi_);
 }
+
 
 FolderWindow::HitTrace FolderWindow::HitTraceForTest(POINT ptScreen) const {
   HitTrace t = {rect(), GlassRect(), false, false, 0, RECT{}, 0};
@@ -19,19 +21,23 @@ FolderWindow::HitTrace FolderWindow::HitTraceForTest(POINT ptScreen) const {
   return t;
 }
 
+
 FloatRect FolderWindow::GrowRectFForTest(double p, RECT from, RECT to) {
   return GrowRectF(p, from, to);
 }
+
 
 bool FolderWindow::hasBackdropForTest() {
   std::lock_guard<std::mutex> lk(backdropMu_);
   return backdropCur_ && !backdropCur_->empty() && backdropRect_.right > backdropRect_.left;
 }
 
+
 RECT FolderWindow::backdropRectForTest() {
   std::lock_guard<std::mutex> lk(backdropMu_);
   return backdropRect_;
 }
+
 
 void FolderWindow::ClearBackdropForTest() {
   std::lock_guard<std::mutex> lk(backdropMu_);
@@ -39,14 +45,17 @@ void FolderWindow::ClearBackdropForTest() {
   backdropRect_ = RECT{};
   backdropSeq_ = 0;
 }
+#endif
 
 // 夹具（P2-C）：取栈顶"移除引用"记录的 owned 备份路径（空串 = 栈顶不是 Remove）。
 //   用途：模拟"备份后来也被外部删掉"——此时恢复必然失败，撤销**不能**整体放弃。
+#ifdef MF_WITH_PROBES
 std::wstring FolderWindow::topRemoveBackupForTest() const {
   b5::UndoRecord rec;
   if (!undo_.Peek(&rec) || rec.kind != b5::UndoKind::Remove) return std::wstring();
   return rec.remove.ownedBackupPath;
 }
+#endif
 
 // ---- D54（2026-10-16 用户：「让它每一帧都能平滑过渡」）：**逐帧原始样本**导出 ----
 // 为什么必须导出**逐帧原始数据**，而不是继续用"平均间隔 / 最大间隔"两个汇总值：
@@ -119,7 +128,9 @@ FolderWindow::FrameSample FolderWindow::frameSample(int i) const {
 //   ⚠ D57（2026-10-21）起，点火源由 `SetTimer` 改为**自投消息**（`kAnimKickMsg`），
 //     计数口径不变、仍是同一个字段 —— 两条路径都 ++，所以判据含义没漂：
 //     正常 = 1（入口点着一次）；退回定时器逐步给节拍 = 20+ ⇒ "≤2"仍能抓住旧节拍回归。
+#ifdef MF_WITH_PROBES
 int FolderWindow::timerWakeDrivesForTest() const { return frameTrace_.timerWakeDrives; }
+#endif
 
 // ---- KI-179（D56 · D55 复检整改）：动画中途 WM_PAINT 的**进度审计** ----
 // 为什么必须有（D55 复检实测）：D54 顺带修的"WM_PAINT 按当前进度重绘"**没有任何断言** ——
@@ -127,18 +138,24 @@ int FolderWindow::timerWakeDrivesForTest() const { return frameTrace_.timerWakeD
 // 为什么这样记才有判别力（照 KI-102 的纪律）：在 WM_PAINT 分支里，**同一个变量**既传给
 //   `UpdateLayeredContent(...)` 又被记进 `frameTrace_.lastPaintProgress` ⇒ "改回恒 1.0"必然改变记账值。
 //   若另算一份（例如照旧写 `anim_.progress()` 记帐、只把调用改成 1.0），断言就会**假绿**。
+#ifdef MF_WITH_PROBES
 int FolderWindow::paintHandledForTest() const { return frameTrace_.paintHandled; }
 
+
 double FolderWindow::lastPaintProgressForTest() const { return frameTrace_.lastPaintProgress; }
+#endif
 
 // ---- D57：**锁存**"动画仍在跑时收到的那次 WM_PAINT" ----
 //   为什么不是直接读 `lastPaintProgressForTest()`（本轮实测的夹具失配）：D57 之后帧循环
 //   可能在**一次** `DispatchMessage` 里跑完整段动画，夹具"派发返回后再看 `animating()`"
 //   必然已经是 false ⇒ 读不到中途值（KI-179 一度由绿转红）。锁存在处理的那一刻，
 //   与"当时是否在跑"同源，不依赖派发粒度。
+#ifdef MF_WITH_PROBES
 bool FolderWindow::paintDuringAnimForTest() const { return frameTrace_.paintDuringAnim; }
 
+
 double FolderWindow::paintProgressDuringAnimForTest() const { return frameTrace_.paintProgressDuringAnim; }
+#endif
 
 // ---- 2026-11-03（KI-288）：动画期 WM_PAINT **不再重绘** ----
 // 为什么必须改（本轮读码 + 用户上报"打开动画强烈抖动"）：
@@ -152,7 +169,10 @@ double FolderWindow::paintProgressDuringAnimForTest() const { return frameTrace_
 //   为什么用这对计数而不是一个"重绘次数"：单个计数写在跳过分支里**永远是 0**（死代码 = 假绿）；
 //   写成"收到 / 跳过"两半，谁把 `UpdateLayeredContent` 挪回跳过之前、或删掉那个 return，
 //   两半就对不上（收到 > 跳过）⇒ 断言必红。这是 KI-102 的纪律：记账点必须在被测行为的同一侧。
+#ifdef MF_WITH_PROBES
 int FolderWindow::paintDuringAnimCountForTest() const { return frameTrace_.paintDuringAnimCount; }
 
+
 int FolderWindow::paintSkippedDuringAnimForTest() const { return frameTrace_.paintSkippedDuringAnim; }
+#endif
 }  // namespace mf

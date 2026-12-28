@@ -106,6 +106,18 @@ void Cases::DropCopy() {
             L"perPage=" + std::to_wstring(perPage));
       if (perPage > 0 && (int)many.size() > perPage) {
         w.SetPage(1);
+        // 只改变第二页首项名称，像素也必须跟着变化。仅验证启动下标会漏掉画错页。
+        while (w.animating()) { w.TickAnimation(); Sleep(1); }
+        RenderSurface before, after;
+        const bool gotBefore = w.RenderToSurface(1.0, &before);
+        auto renamed = many;
+        renamed[perPage].display = L"Second page";
+        w.SetModel(renamed, ownedRoot);
+        const bool gotAfter = w.RenderToSurface(1.0, &after);
+        gate.Check(L"A2 第 2 页首项改名后渲染内容同步变化",
+                   gotBefore && gotAfter && w.page() == 1 && before.w == after.w &&
+                   before.h == after.h && before.bgra != after.bgra, L"");
+        w.SetModel(many, ownedRoot);
         const RECT c0 = w.layout().cells[0];
         b5::DropTargetInfo in2 = w.QueryDropTargetInfo(POINT{c0.left + 4, c0.top + 4}, false);
         const int ins2 = b5::InsertionIndexFor(in2, false);
@@ -134,6 +146,19 @@ void Cases::DropCopy() {
         const double tc = NowMs();
         while (w.pendingDropCopies() == 0 && NowMs() - tc < 3000) Sleep(10);
         w.PumpDropCompletions();
+        w.SetPage(0);
+        w.SetExpanded(false);
+        while (w.animating()) { w.TickAnimation(); Sleep(1); }
+        const auto link = MakeFile(sandbox + L"\\src\\append-page.lnk", "LNK");
+        const bool appended = w.AcceptDropFiles({link}, (int)w.model().size());
+        const double started = NowMs();
+        while (w.pendingDropCopies() == 0 && NowMs() - started < 3000) Sleep(10);
+        w.PumpDropCompletions();
+        const bool stayedClosed = !w.expanded();
+        w.SetExpanded(true);
+        gate.Check(L"A2 收起态追加快捷方式后下次展开显示新条目所在页",
+                   appended && stayedClosed && w.layout().page == 1 &&
+                   !w.model().empty() && w.model().back().sourcePath == link, L"");
       }
       w.SetPage(savedPage);
       w.SetModel(savedModel, ownedRoot);

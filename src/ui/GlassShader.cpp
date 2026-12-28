@@ -114,6 +114,12 @@ inline void SampleBackdrop(const BackdropView& bd, float bx, float by, float out
   }
 }
 
+// 直边和圆角共享边界位移。双向弯曲的圆角在内侧产生更宽的折射带。
+float LensProfile(float t, float falloff, const Edge& edge) {
+  const float corner = edge.nx * edge.ny;
+  const float shoulder = 1.35f + 6.0f * corner * corner;
+  return std::pow(t, falloff) * (1.0f + shoulder * (1.0f - t));
+}
 }  // namespace
 
 // ---- 2026-10-28（P1-1）：把"整帧常量"从逐像素路径里提出来 ----
@@ -131,7 +137,9 @@ float RimAlphaAtDir(const PlateSpec& spec, float nx, float ny, float distanceToE
                     float lx, float ly) {
   const theme::Specular& sp = spec.look.spec;
   // 法线朝光 ⇒ 亮；背光 ⇒ 只留环境量（玻璃的背光面不是黑的，是"更薄"）
-  const float ndl = Clamp01(nx * lx + ny * ly);
+  const float facing = nx * lx + ny * ly;
+  const float ndl = Clamp01(facing);
+  const float back = Clamp01(-facing);
   const float dir = sp.ambient + (1.0f - sp.ambient) * std::pow(ndl, 1.6f);
   auto smooth = [](float a, float b, float x) {
     const float t = Clamp01((x - a) / (b - a));
@@ -143,7 +151,12 @@ float RimAlphaAtDir(const PlateSpec& spec, float nx, float ny, float distanceToE
   // 轮廓最外一丝"接光"：保留，但压低成柔光，不再是 1px 白线
   const float catchEdge = 1.0f - smooth(0.0f, rimW * 0.90f, std::fabs(distanceToEdge));
   const float amp = sp.rimFloor + (sp.rimStrength - sp.rimFloor) * dir;
-  return Clamp01(amp * band + 0.08f * catchEdge);
+  // 背光侧的二次反射集中在对角圆弧，直边只留一丝亮线。
+  const float returnLight = sp.rimStrength * back * back * (0.065f + 0.035f * back * back);
+  // 水平边缘映出上下两条柔光，侧边只留极淡的轮廓。
+  const float horizontal = ny * ny;
+  const float sheen = 0.12f * amp + horizontal * (0.15f + 0.17f * amp + returnLight);
+  return Clamp01(sheen * band + 0.045f * catchEdge);
 }
 }  // namespace
 
@@ -157,7 +170,7 @@ LensSample SampleLensAt(const PlateSpec& spec, float x, float y) {
   const float band = std::max(1.0f, spec.look.lens.bandDip * spec.scale);
   const float edgeT = Clamp01(1.0f - e.dist / band);
   const float falloff = spec.look.lens.falloff < 0.5f ? 0.5f : spec.look.lens.falloff;
-  const float disp = spec.look.lens.peakDispDip * spec.scale * std::pow(edgeT, falloff);
+  const float disp = spec.look.lens.peakDispDip * spec.scale * LensProfile(edgeT, falloff, e);
   s.outwardX = e.nx * disp;
   s.outwardY = e.ny * disp;
   return s;
@@ -203,6 +216,8 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
   const float rimW = RimWidthFor(spec);
   // 内部快路径的判据：这几条"到此为止恒为 0"的边界与下方公式**逐值等价**（见各使用点）
   const float rimCut = rimW * 1.70f;
+  const float wide = std::max(1.0f, band * look.spec.fresnelWidthRatio);
+  const float invWidth = 1.0f / (float)w;
 
   for (int yy = 0; yy < h; ++yy) {
     uint8_t* row = out->data() + (size_t)yy * (size_t)w * 4;
@@ -222,7 +237,8 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       float disp = 0.0f;
       if (e.dist < band) {
         const float edgeT = Clamp01(1.0f - e.dist / band);
-        disp = peak * std::pow(edgeT, falloff);
+        // 圆润的透镜肩部：扩大中段折射，保持边界峰值与中心位置。
+        disp = peak * LensProfile(edgeT, falloff, e);
       }
       float r = 0.0f, g = 0.0f, b = 0.0f;
       if (hasBg) {
@@ -267,102 +283,62 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       g *= look.frost.brightness;
       b *= look.frost.brightness;
 
-      // ---- 2.5 背景明度自适应（**仅在真的读到背景时**）----
-      //   D63：取消背景识别后 hasBg 恒假，这一段不再执行 —— 没有像素就没有"明度"可言。
-      //   注意这不是遗留的死代码：渲染器仍支持背板（探针也在测），只是产品不给。
-      //   将来若恢复抓帧，这段的口径见下（暗处抬升、亮处压暗，双向缺一不可）。
+      // 烟色玻璃：保留壁纸的明暗变化，压缩高亮并降低高饱和光斑的权重。
       if (hasBg) {
-        const float t = Clamp01((lum - 18.0f) / 200.0f);   // 0 = 极暗背景，1 = 很亮
-        if (t < 0.45f) {
-          const float lift = ((0.45f - t) / 0.45f) * look.frost.darkLiftGain;
-          r = Lerp(r, 255.0f, lift);
-          g = Lerp(g, 255.0f, lift);
-          b = Lerp(b, 255.0f, lift);
-        } else {
-          const float veil = ((t - 0.45f) / 0.55f) * look.frost.veilGain;
-          const float keep = 1.0f - veil;
-          r *= keep;
-          g *= keep;
-          b *= keep;
-        }
+        const float t = Clamp01(lum / 255.0f);
+        const float transmission = 0.54f - look.frost.veilGain * t;
+        const float spread = std::fabs(r - g) + std::fabs(g - b);
+        const float chromaWeight = 0.76f + 0.52f * Clamp01(1.0f - spread / 85.0f);
+        const float neutral = (1.0f - chromaWeight) * lum + 128.0f * look.frost.darkLiftGain * (1.0f - t);
+        const float lift = 255.0f * look.frost.darkLiftGain * Clamp01(0.67f - t * 3.0f);
+        r = (chromaWeight * r + neutral) * transmission + 8.0f + lift;
+        g = (chromaWeight * g + neutral) * transmission + 12.0f + lift;
+        b = (chromaWeight * b + neutral) * transmission + 26.0f + lift;
       }
 
-      // ---- 3. 白纱 + 冷色偏移 ----
-      r = Lerp(r, 255.0f, tintA);
-      g = Lerp(g, 255.0f, tintA);
-      b = Lerp(b, 255.0f, tintA);
-      r = Lerp(r, look.tint.cool.r * 255.0f, look.tint.cool.a);
-      g = Lerp(g, look.tint.cool.g * 255.0f, look.tint.cool.a);
-      b = Lerp(b, look.tint.cool.b * 255.0f, look.tint.cool.a);
+      // 弧形环境反射。坐标随玻璃尺寸变化，展开时反射带随曲面展开。
+      const float u = x * invWidth;
+      const float arc = vT + 0.42f * u - 0.22f * u * u;
+      const float sky = Clamp01(1.0f - arc * 1.65f);
+      const float strip = Clamp01(1.0f - std::fabs(arc - 0.29f) * 5.5f);
+      const float pool = Clamp01((vT + 0.48f * u - 0.86f) * 1.65f);
+      const float reflection = look.spec.innerGlowStrength *
+                               (1.85f * sky * sky + 0.55f * strip * strip + 0.95f * pool * pool);
+      const float veil = 0.35f * tintA + 0.31f * reflection;
+      r = Lerp(r, 209.0f, veil);
+      g = Lerp(g, 232.0f, veil);
+      b = Lerp(b, 255.0f, veil);
 
-      // ---- 4. 内阴影（底缘最重，两侧次之，顶缘几乎为零）----
-      {
-        float sh = Clamp01(1.0f - e.dist / innerH);
-        sh *= sh;
-        const float down = Clamp01(e.ny);
-        const float darken = look.shadow.innerShadowAlpha * sh * (0.25f + 0.75f * down);
-        const float keep = 1.0f - darken;
-        r *= keep;
-        g *= keep;
-        b *= keep;
-      }
+      // 透镜内缘：压暗一圈窄槽，让反射与折射在浅色背景上也有分界。
+      const float d = e.dist / rimW;
+      const float facing = e.nx * lightX + e.ny * lightY;
+      const float back = Clamp01(-facing);
+      const float groove = Clamp01(1.0f - std::fabs(d - 1.55f) * 0.72f);
+      const float shadow = Clamp01(1.0f - e.dist / innerH);
+      const float keep = 1.0f - look.shadow.innerShadowAlpha *
+                         (1.28f * groove * groove + shadow * shadow * (0.22f + 0.70f * back));
+      r *= keep;
+      g *= keep;
+      b *= keep;
 
-      // ---- 5. 内侧柔光（宽、极淡、同向）----
-      // 2026-10-28（P1-1）：`e.dist >= glowW` 时 gl 恒 0 ⇒ a 恒 0 ⇒ 三个 Lerp 是空操作。
-      //   同时改用循环外算好的 lightX/lightY（原来这里每像素一次 cos/sin）。
-      if (e.dist < glowW) {
-        const float ndl = Clamp01(e.nx * lightX + e.ny * lightY);
-        float gl = Clamp01(1.0f - e.dist / glowW);
-        gl *= gl;
-        const float a = look.spec.innerGlowStrength * gl * ndl;
-        r = Lerp(r, 255.0f, a);
-        g = Lerp(g, 255.0f, a);
-        b = Lerp(b, 255.0f, a);
-      }
+      // 宽而淡的天光和对侧聚光分离，避免四边同亮的描边感。
+      const float skyEdge = Clamp01(1.0f - e.dist / glowW);
+      const float lower = Clamp01(1.0f - (h - y) / bounceH);
+      const float focus = Clamp01(1.0f - std::fabs(d - 3.1f) * 0.34f);
+      const float graze = Clamp01(1.0f - e.dist / wide);
+      const float scatter = 0.36f * (look.spec.fresnelStrength * graze * graze * (0.28f + 0.72f * facing * facing)
+                          + look.spec.innerGlowStrength * skyEdge * skyEdge * Clamp01(facing)
+                          + look.spec.bounceStrength * (0.45f * lower * lower + 1.35f * focus * focus * back * back));
+      r = Lerp(r, 186.0f, scatter);
+      g = Lerp(g, 226.0f, scatter);
+      b = Lerp(b, 255.0f, scatter);
 
-      // ---- 6. 镜面环 ----
-      //   ⚠ D63：真透明（无背板）时镜面环必须**同时抬 alpha**，不能只调颜色 ——
-      //     只调颜色会被预乘按 baseAlpha 打折，边缘高光只剩 1–2 个灰阶（门禁实测 98 vs 97）。
-      //     物理上也对：玻璃边缘的光学路径更长 ⇒ 更亮也更不透明。
-      float rimA = 0.0f;
-      {
-        // 2026-10-28（P1-1）：`e.dist >= 1.70×rimW` 时 outer 与 catchEdge 都恒为 0
-        //   ⇒ 原式结果精确为 0（smooth 在 x>=b 时返回 1）。跳过两次 smoothstep。
-        rimA = (e.dist >= rimCut) ? 0.0f
-                                  : RimAlphaAtDir(spec, e.nx, e.ny, e.dist, rimW, lightX, lightY);
-        if (rimA > 0.0f) {
-          r = Lerp(r, 255.0f, rimA);
-          g = Lerp(g, 255.0f, rimA);
-          b = Lerp(b, 255.0f, rimA);
-        }
-      }
-
-      // ---- 6.5 菲涅尔（D77，2026-10-25）----
-      //   掠射角反射：贴边处趋 1，与光向无关 ⇒ 背光面也有一圈白边（"环"做不到这件事）。
-      //   **只推颜色、不推 alpha**：alpha 带宽契约由 --test-render 守着，这一项不参与。
-      {
-        const float wide = band * look.spec.fresnelWidthRatio;
-        if (wide > 0.0f) {
-          const float graze = Clamp01(1.0f - e.dist / wide);
-          const float fres = look.spec.fresnelStrength * graze * graze * graze;
-          if (fres > 0.0f) {
-            r = Lerp(r, 255.0f, fres);
-            g = Lerp(g, 255.0f, fres);
-            b = Lerp(b, 255.0f, fres);
-          }
-        }
-      }
-
-      // ---- 7. 底缘反射（玻璃下方的桌面把光打回来）----
-      {
-        float bm = Clamp01(1.0f - (float)(h - yy) / bounceH);
-        bm *= bm;
-        const float down = Clamp01(e.ny);
-        const float a = look.spec.bounceStrength * bm * down;
-        r = Lerp(r, 255.0f, a);
-        g = Lerp(g, 255.0f, a);
-        b = Lerp(b, 255.0f, a);
-      }
+      // 镜面反射最后叠加，透明窗口的高光还需要同步抬升 alpha。
+      const float rimA = (e.dist >= rimCut) ? 0.0f
+          : RimAlphaAtDir(spec, e.nx, e.ny, e.dist, rimW, lightX, lightY);
+      r = Lerp(r, 176.0f, rimA);
+      g = Lerp(g, 211.0f, rimA);
+      b = Lerp(b, 255.0f, rimA);
 
       // ---- 8. 输出（预乘）----
       //   D63：无背板时整体 alpha = tint.baseAlpha（纯 alpha 玻璃的旋钮）；

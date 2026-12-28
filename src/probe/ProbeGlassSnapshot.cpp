@@ -35,9 +35,85 @@
 #include "ui/DesktopBackdrop.h"
 #include "ui/GlassShader.h"
 #include "ui/Theme.h"
+#include "ui/Renderer.h"
+#include "config/ConfigStore.h"
 
 namespace mf {
 namespace {
+
+// 用同一份宿主壁纸比较有字和只留投影的同位像素。黑白控制帧筛选字芯，
+// 避免把抗锯齿边沿当成笔画。仅作当前壁纸诊断，不改变 GS-03 的负向证明。
+void MeasureInk(std::ostream& report, const DesktopBackdropResult& raw,
+                const DesktopBackdropResult& bd, RECT screen, UINT dpi) {
+  Renderer renderer;
+  if (!renderer.Init()) { report << "contrast unavailable: renderer\n"; return; }
+  const LONG x = (screen.left + screen.right) / 2, y = (screen.top + screen.bottom) / 2;
+  const LONG half = MulDiv(48, dpi, 96);
+  for (bool empty : {false, true}) for (bool dark : {true, false}) {
+    LayoutInput li;
+    li.anchor = {x-half, y-half, x+half, y+half};
+    li.workArea = screen;
+    li.dpi = dpi;
+    li.grid = {3,3};
+    li.itemCount = empty ? 0 : 9;
+    RenderInput in;
+    in.layout = LayoutEngine::Compute(li);
+    in.dpi = dpi;
+    in.contentDark = dark;
+    const Settings defaults;
+    in.glassStyle = RenderInput::GlassStyle::Sample;
+    in.glassOpacity = (float)defaults.glassOpacity;
+    in.veilStrength = (float)defaults.veilStrength;
+    in.glassStrength = (float)defaults.glassStrength;
+    in.backdropBlur = (float)defaults.backdropBlur;
+    in.backdrop.bgra = bd.bgra.data();
+    in.backdrop.screenRect = bd.screenRect;
+    in.backdrop.w = bd.w;
+    in.backdrop.h = bd.h;
+    in.backdrop.stride = bd.w * 4;
+    in.backdropSeq = 1;
+    in.items.resize(li.itemCount);
+    for (auto& item : in.items) item.name = L"应用程序";
+    using Ink = RenderInput::InkProbe;
+    RenderSurface normal, bg, white, black;
+    auto draw = [&](Ink ink, RenderSurface& out) {
+      in.inkProbe = ink;
+      return in.layout.ok && renderer.Render(in, &out) &&
+             out.w == normal.w && out.h == normal.h;
+    };
+    report << "contrast " << (empty ? "empty" : "name") << (dark ? " dark" : " light");
+    if (!draw(Ink::Normal, normal) || !draw(Ink::Hidden, bg) ||
+        !draw(Ink::White, white) || !draw(Ink::Black, black)) {
+      report << " unavailable\n";
+      continue;
+    }
+    std::vector<double> ratios;
+    const auto& rect = raw.screenRect;
+    for (int j=0; j<normal.h; ++j) for (int i=0; i<normal.w; ++i) {
+      const size_t k = ((size_t)j * normal.w + i) * 4;
+      if ((int)white.bgra[k+1] - black.bgra[k+1] < 230) continue;
+      const LONG u = in.layout.widget.left + i - rect.left;
+      const LONG v = in.layout.widget.top + j - rect.top;
+      if (u < 0 || u >= rect.right-rect.left || v < 0 || v >= rect.bottom-rect.top) continue;
+      const size_t b = ((size_t)(v*raw.h/(rect.bottom-rect.top))*raw.w +
+                        u*raw.w/(rect.right-rect.left))*4;
+      auto luminance = [&](const RenderSurface& f) {
+        auto linear = [&](int c) {
+          const double t = std::min(1., (f.bgra[k+c] + raw.bgra[b+c]*(1.-f.bgra[k+3]/255.))/255.);
+          return t <= .04045 ? t/12.92 : std::pow((t+.055)/1.055,2.4);
+        };
+        return .2126*linear(2)+.7152*linear(1)+.0722*linear(0)+.05;
+      };
+      const double a = luminance(normal), base = luminance(bg);
+      ratios.push_back(std::max(a,base)/std::min(a,base));
+    }
+    std::sort(ratios.begin(), ratios.end());
+    report << " pixels=" << ratios.size();
+    if (!ratios.empty()) report << " p10=" << ratios[ratios.size()/10]
+                                << " median=" << ratios[ratios.size()/2];
+    report << "\n";
+  }
+}
 
 struct Img {
   std::vector<uint8_t> bgra;   // 不透明
@@ -102,10 +178,7 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
     const std::wstring line = std::wstring(ok ? L"OK   " : L"FAIL ") + name + L"  " + detail;
     Log::Info(L"glass-snapshot: " + line);
     if (report.is_open()) {
-      std::string a;
-      a.reserve(line.size());
-      for (wchar_t c : line) a.push_back(c < 128 ? (char)c : '?');
-      report << a << "\n";
+      report << Narrow(line) << "\n";
     }
   };
 
@@ -185,9 +258,7 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
     bv.screenRect = src.screenRect;
     return bv;
   };
-  // break 模式（门禁 0）：背板已经抓好、图也照出，但**故意不喂给着色器**
-  //   ⇒ "背板进了着色器 / 色散在跑"两条必须报红，否则断言是假绿。
-  const BackdropView bv = injectBreak ? BackdropView{} : backdropOf(bd);
+  const BackdropView bv = backdropOf(bd);
   const BackdropView none;
 
   std::vector<uint8_t> withGlass, noGlass;
@@ -206,13 +277,15 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
     out.w = spec.w;
     out.h = spec.h;
     out.bgra.assign((size_t)spec.w * (size_t)spec.h * 4, 0);
-    const int offX = panel.left - raw.screenRect.left;
-    const int offY = panel.top - raw.screenRect.top;
+    const int rw = raw.screenRect.right - raw.screenRect.left;
+    const int rh = raw.screenRect.bottom - raw.screenRect.top;
     for (int y = 0; y < spec.h; ++y) {
-      const uint8_t* srcRow = raw.bgra.data() + ((size_t)(offY + y) * (size_t)raw.w +
-                                                 (size_t)std::max(0, offX)) * 4;
-      std::memcpy(out.bgra.data() + (size_t)y * (size_t)spec.w * 4, srcRow,
-                  (size_t)spec.w * 4);
+      const int sy = std::clamp<int>((panel.top + y - raw.screenRect.top) * raw.h / rh, 0, raw.h - 1);
+      for (int x = 0; x < spec.w; ++x) {
+        const int sx = std::clamp<int>((panel.left + x - raw.screenRect.left) * raw.w / rw, 0, raw.w - 1);
+        std::memcpy(out.bgra.data() + ((size_t)y * spec.w + x) * 4,
+                    raw.bgra.data() + ((size_t)sy * raw.w + sx) * 4, 4);
+      }
     }
     CompositeOver(glass, &out.bgra);
     SavePng(out.bgra, out.w, out.h, dir + L"\\" + name);
@@ -260,7 +333,7 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
   double lumFlat = 0.0, lumBare = 0.0;
   {
     std::vector<uint8_t> g;
-    if (ComposeGlass(injectBreak ? BackdropView{} : backdropOf(flat), spec, &g)) {
+    if (ComposeGlass(backdropOf(flat), spec, &g)) {
       lumFlat = Luma(g.data() + ((size_t)midY * (size_t)spec.w + midX) * 4);
     }
     lumBare = Luma(noGlass.data() + ((size_t)midY * (size_t)spec.w + midX) * 4);
@@ -273,7 +346,7 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
   //   在平滑壁纸上双线性采样几乎无差，只有壁纸恰好有强边才可能 >4 ⇒ 原判据实际测的是
   //   "壁纸有没有边"，不是"色散是否在跑"（KI-256）。
   //   合成 16px 黑白棋盘：硬边 + 双线性插值 ⇒ 0.56px 位移必然产生 ~140 的通道差，
-  //   与桌面内容彻底解耦；阈值取 8（约 17 倍余量），仍能抓住"色散整段没跑"的真回归。
+  //   与桌面内容彻底解耦；阈值取 8，仍能抓住"色散整段没跑"的真回归。
   DesktopBackdropResult synth;
   synth.w = spec.w;
   synth.h = spec.h;
@@ -289,19 +362,25 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
       synth.bgra[i + 3] = 255;
     }
   }
+  bool bareUnchanged = false;
   int synthChroma = 0;
   {
     const int bandS = (int)std::lround(14.0 * scale);
     std::vector<uint8_t> g;
-    // break 模式同样不喂 ⇒ "色散在跑"这条在门禁 0 里必须红（否则门禁 0 失去意义）
-    const BackdropView sv = injectBreak ? BackdropView{} : backdropOf(synth);
-    if (ComposeGlass(sv, spec, &g)) {
+    auto neutral = spec;
+    neutral.look.lens.chroma = 0.0f;
+    const auto sv = backdropOf(synth);
+    std::vector<uint8_t> reference, bare;
+    if (!ComposeGlass(sv, neutral, &reference) || !ComposeGlass(none, neutral, &bare) ||
+        !ComposeGlass(sv, injectBreak ? neutral : spec, &g)) return 2;
+    bareUnchanged = bare == noGlass;
+    {
       for (int y = 0; y < spec.h; ++y) {
         for (int x = 0; x < spec.w; ++x) {
           const int d = std::min({x, y, spec.w - 1 - x, spec.h - 1 - y});
           if (d < 2 || d > bandS) continue;
           const size_t i = ((size_t)y * (size_t)spec.w + (size_t)x) * 4;
-          synthChroma = std::max(synthChroma, std::abs((int)g[i + 2] - (int)g[i]));
+          synthChroma = std::max(synthChroma, std::abs((int)g[i + 2] - g[i] - ((int)reference[i + 2] - reference[i])));
         }
       }
     }
@@ -318,7 +397,7 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
   const double lumWith = Luma(onBg.bgra.data() + ((size_t)cy * (size_t)spec.w + cx) * 4);
   const double lumNo = Luma(noBg.bgra.data() + ((size_t)cy * (size_t)spec.w + cx) * 4);
 
-  // 色散：位移带内（距边 2–10px）逐点最大 |R−B|（无背板时不存在位移 ⇒ 应≈0）
+  // 色散：位移带内（距边 2–10px）逐点最大 |R−B|（含天空高光，仅诊断）
   int maxChromaWith = 0, maxChromaNo = 0;
   const int band = (int)std::lround(14.0 * scale);
   for (int y = 0; y < spec.h; ++y) {
@@ -349,13 +428,13 @@ int RunProbeGlassSnapshot(const std::wstring& outDir, bool injectBreak) {
          L"合成灰=" + std::to_wstring((int)lumFlat) + L" 无背板=" +
              std::to_wstring((int)lumBare) + L" | 真实桌面Δ=" +
              std::to_wstring((int)std::abs(lumWith - lumNo)) + L"（诊断）");
-  Report(synthChroma > 8, L"色散在跑（合成棋盘背板，边缘带 |R−B| > 8）",
+  Report(synthChroma > 8, L"[GS-03] 棋盘边缘色散 |Δ(R−B)| > 8",
          L"合成=" + std::to_wstring(synthChroma) + L" 真实桌面=" +
              std::to_wstring(maxChromaWith) + L"（真实桌面值只作诊断，不作判据）");
-  Report(maxChromaNo <= 2, L"无背板时不应有色散（对照组必须≈0）",
-         std::to_wstring(maxChromaNo));
+  Report(bareUnchanged, L"[GS-04] 无背板时开关色散应逐像素一致", L"");
 
   if (report.is_open()) {
+    if (!injectBreak) MeasureInk(report, raw, bd, mon, dpi);
     report << "checks=" << checks << " fail=" << fails << "\n";
     report.close();
   }

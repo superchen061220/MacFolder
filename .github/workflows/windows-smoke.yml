@@ -1,0 +1,13 @@
+name: Windows smoke tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -A x64 -DMF_WITH_PROBES=ON "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=$pwd/build/bin"
+      - run: cmake --build build --config Release --parallel 4
+      - run: pwsh -NoProfile -File tools/agent/check.ps1 -SkipBuild

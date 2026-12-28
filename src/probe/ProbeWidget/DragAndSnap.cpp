@@ -62,7 +62,20 @@ void WidgetCases::DragAndSnap() {
     //   为什么用**合成背板**而不是等真实快照：PrintWindow(Progman) 要 40–55ms 且依赖桌面状态，
     //     门禁里既慢又不确定；而"作废/断流"是纯逻辑判据，塞一张假底图就能确定性复现。
     {
+      // KI-230：即使未注入旧 CaptureService，合成背板也必须进入最终像素。
+      RenderSurface clearFrame, glassFrame;
+      widget.ClearBackdropForTest();
+      const bool clearOk = widget.RenderToSurface(1.0, &clearFrame);
       widget.SeedBackdropForTest();
+      const bool glassOk = widget.RenderToSurface(1.0, &glassFrame);
+      size_t changed = 0;
+      if (clearOk && glassOk && clearFrame.w == glassFrame.w && clearFrame.h == glassFrame.h) {
+        for (size_t i = 0; i < glassFrame.bgra.size(); i += 4) {
+          if (std::abs(int(glassFrame.bgra[i + 1]) - int(clearFrame.bgra[i + 1])) > 12) ++changed;
+        }
+      }
+      gate.Check(L"KI-230 无旧抓屏服务时背板仍改变收起态玻璃", changed > 100,
+                 L"绿通道差值超过 12 的像素=" + std::to_wstring(changed));
       const int drops0 = widget.backdropDropsForTest();
       const RECT rect0 = widget.backdropRectForTest();
       // 10 步 × (6,3) = 累计 +60px：足以越过旧判据的"中心距 > 40px"，且远小于合成背板的 200 DIP 余量

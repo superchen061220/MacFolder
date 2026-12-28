@@ -6,12 +6,12 @@
 #   必须 Start-Process + RedirectStandardOutput（原始字节落盘）再按 UTF-8 读回。
 #   本项目既有脚本（b4k-gate-proof.ps1 / bench.ps1）全部遵循此纪律，本脚本沿用同一实现。
 #
-# 用法：pwsh -NoProfile -File tools/recheck/run-gate.ps1 [-Tag baseline]
+# 用法：pwsh -NoProfile -File tools/recheck/run-gate.ps1 [-Only test-layout,test-config]（在 pwsh 中调用）
 # 退出码：0 = 全部门禁绿；2 = 有门禁报红
 # ⚠ param() 必须是脚本里的**第一条语句**（实测教训：放在 $ErrorActionPreference 之后
 #   会报 ParserError「"(" 后应为表达式」—— PS 要求 param 出现在任何可执行语句之前，
 #   注释不算语句，所以它前面可以有注释但不能有赋值。）
-param()
+param([string[]]$Only = @())
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
@@ -59,22 +59,22 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
 #   并给每支钉死条数：某支被跳过、或某条断言被顺手删掉，这里立刻报红。
 $gates = @(
   #   2026-12-21（补充审计 X-01~X-03）：widget 319 → 324（拖动基准 + DPI 锚点 + 取消拖动释放捕获）
-  @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 324 },
-  @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 192 },
-  @{ Name = 'test-layout';   Arg = { param($d) @(('--test-layout=' + $d)) };   Report = 'layout-report.txt';    Expect = 80 },
+  @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 335 },
+  @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 233 },
+  @{ Name = 'test-layout';   Arg = { param($d) @(('--test-layout=' + $d)) };   Report = 'layout-report.txt';    Expect = 89 },
   # ---- B5（2026-10-17）验收：拖放与排序 ----
   #   2026-11-01（§95）：drop 38 → 42（跨页插入位 / 格号→下标 四条断言）
   #   N-03 ~ N-05：drop 42 → 49（撤销保留新条目、退出收齐复制结果、完成消息主动唤醒）
   #   N-06：按添加顺序恢复本次运行内的新拖入项，验证撤销和落盘
-  @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 71 },
+  @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 73 },
   #   2026-12-21（补充审计 X-04）：undo 29 → 36（占用路径不还原别名条目 + 重试恢复旧内容）
   #   2026-12-22（补充审计 X-06）：undo 36 → 40（复制路径返回值如实 + 剪贴板内容核对）
   #   N-01 / N-02：undo 40 → 50（备份占用重试、退出保护、配置写入失败回滚）
   #   N-08：复制路径用内存剪贴板，覆盖占用、写入失败和成功，断言总数不变
-  @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 60 },
+  @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 62 },
   # ---- B6 / B6b（2026-10-21）：配置 · 应用层 · 强杀零丢失 · 设置面板 ----
   #   注：test-crash 测的是 A5「强杀 16 次后配置零丢失」，**不是**崩溃转储（那条仍缺）。
-  @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 72 },
+  @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 75 },
   #   2026-11-01（§98.7/§98.10）：app 57 → 64（热键严格解析 3 + 命令行分词 3 + 图标资源 1，A13 段）
   #   2026-11-30（§101 / KI-291）：app 64 → 65（单实例服务管道可创建）
   #   2026-12-02（§105 / KI-299）：app 65 → 69（跨模态/vector 扩容后按 id 重新定位 4 条）
@@ -90,7 +90,8 @@ $gates = @(
   #   2026-12-22（补充审计 X-05）：settings 81 → 90 —— 落盘失败必须回滚内存值（theme / 热键 / 自启
   #     三条回滚 + 面板读数一致 + 后续成功落盘不得把失败值带进磁盘）。
   #   N-07：滑块拖动时跨行、键盘和热键提交独立，失败可回滚
-  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 95 },
+  #   REV-06：失焦保护窗新增 2 条回归断言
+  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 97 },
   # ---- B7a（2026-10-22）：CPU 材质链 · 抓帧服务 ----
   @{ Name = 'test-material'; Arg = { param($d) @(('--test-material=' + $d)) }; Report = 'B7a2-test-material.md'; Expect = 39 },
   @{ Name = 'test-capture';  Arg = { param($d) @(('--test-capture=' + $d)) };  Report = 'B7a1-test-capture.md';  Expect = 34 },
@@ -98,12 +99,20 @@ $gates = @(
   @{ Name = 'b5-test-drop-break'; Arg = { param($d) @(('--test-drop-break=' + $d)) }; Report = 'b5-drop-report.txt'; ExpectRed = $true },
   @{ Name = 'b5-test-undo-break'; Arg = { param($d) @(('--test-undo-break=' + $d)) }; Report = 'b5-undo-report.txt'; ExpectRed = $true },
   # ---- D77（2026-10-25）：桌面宿主快照背板（不读屏、不设 WDA）----
-  #   正常组：背板非黑 / 背板进了着色器 / 色散在跑 / 无背板对照组≈0
-  #   门禁 0：故意不把背板喂给着色器 ⇒ 中间两条必须红（双向证明，防假绿）
-  @{ Name = 'probe-glass-snapshot'; Arg = { param($d) @(('--probe-glass-snapshot=' + $d)) }; Report = 'glass-snapshot-report.txt' },
-  @{ Name = 'probe-glass-snapshot-break'; Arg = { param($d) @(('--probe-glass-snapshot-break=' + $d)) }; Report = 'glass-snapshot-report.txt'; ExpectRed = $true }
+  #   正常组：背板非黑 / 背板进了着色器 / 色散在跑 / 无背板开关色散逐像素一致
+  #   门禁 0：仅关闭棋盘色散，必须只有 GS-03 报红
+  @{ Name = 'probe-glass-snapshot'; Arg = { param($d) @(('--probe-glass-snapshot=' + $d)) }; Report = 'glass-snapshot-report.txt'; Expect = 4 },
+  @{ Name = 'probe-glass-snapshot-break'; Arg = { param($d) @(('--probe-glass-snapshot-break=' + $d)) }; Report = 'glass-snapshot-report.txt'; Target = 'FAIL [GS-03] '; ExpectRed = $true }
 )
 
+if ($Only.Count) {
+  foreach ($name in $Only) {
+    if ($name -notin $gates.Name) { throw "未知门禁 $name" }
+  }
+  $gates = @($gates | Where-Object { $_.Name -in $Only })
+  Emit ("仅运行所选门禁 " + ($Only -join ', '))
+}
+$runId = [guid]::NewGuid().ToString('N')
 Emit ("=== MacFolder gate run: tag={0} at {1} ===" -f $tag, (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))
 Emit ("exe = {0}" -f $exePath)
 
@@ -132,15 +141,11 @@ Emit ''
 $anyFail = $false
 $totalChecks = 0
 foreach ($g in $gates) {
-  $d = Join-Path $env:TEMP ('mf-gate-' + $tag + '-' + $g.Name)
-  if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
-  New-Item -ItemType Directory -Path $d -Force | Out-Null
-
-  Get-Process MacFolder -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Milliseconds 400
+  $d = Join-Path $env:TEMP ('mf-gate-' + $runId + '-' + $g.Name)
+  New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
 
   $argv = & $g.Arg $d
-  $r = Run-Capture $exePath $argv ($tag + '-' + $g.Name) $root
+  $r = Run-Capture $exePath $argv ($runId + '-' + $g.Name) $root
 
   $rep = Join-Path $d $g.Report
   $text = if (Test-Path -LiteralPath $rep) { [IO.File]::ReadAllText($rep, [Text.Encoding]::UTF8) } else { '' }
@@ -181,6 +186,10 @@ foreach ($g in $gates) {
       #   探针约定"断言报红 = exit 2"；其它非零退出码（崩溃/超时/参数错）一律算问题。
       $anyFail = $true
       $mark = ('RED-BUT-NOT-ASSERTION(退出码 0x{0:X8}，疑似崩溃)' -f [uint32]$r.Code)
+    } elseif ($g.ContainsKey('Target') -and ($checks -ne '4' -or $failN -ne '1' -or
+              $fails.Count -ne 1 -or -not $fails[0].StartsWith($g.Target))) {
+      $anyFail = $true
+      $mark = 'WRONG-ASSERTION'
     } else {
       $mark = 'RED-AS-EXPECTED(门禁 0 通过)'
     }
@@ -196,9 +205,8 @@ foreach ($g in $gates) {
 }
 
 Emit ''
-# 12 支正例的断言总数。README 的状态行按这个数字对外宣称；改断言就要同步（对不上即红，
-# 所以写错也藏不住）。2026-10-30 实测：918（11 支 915 + crashdump 3）。
-Emit ("总计 checks={0}（12 支正例）" -f $totalChecks)
+$positiveCount = @($gates | Where-Object { -not $_.ExpectRed }).Count
+Emit ("总计 checks={0}（{1} 支正例）" -f $totalChecks, $positiveCount)
 $verdict = 'ALL GREEN'
 if ($anyFail) { $verdict = 'RED (有门禁报红)' }
 Emit ("=== RESULT: {0} ===" -f $verdict)

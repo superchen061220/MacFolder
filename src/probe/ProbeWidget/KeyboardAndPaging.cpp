@@ -328,6 +328,35 @@ void WidgetCases::KeyboardAndPaging() {
     gate.Check(L"翻回第 0 页", movedTo0 && p0 == 0, L"page=" + std::to_wstring(p0));
     gate.Check(L"越界翻页后 itemsOnPage 仍 = 20",
           widget.layout().itemsOnPage == 20, L"itemsOnPage=" + std::to_wstring(widget.layout().itemsOnPage));
+    // 满页 → 只有一项的末页，既要画出离场页，也不能整块玻璃渐隐。
+    auto& clock = widget.animatorForTest();
+    const bool enabled = clock.animationsEnabled();
+    clock.SetAnimationsEnabledForTest(false);
+    clock.Stop();
+    widget.SetExpanded(true);
+    widget.RelayoutAndRedraw();
+    widget.SeedBackdropForTest();
+    RenderSurface start, mid, end, reverse;
+    clock.SetAnimationsEnabledForTest(true);
+    widget.SetPage(1);
+    const bool rendered = widget.RenderToSurface(0.0, &start) &&
+                          widget.RenderToSurface(0.5, &mid) &&
+                          widget.RenderToSurface(1.0, &end);
+    gate.Check(L"翻页：起点、中点、终点画布固定且内容变化",
+               rendered && start.w == mid.w && start.h == mid.h && mid.w == end.w &&
+               mid.h == end.h && start.bgra != mid.bgra && mid.bgra != end.bgra, L"");
+    clock.AdvanceTo(clock.Now() + 55.0);
+    const double pos = clock.progress();
+    const bool sampled = widget.RenderToSurface(pos, &mid);
+    widget.SetPage(0);
+    gate.Check(L"翻页：途中折返首帧与前一帧像素连续",
+               sampled && pos > 0 && pos < 1 && widget.RenderToSurface(0.0, &reverse) &&
+               mid.bgra == reverse.bgra, L"pos=" + std::to_wstring(pos));
+    clock.Stop();
+    widget.ClearBackdropForTest();
+    clock.SetAnimationsEnabledForTest(false);
+    widget.SetExpanded(false);
+    clock.SetAnimationsEnabledForTest(enabled);
   }
 }
 }  // namespace mf::probe

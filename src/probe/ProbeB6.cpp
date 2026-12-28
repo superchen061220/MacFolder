@@ -153,6 +153,36 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
   const std::wstring sandbox = MakeSandbox(L"config");
   const std::wstring cfgPath = sandbox + L"\\folders.json";
 
+  {
+    ConfigStore custom;
+    custom.path = sandbox + L"\\custom.json";
+    const auto stale = custom.path + L".tmp.98765";
+    const auto unrelated = custom.path + L".tmp.notes";
+    std::wstring err;
+    const bool ready = WriteTextFile(custom.path + L".bak", R"({"schema":2,"folders":[]})") &&
+                       WriteTextFile(stale, "partial") && WriteTextFile(unrelated, "keep");
+    Check(L"自定义配置恢复备份并仅清理数字后缀临时文件",
+          ready && custom.Load(&err) && GetFileAttributesW(custom.path.c_str()) != INVALID_FILE_ATTRIBUTES &&
+          GetFileAttributesW(stale.c_str()) == INVALID_FILE_ATTRIBUTES &&
+          GetFileAttributesW(unrelated.c_str()) != INVALID_FILE_ATTRIBUTES);
+  }
+
+  for (auto fault : {ConfigStore::SaveFault::Flush, ConfigStore::SaveFault::Close}) {
+    ConfigStore test;
+    test.path = sandbox + L"\\fault.json";
+    test.saveFault = fault;
+    const auto tmp = test.path + L".tmp." + std::to_wstring(GetCurrentProcessId());
+    std::wstring error;
+    std::string original, backup;
+    const std::wstring stage = fault == ConfigStore::SaveFault::Flush ? L"刷盘" : L"关闭";
+    Check(L"X-07 " + stage + L"失败保留主文件与备份，清理临时文件",
+          WriteTextFile(test.path, "old") && WriteTextFile(test.path + L".bak", "backup") &&
+          !test.SaveAtomic(&error) && error.find(stage) != std::wstring::npos &&
+          ReadAllBytes(test.path, &original) && original == "old" &&
+          ReadAllBytes(test.path + L".bak", &backup) && backup == "backup" &&
+          GetFileAttributesW(tmp.c_str()) == INVALID_FILE_ATTRIBUTES);
+  }
+
   // ---- S1：settings 缺省值（配置里没有 settings 字段）----
   {
     const std::string json = R"({"schema":2,"folders":[
@@ -770,15 +800,12 @@ void TestMultiFolderWiring(bool injectBreak) {
 }  // namespace
 
 // ---- KI-291（2026-11-30）：单实例服务管道真的能建出来 ----
-//   实测：`PIPE_REJECT_REMOTE_CLIENTS` 在本机被 `CreateNamedPipeW` 直接拒绝(ERROR_INVALID_PARAMETER)
-//   ⇒ 服务线程第一轮就 return ⇒ 指令通道（show/hide/newfolder/settings/quit）**全程不存在**，
-//   而没有任何门禁看得见（第二个实例只在日志里留一句"转发并退出"）。
 //   这条断言走产品**同一条** create 实现，只把名字换成一次性的 —— 避免与"用户正开着的实例"抢名字。
 void TestSingleInstancePipe() {
   std::wstring err;
   const std::wstring name = L"\\\\.\\pipe\\MacFolder.SelfTest-" +
                             std::to_wstring(GetCurrentProcessId());
-  Check(L"KI-291 单实例服务管道可创建（含远程拒绝被拒后的回落）",
+  Check(L"KI-291 单实例管道仅授权当前账户并验证本机连接",
         SingleInstance::CreateServerPipeForTest(name, &err), err);
 }
 

@@ -217,6 +217,7 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
   Log::Info(L"B5 拖入插入位: 页内=" + std::to_wstring(insertionIndex) + L" perPage=" +
             std::to_wstring(perPage) + L" page=" + std::to_wstring(currentPage_) +
             L" → 全局=" + std::to_wstring(at) + L"（表长 " + std::to_wstring(model_.size()) + L"）");
+  const int firstInserted = at;
   std::vector<uint64_t> placeholderIds;
   for (const auto& p : accepted) {
     b5::Item ph;
@@ -244,6 +245,12 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
     ShowFeedback(L"无法启动复制，请重新拖入", rect(), kFeedbackHoldFailMs);
     return false;
   }
+  // 拖到收起块或空白处会追加到整表末尾。第一项落在别页时让用户能直接看到它。
+  if (layout_.perPage > 0) {
+    const int targetPage = firstInserted / layout_.perPage;
+    if (expanded_) SetPage(targetPage);
+    else currentPage_ = targetPage;  // 保持收起，下次展开时使用该页
+  }
   return true;
 }
 
@@ -262,7 +269,14 @@ void FolderWindow::FinishDropCopies(ULONGLONG deadline) {
 }
 
 void FolderWindow::PumpDropCompletions() {
-  if (copies_ && copies_->Drain(model_, ownedRoot_)) ApplyModelAndPersist(L"拖入完成");
+  std::vector<std::wstring> failed;
+  if (copies_ && copies_->Drain(model_, ownedRoot_, &failed)) {
+    ApplyModelAndPersist(L"拖入完成");
+    if (!failed.empty()) {
+      const auto count = failed.size() > 1 ? L"等 " + std::to_wstring(failed.size()) + L" 个文件" : L"";
+      ShowFeedback(L"导入失败：" + failed.front() + count, rect(), kFeedbackHoldFailMs);
+    }
+  }
 }
 
 int FolderWindow::pendingDropCopies() const {
@@ -676,12 +690,15 @@ const std::vector<std::wstring>& FolderWindow::MenuLabels() {
 }
 
 int FolderWindow::ShowItemMenu(int cell) {
+#ifdef MF_WITH_PROBES
   if (injectedMenuChoice_ != -2) {   // 夹具注入：不弹真实菜单
+    if (GetCapture() == hwnd_ && hwnd_) ReleaseCapture();  // 模拟系统菜单接管捕获
     const int id = injectedMenuChoice_;
     injectedMenuChoice_ = -2;
     menuCell_ = cell;
     return id;
   }
+#endif
   if (!hwnd_) return kMenuNone;
   menuCell_ = cell;
 
@@ -768,12 +785,8 @@ bool FolderWindow::InvokeMenuItem(int cell, int id, const ClipboardOps& clipboar
         Log::Warn(L"B5 复制路径：打开剪贴板失败（可能被其他进程占用）: " + before.path);
         return false;
       }
-      if (!clipboard.empty()) {
-        // 不中止：后续 SetClipboardData 仍会覆盖 CF_UNICODETEXT，只是其他格式的旧内容会残留。
-        Log::Warn(L"B5 复制路径：EmptyClipboard 失败，继续写入: " + mf::LastErrorText());
-      }
       const size_t bytes = (before.path.size() + 1) * sizeof(wchar_t);
-      HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, bytes);
+      HGLOBAL g = clipboard.allocate(GMEM_MOVEABLE, bytes);
       bool copied = false;
       if (!g) {
         Log::Warn(L"B5 复制路径：GlobalAlloc 失败: " + mf::LastErrorText());
@@ -785,7 +798,11 @@ bool FolderWindow::InvokeMenuItem(int cell, int id, const ClipboardOps& clipboar
         } else {
           memcpy(p, before.path.c_str(), bytes);
           GlobalUnlock(g);
-          if (clipboard.setData(CF_UNICODETEXT, g)) {
+          // 准备好新内容后才清空旧内容，分配和锁定失败不会破坏剪贴板。
+          if (!clipboard.empty()) {
+            Log::Warn(L"B5 复制路径：EmptyClipboard 失败: " + mf::LastErrorText());
+            GlobalFree(g);
+          } else if (clipboard.setData(CF_UNICODETEXT, g)) {
             copied = true;   // 成功后所有权移交系统，**不得**再 GlobalFree
           } else {
             Log::Warn(L"B5 复制路径：SetClipboardData 失败: " + mf::LastErrorText());
@@ -843,6 +860,7 @@ bool FolderWindow::InvokeMenuItem(int cell, int id, const ClipboardOps& clipboar
 // ---- 夹具：模拟拖出后的两种结果（copy / move），走产品同一条链 ----
 //   与 StartDragOut 的后半段是**同一段逻辑**（条目处置 + 记撤销 + 落盘），
 //   区别只在 effect 的来源：产品来自 DoDragDrop 的返回值，这里由夹具直接给。
+#ifdef MF_WITH_PROBES
 void FolderWindow::simulateDragOutMoveForTest(int cell, const std::wstring& destPath) {
   const int idx = CellToItemIndex(cell);
   if (idx < 0) return;
@@ -865,6 +883,7 @@ void FolderWindow::simulateDragOutMoveForTest(int cell, const std::wstring& dest
   ApplyModelAndPersist(L"拖出移动（夹具）→ 条目同步移除");
 }
 
+
 void FolderWindow::simulateDragOutCopyForTest(int cell, const std::wstring& destPath) {
   const int idx = CellToItemIndex(cell);
   if (idx < 0) return;
@@ -884,6 +903,7 @@ void FolderWindow::simulateDragOutCopyForTest(int cell, const std::wstring& dest
   Log::Info(L"B5 拖出完成（复制语义，夹具）：条目保留；提示= " +
             b5::DragOutToast(b5::DropEffect::Copy, destPath));
 }
+#endif
 
 // ===========================================================================
 // B6：面板级右键菜单（设计-v6 §3 冻结 7 项）
@@ -899,11 +919,14 @@ const std::vector<std::wstring>& FolderWindow::PanelMenuLabels() {
 }
 
 int FolderWindow::ShowPanelMenu() {
+#ifdef MF_WITH_PROBES
   if (injectedPanelChoice_ != -2) {   // 夹具注入：不弹真实菜单
+    if (GetCapture() == hwnd_ && hwnd_) ReleaseCapture();  // 模拟系统菜单接管捕获
     const int id = injectedPanelChoice_;
     injectedPanelChoice_ = -2;
     return id;
   }
+#endif
   if (!hwnd_) return kPanelMenuNone;
 
   HMENU menu = CreatePopupMenu();

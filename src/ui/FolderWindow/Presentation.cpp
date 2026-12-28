@@ -22,8 +22,11 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.collapsed = !expanded_;
   in.dpi = dpi_;
   in.items = renderItems_;
+  in.pageItemOffset = (size_t)layout_.page * layout_.perPage;
   in.label = label_;             // B4k：收起态标签
-  in.expandProgress = expandProgress;
+  const bool paging = anim_.running() && anim_.kind() == AnimKind::Page;
+  in.expandProgress = paging ? 1.0 : expandProgress;
+  if (paging) in.pagePosition = PagePosition(expandProgress);
   // 2026-10-22：直接对齐样板（Avenra 位移 + specular 镜面层 + 样板 CSS 边线/内阴影）。
   in.glassStyle = RenderInput::GlassStyle::Sample;
   // D74：产品不读屏后 GPU 玻璃层没有背板可用；内容层必须自己画玻璃体，
@@ -51,13 +54,8 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
   uint64_t backdropSeq = 0;
-  // ⚠ KI-229（2026-10-27）：本行**刻意保持** `capture_`（不是 `capture_ || desktopSvc_`）。
-  //   实测（本轮）：改判据会让 `--test-widget` 的玻璃突然吃到真实桌面快照（该探针不注入
-  //   CaptureService，桌面快照却是常驻的），直接翻红两条像素级断言（D48 文字偏移、
-  //   "长名称不越出格底"）—— 探针与产品的渲染输入因此分叉。
-  //   已知遗留（不在本 bug 范围）：产品里 CaptureService 启动失败会顺带让 D77 快照背板
-  //   进不了渲染器；要修得同时给探针注入抓帧服务并重定基线，不能只改这一行。
-  if (capture_) {
+  // KI-230：桌面快照独立于旧抓屏服务。按缓存自身的有效性决定是否采样。
+  {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
     backdropRect = backdropRect_;
@@ -80,7 +78,7 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   // 定序截图必须走与产品相同的"窗口生长"逻辑，否则探针出的图是旧行为，
   //   与用户实际看到的不一致 —— 这正是本项目反复出现的"夹具与被测对象分叉"
   //   （KI-088/KI-102 同族）。growAnimForTest_ 让探针在动画器未运行时也能走这条路。
-  if (growAnimForTest_ || anim_.running()) {
+  if (growAnimForTest_ || (anim_.running() && !paging)) {
     const RECT r = AnimatedWidgetRect(expandProgress);
     if (r.right > r.left && r.bottom > r.top) {
       // B7b-4a：与产品路径同款（含外投影边距；margin=0 时逐值不变）
@@ -224,7 +222,7 @@ DWORD RenderGpuGlassFrameGuard(FolderWindow* self, void** faultAddr) {
   }
 }
 
-void FolderWindow::UpdateLayeredContent(double progress) {
+void FolderWindow::UpdateLayeredContent(double progress, const POINT* destination) {
   if (!hwnd_) return;
   TakeBackdropIfReady();   // D77b：结果由工作线程放好，这里搬进背板缓存
   // ---- 渲染（B4 切片 2 的 Renderer：D2D → 预乘 BGRA 缓冲）----
@@ -233,8 +231,11 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   in.collapsed = !expanded_;
   in.dpi = dpi_;
   in.items = renderItems_;
+  in.pageItemOffset = (size_t)layout_.page * layout_.perPage;
   in.label = label_;             // B4k：收起态标签
-  in.expandProgress = progress;   // 切片 4：动画进度（1 = 终态）
+  const bool paging = anim_.running() && anim_.kind() == AnimKind::Page;
+  in.expandProgress = paging ? 1.0 : progress;
+  if (paging) in.pagePosition = PagePosition(anim_.progress());
   in.glassStyle = RenderInput::GlassStyle::Sample;
   // ---- G4：DComp 模式内容层不画玻璃体（GPU 玻璃层提供）；morph 期间仍用 CPU 玻璃 ----
   const bool morphingNow = anim_.running() &&
@@ -264,13 +265,8 @@ void FolderWindow::UpdateLayeredContent(double progress) {
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
   RECT backdropRect{};
   uint64_t backdropSeq = 0;
-  // ⚠ KI-229（2026-10-27）：本行**刻意保持** `capture_`（不是 `capture_ || desktopSvc_`）。
-  //   实测（本轮）：改判据会让 `--test-widget` 的玻璃突然吃到真实桌面快照（该探针不注入
-  //   CaptureService，桌面快照却是常驻的），直接翻红两条像素级断言（D48 文字偏移、
-  //   "长名称不越出格底"）—— 探针与产品的渲染输入因此分叉。
-  //   已知遗留（不在本 bug 范围）：产品里 CaptureService 启动失败会顺带让 D77 快照背板
-  //   进不了渲染器；要修得同时给探针注入抓帧服务并重定基线，不能只改这一行。
-  if (capture_) {
+  // KI-230：桌面快照独立于旧抓屏服务。按缓存自身的有效性决定是否采样。
+  {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
     backdropRect = backdropRect_;
@@ -408,6 +404,15 @@ void FolderWindow::UpdateLayeredContent(double progress) {
     submission_.dibW = w;
     submission_.dibH = h;
   }
+#ifdef MF_WITH_PROBES
+  // 在新位图上屏前，旧画面仍应处在原尺寸的窗口内。
+  if (drawnValid_ && (drawnW_ != w || drawnH_ != h)) {
+    ++surfaceResizeCount_;
+    const RECT before = rect();
+    if (before.right - before.left != drawnW_ || before.bottom - before.top != drawnH_)
+      ++earlyResizeCount_;
+  }
+#endif
   HDC screen = submission_.screenDc;
   HDC mem = submission_.dibDc;
   void* bits = submission_.dibBits;
@@ -423,7 +428,14 @@ void FolderWindow::UpdateLayeredContent(double progress) {
 
   // B1 复检教训（务必保留）：pptDst 必须传 **NULL** —— 非 NULL 时 UpdateLayeredWindow
   //   会连同位置一起设置，每次重绘都把窗口搬回 (0,0)（KI-055）。
-  BOOL ok = UpdateLayeredWindow(hwnd_, screen, nullptr, &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
+  // 一次提交屏幕原点、尺寸和像素，避免旧画面在新原点显示一帧。
+  // ULW 也会同步触发 WM_WINDOWPOSCHANGED，不能把画布原点写回用户锚点。
+  const bool wasMoving = selfMoving_;
+  if (destination) selfMoving_ = true;
+  POINT dst = destination ? *destination : POINT{};
+  BOOL ok = UpdateLayeredWindow(hwnd_, screen, destination ? &dst : nullptr,
+                                &sz, mem, &ptSrc, 0, &bf, ULW_ALPHA);
+  selfMoving_ = wasMoving;
   if (!ok) {
     Log::Error(std::wstring(L"FolderWindow: UpdateLayeredWindow 失败 err=") +
                std::to_wstring(GetLastError()));

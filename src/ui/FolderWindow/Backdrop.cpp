@@ -29,7 +29,7 @@ void FolderWindow::RestartBackdropForGlass() {
             std::to_wstring(backdropBlur_) + L"（已重订阅背板）");
 }
 
-void FolderWindow::MaybePrewarmBackdrop() {
+void FolderWindow::MaybePrewarmBackdrop(bool openingSoon) {
   // 首次展开"先灰后跳"的根因：抓帧首帧要等帧泵 + 材质（实测 ~120ms），而展开动画立刻开始。
   //   收起态先预热一次（订阅 → 首帧 → 立即退订），展开时直接复用；不常驻抓帧。
   // ⚠ 不要求 `capture_`：D77 之后背板来自宿主快照，没有 DDA 服务也要能预热。
@@ -46,8 +46,8 @@ void FolderWindow::MaybePrewarmBackdrop() {
   //     且"到达即替换"、从不把手里那张清空）。这里直接退出，一不做作废、二不发请求。
   if (drag_.active) return;
   // D77e：窗口刚建好就预热 ⇒ 冷抓帧会与"立刻点开"的动画撞车（实测掉 5–7 帧）。
-  //   延后一拍再预热；真实用户的点击不会这么快。
-  if (createMs_ > 0.0 && anim_.Now() - createMs_ < (double)kPrewarmDelayMs) {
+  //   按下图标时利用松手前的时间异步预热，不阻塞展开。
+  if (!openingSoon && createMs_ > 0.0 && anim_.Now() - createMs_ < (double)kPrewarmDelayMs) {
     SetTimer(hwnd_, kPrewarmTimerId, kPrewarmDelayMs, nullptr);
     return;
   }
@@ -271,14 +271,21 @@ void FolderWindow::StopBackdropCapture() {
   //   位置变化时由 StartBackdropCapture 的中心距判据作废旧背板。
 }
 
-bool FolderWindow::TakeBackdropIfReady() {
+bool FolderWindow::TakeBackdropIfReady(bool* unchanged) {
+  if (unchanged) *unchanged = false;
   if (!desktopSvc_) return false;
   DesktopBackdropResult r;
   if (!desktopSvc_->Take(&r)) return false;
-  auto buf = std::make_shared<std::vector<uint8_t>>(std::move(r.bgra));
+  // 相同快照也已完成刷新，不能立刻再次请求。位置变化仍需重新计算折射坐标。
+  lastRefreshMs_ = anim_.Now();
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
-    backdropCur_ = std::move(buf);
+    if (backdropCur_ && backdropW_ == r.w && backdropH_ == r.h &&
+        EqualRect(&backdropRect_, &r.screenRect) && *backdropCur_ == r.bgra) {
+      if (unchanged) *unchanged = true;
+      return true;
+    }
+    backdropCur_ = std::make_shared<std::vector<uint8_t>>(std::move(r.bgra));
     backdropRect_ = r.screenRect;
     backdropW_ = r.w;
     backdropH_ = r.h;
@@ -302,7 +309,12 @@ void FolderWindow::RefreshBackdropWhenIdle() {
   if (layout_.panel.right <= layout_.panel.left) return;
   // 4s 节流：陈旧刷新的目的是"壁纸/图标变了能自愈"，不需要更密（每次仍是一次全屏 PrintWindow）。
   const double nowMs = anim_.Now();
-  if (nowMs - lastRefreshMs_ < 4000.0) return;
+  if (nowMs - lastRefreshMs_ < 4000.0) {
+    std::lock_guard<std::mutex> lk(backdropMu_);
+    RECT covered{};
+    if (backdropCur_ && IntersectRect(&covered, &backdropRect_, &layout_.panel) &&
+        EqualRect(&covered, &layout_.panel)) return;
+  }
   lastRefreshMs_ = nowMs;
   // force=true：不看"已覆盖"，因为这一类就是为了内容变了才重抓
   StartBackdropCapture(layout_.panel, true, true);

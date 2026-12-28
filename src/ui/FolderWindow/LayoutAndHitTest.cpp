@@ -208,20 +208,22 @@ void FolderWindow::RelayoutAndRedraw(bool skipContentIfUnchanged) {
     const RECT c = AnimCanvas();
     if (c.right > c.left && c.bottom > c.top) winRect = c;
   }
-  selfMoving_ = true;
-  // B7b-4a：窗口比内容大一圈（四周各 shadowMarginPx），那圈只承载外投影
   const RECT winRectOut = InflateByShadow(winRect);
-  SetWindowPos(hwnd_, nullptr, winRectOut.left, winRectOut.top,
-               winRectOut.right - winRectOut.left, winRectOut.bottom - winRectOut.top,
-               SWP_NOZORDER | SWP_NOACTIVATE);
-  selfMoving_ = false;
+  const POINT destination{winRectOut.left, winRectOut.top};
+  // DComp 另行呈现。拖动若能复用旧位图，也只移动窗口。
+  auto moveWindow = [&]() {
+    const bool wasMoving = selfMoving_;
+    selfMoving_ = true;
+    SetWindowPos(hwnd_, nullptr, destination.x, destination.y,
+                 winRectOut.right - winRectOut.left, winRectOut.bottom - winRectOut.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    selfMoving_ = wasMoving;
+  };
   // 展开态的包围盒**记一份缓存**（收起动画的起点，见头文件说明）
   if (expanded_) expandedWidgetRect_ = layout_.widget;
 
   BuildHitTable();
-  // KI-187：命中表与"可见玻璃形状"必须在**同一次重排**里一起更新
-  //   （窗口位置/DPI/面板尺寸都在上面变了；这里晚一步，收起判据就会对着旧几何）。
-  RebuildPanelShape();
+
 
   // ---- 2026-10-31（用户：「拖动卡顿、不跟手」）：拖动期**能只移就不画** ----
   //   整条拖动路径原先每次 WM_MOUSEMOVE 都跑一遍"布局 → Renderer（逐像素玻璃 + 文字）
@@ -249,12 +251,16 @@ void FolderWindow::RelayoutAndRedraw(bool skipContentIfUnchanged) {
     const bool sameSize = drawnValid_ && ow == drawnW_ && oh == drawnH_;
     const bool sameRel = !expanded_ || (relL == drawnRelL_ && relT == drawnRelT_);
     if (sameSize && sameRel && !hasBackdrop) {
+      moveWindow();
+      RebuildPanelShape();
       ++dragSkipRedrawCount_;   // 观测：这条优化真的走到了（探针据此断言，不靠注释自证）
       return;   // 位图与窗口位移无关 ⇒ 直接复用上一帧，窗口已经在上面移到位了
     }
   }
 
-  UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0);
+  if (comp_ && comp_->ready()) moveWindow();
+  UpdateLayeredContent(anim_.running() ? anim_.progress() : 1.0, &destination);
+  RebuildPanelShape();  // KI-187：提交后才能用新窗口边界计算命中区域。
   MaybePrewarmBackdrop();
 }
 
@@ -307,10 +313,12 @@ void FolderWindow::RebuildPanelShape() {
 }
 
 
+#ifdef MF_WITH_PROBES
 bool FolderWindow::PanelContainsForTest(const RECT& panelInsideWindow, UINT, POINT pt) {
   // 与产品同一个判据：**矩形内即内部**（圆角不参与，见 RebuildPanelShape 的用户口径）。
   return PtInRect(&panelInsideWindow, pt) != FALSE;
 }
+#endif
 
 
 FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) const {
@@ -355,8 +363,15 @@ FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) 
     RECT hit = InflateByShadow(layout_.widget);
     if (PtInRect(&hit, ptScreen)) return HitPart::IconTile;
   }
+  POINT gridPoint = ptScreen;
+  if (expanded_ && anim_.running() && anim_.kind() == AnimKind::Page) {
+    // 只允许点击已滑入的目标页条目，避免误启动旧页同一格对应的新条目。
+    if (!PtInRect(&layout_.panel, ptScreen)) return HitPart::None;
+    const int stride = layout_.panel.right - layout_.panel.left;
+    gridPoint.x += (LONG)std::lround((PagePosition(anim_.progress()) - currentPage_) * stride);
+  }
   for (size_t i = 2; i < hitTable_.size(); ++i) {
-    if (PtInRect(&hitTable_[i], ptScreen)) {
+    if (PtInRect(&hitTable_[i], gridPoint)) {
       if (cellIndex) *cellIndex = (int)i - 2;
       return HitPart::Cell;
     }

@@ -198,6 +198,16 @@ void Cases::ClipboardAndStorage() {
     gate.Check(L"N-08 剪贴板占用时返回失败，不清空或写入", !copiedWhileBusy && calls == L"O");
     busy = false;
     calls.clear();
+    auto failing = clipboard;
+    failing.allocate = [](UINT, SIZE_T) -> HGLOBAL { return nullptr; };
+    gate.Check(L"N-08 分配失败保留原剪贴板且关闭句柄",
+               !w.InvokeMenuItem(0, FolderWindow::kMenuCopyPath, failing) && calls == L"OC");
+    calls.clear();
+    failing = clipboard;
+    failing.empty = [&]() -> BOOL { calls += L'E'; return FALSE; };
+    gate.Check(L"N-08 清空失败不写入并关闭剪贴板",
+               !w.InvokeMenuItem(0, FolderWindow::kMenuCopyPath, failing) && calls == L"OEC");
+    calls.clear();
     const bool rejected = copy();
     gate.Check(L"N-08 写入失败时返回失败并关闭剪贴板", !rejected && !received && calls == L"OESC");
     rejectData = false;

@@ -117,11 +117,19 @@ bool FolderWindow::SetExpanded(bool on) {
   return true;
 }
 
+double FolderWindow::PagePosition(double progress) const {
+  if (!anim_.running() || anim_.kind() != AnimKind::Page) return currentPage_;
+  return pageStart_ + (currentPage_ - pageStart_) * std::clamp(progress, 0.0, 1.0);
+}
+
 bool FolderWindow::SetPage(int page) {
   int p = page;
   if (layout_.pageCount > 0) p = std::clamp(p, 0, layout_.pageCount - 1);
   else p = 0;
   if (p == currentPage_) return false;
+  pageStart_ = PagePosition(anim_.progress());
+  // Animator 对同种动画的 Start 去重。先记录当前视觉位置再重启计时。
+  if (anim_.running() && anim_.kind() == AnimKind::Page) anim_.Stop();
   currentPage_ = p;
   focusedCell_ = -1;
   // B7b-2：翻页后格子已经换了一批 ⇒ 悬停/按压索引失效（不清会高亮到同名格号的另一条）

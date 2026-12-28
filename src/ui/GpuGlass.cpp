@@ -106,7 +106,9 @@ float4 PSMain(VSOut i) : SV_Target {
 
   // ---- 1. 折射（**向外**采样：边缘看到的是玻璃外面被压进来的背景）----
   float edgeT = saturate(1.0 - dist / max(gBand, 1.0));
-  float disp = gPeak * pow(edgeT, max(gFalloff, 0.5));
+  float corner = nrm.x * nrm.y;
+  float disp = gPeak * pow(edgeT, max(gFalloff, 0.5)) *
+               (2.35 - 1.35 * edgeT + 6.0 * corner * corner * (1.0 - edgeT));
   float2 sp = gGlassOrigin + p + nrm * disp;
   float3 c;
   if (disp > 0.05 && gChroma > 0.0) {
@@ -121,33 +123,59 @@ float4 PSMain(VSOut i) : SV_Target {
   // ---- 2. 饱和 + 提亮 ----
   float lum = dot(c, float3(0.299, 0.587, 0.114));
   c = lerp(lum.xxx, c, gSat) * gBright;
+  float transmission = 0.54 - 0.18 * saturate(lum);
+  float chromaWeight = 0.76 + 0.52 * saturate(1.0 - 3.0 * (abs(c.r-c.g) + abs(c.g-c.b)));
+  float neutral = (1.0 - chromaWeight) * lum + (12.8 / 255.0) * (1.0 - saturate(lum));
+  float lift = 0.10 * saturate(0.67 - lum * 3.0);
+  c = (chromaWeight * c + neutral) * transmission + float3(8, 12, 26) / 255.0 + lift;
 
-  // ---- 3. 白纱（顶厚底薄）----
-  c = lerp(c, 1.0.xxx, lerp(gTintTop, gTintBottom, i.uv.y));
-
-  // ---- 4. 内阴影（底缘重）----
-  float sh = saturate(1.0 - dist / max(gShadowH, 1.0)); sh *= sh;
-  float down = saturate(nrm.y);
-  c *= 1.0 - gShadowA * sh * (0.25 + 0.75 * down);
-
-  // ---- 5. 内侧柔光（同向）----
   float rad = radians(gLightAngle);
   float2 L = float2(cos(rad), sin(rad));
-  float ndl = saturate(dot(nrm, L));
-  float gl = saturate(1.0 - dist / max(gGlowW, 1.0)); gl *= gl;
-  c = lerp(c, 1.0.xxx, gGlowStrength * gl * ndl);
+  float vT = i.uv.y;
+  float tintA = lerp(gTintTop, gTintBottom, vT);
+  float wide = max(1.0, gBand * 1.5);
+  // 弧形环境反射。坐标随玻璃尺寸变化，展开时反射带随曲面展开。
+  float u = i.uv.x;
+  float arc = vT + 0.42f * u - 0.22f * u * u;
+  float sky = saturate(1.0f - arc * 1.65f);
+  float strip = saturate(1.0f - abs(arc - 0.29f) * 5.5f);
+  float pool = saturate((vT + 0.48f * u - 0.86f) * 1.65f);
+  float reflection = gGlowStrength *
+                           (1.85f * sky * sky + 0.55f * strip * strip + 0.95f * pool * pool);
+  float veil = 0.35 * tintA + 0.31 * reflection;
+  c = lerp(c, float3(209, 232, 255) / 255.0, veil);
 
-  // ---- 6. 镜面环（法线驱动，左上最亮）----
+  // 透镜内缘：压暗一圈窄槽，让反射与折射在浅色背景上也有分界。
+  float d = dist / gRimPx;
+  float facing = dot(nrm, L);
+  float back = saturate(-facing);
+  float groove = saturate(1.0f - abs(d - 1.55f) * 0.72f);
+  float shadow = saturate(1.0f - dist / max(gShadowH, 1.0));
+  float keep = 1.0f - gShadowA *
+                     (1.28f * groove * groove + shadow * shadow * (0.22f + 0.70f * back));
+  c *= keep;
+
+  // 宽而淡的天光和对侧聚光分离，避免四边同亮的描边感。
+  float skyEdge = saturate(1.0f - dist / max(gGlowW, 1.0));
+  float lower = saturate(1.0f - (gSize.y - p.y) / max(gBounceH, 1.0));
+  float focus = saturate(1.0f - abs(d - 3.1f) * 0.34f);
+  float graze = saturate(1.0f - dist / wide);
+  float scatter = 0.22 * graze * graze * (0.28f + 0.72f * facing * facing)
+                      + gGlowStrength * skyEdge * skyEdge * saturate(facing)
+                      + gBounceStrength * (0.45f * lower * lower + 1.35f * focus * focus * back * back);
+  c = lerp(c, float3(186, 226, 255) / 255.0, 0.36 * scatter);
+
+  float ndl = saturate(facing);
   float dir = gRimAmbient + (1.0 - gRimAmbient) * pow(ndl, 1.6);
-  float bandMask = saturate(1.0 - abs(dist - gRimPx * 0.45) / (gRimPx * 1.35));
-  float catchEdge = saturate(1.0 - abs(dist) / (gRimPx * 0.9));
-  float rimA = saturate((gRimFloor + (gRimStrength - gRimFloor) * dir) * bandMask
-                       + 0.22 * catchEdge);
-  c = lerp(c, 1.0.xxx, rimA);
+  float bandMask = smoothstep(0.0, gRimPx * 0.45, dist)
+                 * (1.0 - smoothstep(gRimPx * 0.45, gRimPx * 1.70, dist));
+  float catchEdge = 1.0 - smoothstep(0.0, gRimPx * 0.9, abs(dist));
 
-  // ---- 7. 底缘反射 ----
-  float bm = saturate(1.0 - (gSize.y - p.y) / max(gBounceH, 1.0)); bm *= bm;
-  c = lerp(c, 1.0.xxx, gBounceStrength * bm * down);
+  float returnLight = gRimStrength * back * back * (0.065 + 0.035 * back * back);
+  float amp = lerp(gRimFloor, gRimStrength, dir);
+  float sheen = 0.12 * amp + nrm.y * nrm.y * (0.15 + 0.17 * amp + returnLight);
+  float rimA = saturate(sheen * bandMask + 0.045 * catchEdge);
+  c = lerp(c, float3(176, 211, 255) / 255.0, rimA);
 
   // ---- 8. 输出（预乘；边光抬 alpha）----
   //   gPad.x：0 = R8G8B8A8 重解释 BGRA 字节序（回读/探针），1 = 真 B8G8R8A8 RT（DComp surface）
@@ -185,7 +213,7 @@ GpuGlassParams ParamsFromLook(const PlateSpec& spec, const RECT& glassScreen,
   p.peakPx = l.lens.peakDispDip * s;
   p.falloff = l.lens.falloff;
   p.chroma = l.lens.chroma;
-  p.rimPx = l.spec.rimDip * s;
+  p.rimPx = std::max(1.6f, l.spec.rimDip * s * 0.95f);
   p.rimStrength = l.spec.rimStrength;
   p.rimFloor = l.spec.rimFloor;
   p.rimAmbient = l.spec.ambient;

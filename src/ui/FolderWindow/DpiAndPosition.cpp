@@ -123,6 +123,7 @@ void FolderWindow::ApplyDpiForWindow() {
 }
 
 // ---- B4i：吸附的可观测入口（仅供探针；实现与产品路径完全一致，见头文件注释）----
+#ifdef MF_WITH_PROBES
 POINT FolderWindow::SnapForTest(POINT want) const {
   // B4j：与产品路径同一口径 —— 真实格口边长（不是回退常量）
   const int iconPx = CollapsedPx();
@@ -133,6 +134,7 @@ POINT FolderWindow::SnapForTest(POINT want) const {
   return ClampAnchorToWorkArea(snapped, iconPx, work);
 }
 
+
 void FolderWindow::GridStepForTest(int* cx, int* cy, bool* fromShell) const {
   mf::GridStep step{};
   const bool ok = mf::QueryDesktopIconSpacing(mf::SystemDpi(), &step);
@@ -140,13 +142,17 @@ void FolderWindow::GridStepForTest(int* cx, int* cy, bool* fromShell) const {
   if (cy) *cy = step.cy;
   if (fromShell) *fromShell = ok;
 }
+#endif
 
 // ---- D32：面板格边长（px，方形）—— 与产品**同一条**取值路径（TileStepPx），见头文件 KI-102 注释 ----
+#ifdef MF_WITH_PROBES
 void FolderWindow::TileStepForTest(int* px) const {
   if (px) *px = TileStepPx();   // 0 = 未采用（引擎走回退），不是"格边长为 0"
 }
+#endif
 
 // ---- KI-229（2026-10-27）：装一张合成背板（探针用，见头文件说明）----
+#ifdef MF_WITH_PROBES
 void FolderWindow::SeedBackdropForTest() {
   RECT r = layout_.panel;
   if (!hwnd_ || r.right <= r.left || r.bottom <= r.top) return;
@@ -167,6 +173,8 @@ void FolderWindow::SeedBackdropForTest() {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropCur_ = std::move(buf);
     backdropRect_ = r;
+    backdropW_ = w;
+    backdropH_ = h;
     ++backdropSeq_;
   }
   // ⚠ 这两行是夹具的**必要条件**，别删：
@@ -182,6 +190,7 @@ void FolderWindow::SeedBackdropForTest() {
   hadBackdropLastFrame_ = false;
   Log::Info(L"KI-229 探针：装入合成背板 " + std::to_wstring(w) + L"x" + std::to_wstring(h));
 }
+#endif
 
 void FolderWindow::SavePosition(FolderConfig* folder) const {
   if (!folder) return;

@@ -53,10 +53,14 @@ std::vector<IconPick> CollectIcons(const std::wstring& cacheDir, UINT dpi, int* 
       p.png = r.pngPath;
       ++(*okCount);
     } else {
-      p.missing = true;   // 取图失败 → 走"失效条目"画法（渲染器仍必须画出东西）
+      p.missing = GetFileAttributesW(s.path) == INVALID_FILE_ATTRIBUTES;
     }
     out.push_back(p);
   }
+  IconPick fallback;
+  fallback.name = L"无图标文档";
+  fallback.missing = false;
+  out.push_back(fallback);
   return out;
 }
 

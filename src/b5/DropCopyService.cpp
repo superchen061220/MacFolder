@@ -137,7 +137,7 @@ void PostCopyResult(const std::shared_ptr<CopySink>& sink, DropResult result) {
 }
 
 bool ApplyResults(const std::shared_ptr<CopySink>& sink, std::vector<Item>& items,
-                  const std::wstring& root) {
+                  const std::wstring& root, std::vector<std::wstring>* failed = nullptr) {
   if (!sink) return false;
   std::vector<DropResult> done;
   {
@@ -160,6 +160,7 @@ bool ApplyResults(const std::shared_ptr<CopySink>& sink, std::vector<Item>& item
       continue;
     }
     if (r.path.empty() || (r.staged && !r.staged->Publish(r.path, items[(size_t)idx].sourcePath))) {
+      if (failed) failed->push_back(FileNameOf(items[(size_t)idx].sourcePath));
       Log::Error(L"B5 拖入失败，移除占位: " + items[(size_t)idx].sourcePath);
       items.erase(items.begin() + idx);
       changed = true;
@@ -241,7 +242,7 @@ bool DropCopyService::Finish(ULONGLONG deadline, std::vector<Item>& items, const
   return ApplyResults(Stop(deadline), items, root);
 }
 
-bool DropCopyService::Drain(std::vector<Item>& items, const std::wstring& root) {
+bool DropCopyService::Drain(std::vector<Item>& items, const std::wstring& root, std::vector<std::wstring>* failed) {
   // 2026-10-25（P2 收尾）：把已经结束的复制线程 join 掉并移除，避免长期运行/多次拖入
   //   累积线程句柄（线程对象 joinable 不会自动释放 OS 句柄）。
   for (auto it = workers_.begin(); it != workers_.end();) {
@@ -253,7 +254,7 @@ bool DropCopyService::Drain(std::vector<Item>& items, const std::wstring& root) 
       ++it;
     }
   }
-  return ApplyResults(sink_, items, root);
+  return ApplyResults(sink_, items, root, failed);
 }
 
 int DropCopyService::Pending() const {

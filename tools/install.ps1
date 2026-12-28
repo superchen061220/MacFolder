@@ -23,22 +23,62 @@ if (-not $TargetDir) { $TargetDir = Join-Path $env:LOCALAPPDATA 'Programs\MacFol
 $exeSrc = Join-Path $src 'MacFolder.exe'
 if (-not (Test-Path -LiteralPath $exeSrc)) { throw "找不到 $exeSrc（请把脚本放在解压目录里运行）" }
 
-# 已在运行就先退出，避免覆盖 exe 失败（分层窗 exe 仍被映射，删除会失败）
-$proc = @(Get-Process -Name 'MacFolder' -ErrorAction SilentlyContinue)
+$TargetDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
+$targetExe = Join-Path $TargetDir 'MacFolder.exe'
+if ($targetExe -eq $exeSrc) { throw '请将安装目录与解压目录分开。' }
+# 只通知安装目标，避免关闭其他目录的实例。
+$proc = @(Get-Process -Name MacFolder -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $targetExe })
 if ($proc.Count -gt 0) {
+    if (-not ('MacFolderInstallPipe' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class MacFolderInstallPipe {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    public static extern bool GetNamedPipeServerProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle handle, out uint id);
+}
+'@
+    }
+    $pipe = $null
     Write-Output '检测到正在运行的实例，先发送退出指令…'
     try {
         $pipe = New-Object System.IO.Pipes.NamedPipeClientStream('.', 'MacFolder.SingleInstance', 'InOut')
         $pipe.Connect(1500)
+        [uint32]$ownerId = 0
+        if (-not [MacFolderInstallPipe]::GetNamedPipeServerProcessId($pipe.SafePipeHandle, [ref]$ownerId) -or
+            $ownerId -notin $proc.Id) { throw '未能确认管道属于安装目标。' }
         $bytes = [Text.Encoding]::Unicode.GetBytes('quit')
         $pipe.Write($bytes, 0, $bytes.Length)
-        $pipe.Flush(); $pipe.Dispose()
-        Start-Sleep -Milliseconds 800
-    } catch { }
+        $pipe.Flush()
+    } catch { throw "无法通知 MacFolder 退出，已停止安装。$_" }
+    finally { if ($pipe) { $pipe.Dispose() } }
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($instance in $proc) {
+        if (-not $instance.WaitForExit([Math]::Max(0, 5000 - [int]$deadline.ElapsedMilliseconds))) {
+            throw 'MacFolder 未在 5 秒内退出，已停止安装。'
+        }
+    }
 }
 
 New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
-Copy-Item -LiteralPath $exeSrc -Destination $TargetDir -Force
+# 同卷暂存、校验后再替换，复制失败不会截断原 exe。
+$stage = Join-Path $TargetDir ('.mf-' + [guid]::NewGuid().ToString('N') + '.tmp')
+try {
+    [IO.File]::Copy($exeSrc, $stage, $false)
+    if ((Get-FileHash -LiteralPath $stage).Hash -ne (Get-FileHash -LiteralPath $exeSrc).Hash) {
+        throw '安装文件校验失败。'
+    }
+    if ([IO.File]::Exists($targetExe)) {
+        $previous = $targetExe + '.previous'
+        [IO.File]::Replace($stage, $targetExe, $previous)
+        Write-Output "上一版程序已保存到 $previous"
+    } else {
+        [IO.File]::Move($stage, $targetExe)
+    }
+} finally {
+    if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+}
 foreach ($f in @('LICENSE', 'README.md', 'uninstall.ps1')) {
     $p = Join-Path $src $f
     if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination $TargetDir -Force }

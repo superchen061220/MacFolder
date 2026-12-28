@@ -104,9 +104,9 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
   SettingsWindow win;
   SettingsWindow::Deps deps;
   deps.store = &store;
-  deps.onChanged = [&store, &changed, &changedFields, &err, &injectSaveFail](const std::wstring& field) {
+  deps.onChanged = [&store, &changed, &changedFields, &err, &injectSaveFail](SettingField field) {
     ++changed;
-    changedFields.push_back(field);
+    changedFields.push_back(SettingFieldName(field));
     if (injectSaveFail) return false;   // 模拟落盘失败（只读配置 / 磁盘满）
     return store.SaveAtomic(&err);      // 与 main 的"改即落盘"同一条语义
   };
@@ -603,6 +603,16 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
       }
       w.Destroy();
     }
+  }
+
+  {
+    win.ShowAt(anchor, work, 96);
+    SendMessageW(win.hwnd(), WM_ACTIVATE, WA_ACTIVE, 0);
+    SendMessageW(win.hwnd(), WM_ACTIVATE, WA_INACTIVE, 0);
+    Check(L"REV-06 刚显示时短暂失焦保持可见", win.visible());
+    Sleep(200);
+    SendMessageW(win.hwnd(), WM_ACTIVATE, WA_INACTIVE, 0);
+    Check(L"REV-06 保护期后失焦关闭", !win.visible());
   }
 
   // ---- 键盘：Esc 关闭 ----

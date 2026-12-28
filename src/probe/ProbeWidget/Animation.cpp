@@ -99,6 +99,7 @@ void WidgetCases::Animation() {
     // 上段末尾已收起；点取"块中心"（收起态 layout.icon == 块，屏幕坐标）
     const RECT blk = widget.layout().icon;
     const POINT pBlk{(blk.left + blk.right) / 2, (blk.top + blk.bottom) / 2};
+    const RECT initialWindow = widget.rect();
 
     widget.SetExpanded(true);
     fakeNow = 100.0;   // 500ms 的 20% ⇒ 弹簧值 ≈0.524
@@ -137,6 +138,21 @@ void WidgetCases::Animation() {
           !widget.animating() && sameRect(widget.rect(), widget.layout().collapsedWidgetRect),
           L"win=" + RectStr(widget.rect()) + L" 收起=" +
               RectStr(widget.layout().collapsedWidgetRect));
+
+    // 从不同阶段反向，比较最初的屏幕坐标，避免窗口与布局同时漂移却相互吻合。
+    int stable = 0;
+    for (int elapsed : {16, 48, 100, 210, 340, 550}) {
+      widget.SetExpanded(true);
+      fakeNow += elapsed;
+      widget.TickAnimation();
+      widget.SetExpanded(false);
+      fakeNow += 1000;
+      widget.TickAnimation();
+      if (!widget.animating() && sameRect(initialWindow, widget.rect()) &&
+          sameRect(blk, widget.layout().icon)) ++stable;
+    }
+    gate.Check(L"连续开合及中途反向后窗口与图标回到最初屏幕坐标",
+               stable == 6, L"稳定轮次=" + std::to_wstring(stable) + L"/6");
 
     widget.animatorForTest().SetClock(mf::Animator::Clock{});   // 恢复真实时钟，别泄漏给后续段落
     widget.animatorForTest().SetAnimationsEnabledForTest(true);

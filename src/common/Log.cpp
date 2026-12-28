@@ -79,13 +79,25 @@ void Log::Write(LogLevel lvl, std::wstring_view msg) {
   //   ⇒ 数据竞争（正是"某天日志突然整段消失/串档"这类难复现问题的来源）。
   //   两个判断搬进锁内：代价是一次未争用 mutex（纳秒级），换来良定义的行为。
   //   ⚠ 不要在锁内调用任何会再打日志的函数（g_mu 不是递归锁）。
-  std::lock_guard lk(g_mu);
-  if (!inited_) return;
-  if (static_cast<int>(lvl) < static_cast<int>(cfg_.minLevel)) return;
+  std::unique_lock lk(g_mu);
+  if (!inited_ || lvl < cfg_.minLevel) return;
+  const bool redact = cfg_.redactPaths;
+  const bool toStdout = cfg_.alsoStdout;
+  const auto file = g_file;
+  lk.unlock();
 
+  // 保守处理带空格的盘符和 UNC 路径：整条消息隐藏，不猜文件名边界。
+  if (redact && (msg.find(L":\\") != msg.npos || msg.find(L":/") != msg.npos ||
+                           msg.find(L"\\\\") != msg.npos)) {
+    msg = L"[已隐藏含路径的日志]";
+  }
   std::wstring line = NowStamp() + L" [" + LevelTag(lvl) + L"] " + std::wstring(msg) + L"\n";
 
-  if (cfg_.alsoStdout) {
+  const auto u8 = file ? Narrow(line) : std::string{};
+  lk.lock();
+  if (!inited_ || lvl < cfg_.minLevel || cfg_.redactPaths != redact ||
+      cfg_.alsoStdout != toStdout || g_file != file) return;
+  if (toStdout) {
     // 关键：被重定向到文件/管道时 WriteConsoleW 静默失败（无控制台）。
     // 必须先取句柄类型再决定写法，否则 --probe-* 的 stdout 会是空的（B1 实测踩过）。
     HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -98,10 +110,8 @@ void Log::Write(LogLevel lvl, std::wstring_view msg) {
       // 重定向：写 UTF-16LE 字节（本机 ACP=936 下若按窄字符写会被 GBK 化）
       DWORD written = 0;
       WriteFile(h, line.data(), (DWORD)(line.size() * sizeof(wchar_t)), &written, nullptr);
-      FlushFileBuffers(h);
+      // WriteFile 已提交给系统，避免对重定向管道逐行等待读取端。
     }
-    // 调试器始终可见（OutputDebugStringW 用宽字符）
-    OutputDebugStringW(line.c_str());
   }
 
   if (g_file) {
@@ -109,10 +119,16 @@ void Log::Write(LogLevel lvl, std::wstring_view msg) {
     //   UTF-16LE 无 BOM——违反"给机器消费的文件一律 UTF-8 无 BOM"契约（Format-Hex 实证
     //   `32 00 30 00 …`），且无 BOM 时连 PS7 都读不出（AGENTS.md 编码协议第 4 条）。
     //   改为按 UTF-8 窄字节落盘；逐条转，不在启动时做全局编码切换。
-    std::string u8 = Narrow(line);
     fwrite(u8.data(), 1, u8.size(), g_file);
-    fflush(g_file);
+    static ULONGLONG lastFlush = 0;
+    const auto now = GetTickCount64();
+    if (lvl == LogLevel::Error || lvl == LogLevel::Warn || now - lastFlush >= 250) {
+      fflush(g_file);
+      lastFlush = now;
+    }
   }
+  lk.unlock();
+  if (toStdout) OutputDebugStringW(line.c_str());
 }
 
 // 2026-10-30（KI-265）：日志回收。
@@ -242,6 +258,7 @@ void Log::EnsureFile() {
 
 std::wstring Log::CurrentPath() {
   std::lock_guard lk(g_mu);
+  if (g_file) fflush(g_file);  // 调用方可能立即读取当前日志。
   return g_path;
 }
 

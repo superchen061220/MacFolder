@@ -103,9 +103,9 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   //   ↔ 面板趟的带标签条目）。两趟是**不同布局**，即使等比对齐尺寸也会"重影"。
   //   这里改成**只画一趟**：容器仍由面板几何独家提供（铺满窗口，KI-124），
   //   内容按"微预览位 → 面板格位"**逐条目插值**（同一张图标位图 ⇒ 图标真的"飞"到网格位）。
-  //   ⚠ p ≤ 0.02 仍走原路径：那一帧（形变起点）必须与收起态**逐字节相同**，而它由收起趟
-  //     原样绘制（含标签）—— 交给这里的插值路径会重新实现一遍端点画面，风险更大。
-  if (p > 0.02) {
+  // 固定画布上，从第一帧起使用同一套标签定位与淡出曲线。
+  // p=0 仍保留静态端点，避免在 0~2% 先清空标签、再突然显示。
+  if (p > 0.02 || (p > 0.0 && in.viewportF.valid())) {
     RenderInput s = in;
     s.collapsed = false;
     s.expandProgress = 1.0;              // 不在 RenderPass 里再施加旧的缩放/淡变
@@ -194,15 +194,26 @@ D2D1_COLOR_F Renderer::PaintPass::PaletteColor(const theme::Rgba& c, float a) { 
 // 名称与空态共用 1 DIP 偏移，投影跟随动效和失效条目的透明度。
 void Renderer::PaintPass::DrawContentText(IDWriteTextLayout* layout, float x, float y,
                            const theme::Rgba& ink, float opacity) {
-  const float shadow = 0.85f * opacity;
+  const float shadow = 0.44f * opacity;
 #ifdef MF_WITH_PROBES
   if (!in.omitTextShadowForTest)
 #endif
   {
     brush->SetColor(in.contentDark ? Rgba(0, 0, 0, shadow) : Rgba(255, 255, 255, shadow));
-    rt->DrawTextLayout(D2D1::Point2F(x - scale, y - scale), layout, brush.Get());
+    // 单侧投影会漏掉反方向的笔画。四向短描边同时照顾亮、暗壁纸。
+    const float offset = 0.75f * scale;
+    for (const auto point : {D2D1::Point2F(x - offset, y), D2D1::Point2F(x + offset, y),
+                             D2D1::Point2F(x, y - offset), D2D1::Point2F(x, y + offset)})
+      rt->DrawTextLayout(point, layout, brush.Get());
   }
-  brush->SetColor(PaletteColor(ink, opacity));
+#ifdef MF_WITH_PROBES
+  using Ink = RenderInput::InkProbe;
+  if (in.inkProbe == Ink::Hidden) return;
+  if (in.inkProbe == Ink::White) brush->SetColor(Rgba(255, 255, 255, 1.f));
+  else if (in.inkProbe == Ink::Black) brush->SetColor(Rgba(0, 0, 0, 1.f));
+  else
+#endif
+    brush->SetColor(PaletteColor(ink, opacity));
   rt->DrawTextLayout(D2D1::Point2F(x, y), layout, brush.Get());
 }
 

@@ -4,6 +4,7 @@
 #include "common/Util.h"
 
 #include <atomic>
+#include <aclapi.h>
 #include <thread>
 
 namespace mf {
@@ -14,37 +15,37 @@ std::thread g_pipeThread;
 std::atomic<bool> g_pipeRun{false};
 HANDLE g_pipeWake = nullptr;   // 用来打断 ConnectNamedPipe 的阻塞
 
-// 2026-11-30 · KI-291：本机（Win11 26100）实测 `CreateNamedPipeW` 一旦带
-//   `PIPE_REJECT_REMOTE_CLIENTS` 就直接返回 ERROR_INVALID_PARAMETER(87)
-//   ⇒ 服务线程立刻 return ⇒ **整条单实例指令通道根本不存在**。
-//   症状不是崩溃而是静默：第二个实例的 show / hide / newfolder / settings / quit 全部丢失
-//   （16:39 的日志里就是这一行；同时它也让"优雅退出"只能靠 TerminateProcess）。
-//   处置：先按原意带标志建；**只在 87** 时去掉该标志重试一次，并记一条 Warn。
-//   远程面仍由 SMB / 命名管道策略兜底；这里不新增任何监听。（不带标志时与 2026-11-01 前一致）
-HANDLE CreateServerPipeNamed(const wchar_t* name) {
-  const DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | PIPE_REJECT_REMOTE_CLIENTS;
-  HANDLE pipe = CreateNamedPipeW(
-      name, openMode,
-      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-      1,               // 单实例：只允许一个客户端排队
-      4096, 4096,
-      0,              // 默认超时
-      nullptr);
-  if (pipe != INVALID_HANDLE_VALUE) return pipe;
+// 与全局互斥体一致，允许同一账户跨会话使用。不能用默认 DACL 代替账户检查。
+struct PipeUser {
+  alignas(TOKEN_USER) BYTE storage[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE]{};
 
-  const DWORD err = GetLastError();
-  if (err != ERROR_INVALID_PARAMETER) return pipe;
-
-  static bool warned = false;
-  if (!warned) {
-    warned = true;
-    mf::Log::Warn(L"SingleInstance: PIPE_REJECT_REMOTE_CLIENTS 被系统拒绝(87) → 去掉该标志重建"
-                  L"（KI-291）；单实例指令通道恢复正常，远程访问改由系统策略兜底");
+  PSID Get() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return nullptr;
+    DWORD size = 0;
+    const BOOL ok = GetTokenInformation(token, TokenUser, storage, sizeof(storage), &size);
+    const DWORD error = GetLastError();
+    CloseHandle(token);
+    if (!ok) { SetLastError(error); return nullptr; }
+    return reinterpret_cast<TOKEN_USER*>(storage)->User.Sid;
   }
-  return CreateNamedPipeW(
-      name, openMode & ~PIPE_REJECT_REMOTE_CLIENTS,
-      PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-      1, 4096, 4096, 0, nullptr);
+};
+
+// KI-291 的错误 87 来自把管道模式位放进了打开模式。
+HANDLE CreateServerPipeNamed(const wchar_t* name) {
+  PipeUser user;
+  PSID sid = user.Get();
+  alignas(ACL) BYTE buffer[sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) + SECURITY_MAX_SID_SIZE]{};
+  auto* acl = reinterpret_cast<PACL>(buffer);
+  SECURITY_DESCRIPTOR sd{};
+  if (!sid || !InitializeAcl(acl, sizeof(buffer), ACL_REVISION) ||
+      !AddAccessAllowedAce(acl, ACL_REVISION, FILE_GENERIC_READ | FILE_GENERIC_WRITE, sid) ||
+      !InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION) ||
+      !SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE)) return INVALID_HANDLE_VALUE;
+  SECURITY_ATTRIBUTES attributes{sizeof(SECURITY_ATTRIBUTES), &sd, FALSE};
+  return CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                          PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                          1, 4096, 4096, 0, &attributes);
 }
 
 void PipeServerLoop(std::function<void(std::wstring)> cb) {
@@ -67,6 +68,8 @@ void PipeServerLoop(std::function<void(std::wstring)> cb) {
       DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
       if (w == WAIT_OBJECT_0 + 1) {          // 收到停止信号
         CancelIoEx(pipe, &ov);
+        DWORD ignored = 0;
+        GetOverlappedResult(pipe, &ov, &ignored, TRUE);
         if (ov.hEvent) CloseHandle(ov.hEvent);
         CloseHandle(pipe);
         break;
@@ -89,9 +92,10 @@ void PipeServerLoop(std::function<void(std::wstring)> cb) {
         rok = ReadFile(pipe, buf, sizeof(buf) - sizeof(wchar_t), nullptr, &rov);
         if (!rok && GetLastError() == ERROR_IO_PENDING) {
           HANDLE waits[2] = {rov.hEvent, g_pipeWake};
-          const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
-          if (w == WAIT_OBJECT_0 + 1) {
+          const DWORD w = WaitForMultipleObjects(2, waits, FALSE, 3000);
+          if (w != WAIT_OBJECT_0) {
             CancelIoEx(pipe, &rov);
+            GetOverlappedResult(pipe, &rov, &read, TRUE);
           } else if (w == WAIT_OBJECT_0) {
             rok = GetOverlappedResult(pipe, &rov, &read, FALSE);
           }
@@ -100,11 +104,10 @@ void PipeServerLoop(std::function<void(std::wstring)> cb) {
         }
         CloseHandle(rov.hEvent);
       }
-      if (rok && read > 0) {
-        buf[read / sizeof(wchar_t)] = L'\0';
-        if (cb) cb(buf);
+      if (rok && read && read % sizeof(wchar_t) == 0) {
+        const std::wstring command(buf, read / sizeof(wchar_t));
+        if (cb && command.find(L'\0') == std::wstring::npos) cb(command);
       }
-      FlushFileBuffers(pipe);
       DisconnectNamedPipe(pipe);
     }
     CloseHandle(pipe);
@@ -175,8 +178,26 @@ bool SingleInstance::CreateServerPipeForTest(const std::wstring& name, std::wstr
     if (err) *err = L"CreateNamedPipeW 失败 " + mf::LastErrorText();
     return false;
   }
+  PACL acl = nullptr;
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  PipeUser user;
+  PSID sid = user.Get();
+  void* entry = nullptr;
+  bool ok = sid && GetSecurityInfo(h, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION,
+                                  nullptr, nullptr, &acl, nullptr, &sd) == ERROR_SUCCESS &&
+            acl && acl->AceCount == 1 && GetAce(acl, 0, &entry);
+  if (ok) {
+    auto* ace = static_cast<ACCESS_ALLOWED_ACE*>(entry);
+    ok = ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid(sid, &ace->SidStart);
+  }
+  if (sd) LocalFree(sd);
+  HANDLE client = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                              OPEN_EXISTING, 0, nullptr);
+  if (client != INVALID_HANDLE_VALUE) CloseHandle(client);
+  else ok = false;
   CloseHandle(h);
-  return true;
+  if (!ok && err) *err = L"管道访问控制或本账户连接验证失败";
+  return ok;
 }
 
 }  // namespace mf

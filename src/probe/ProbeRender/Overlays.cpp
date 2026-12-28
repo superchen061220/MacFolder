@@ -206,6 +206,44 @@ void Cases::Shadow(const std::wstring& outDir) {
       }
       gate.Check(L"外投影：收起态标签仍是纯白（投影画在标签之前，没把名字压暗）",
             okc && maxR >= 250, L"maxR=" + std::to_wstring(maxR));
+      // 固定大画布里的浮点视口。两次渲染只差标签，差分可排除玻璃与图标。
+      RenderInput anim = base;
+      lc.collapsed = false;
+      anim.layout = LayoutEngine::Compute(lc);
+      anim.morphBlockRect = anim.layout.collapsedWidgetRect;
+      anim.viewportOverride = MakeRect(cbx.left - 100, cbx.top - 90, 360, 360);
+      for (bool reverse : {false, true}) {
+        for (int step : {1, 2, 3, 10, 18, 30, 38}) {
+          const float grow = step * 0.92f;
+          anim.viewportF = {cbx.left - grow, cbx.top - grow,
+                            cbx.right + grow, cbx.bottom + grow};
+          anim.morphReversed = reverse;
+          anim.expandProgress = reverse ? 1.0 - step * 0.01 : step * 0.01;
+          anim.label.clear();
+          RenderSurface blank, named;
+          bool drawn = renderer.Render(anim, &blank);
+          anim.label = lc.label;
+          drawn = drawn && renderer.Render(anim, &named);
+          const auto frame = renderer.morphContainerAuditForTest();
+          int left = 360, right = -1, top = 360;
+          if (drawn) {
+            for (int y = 0; y < 360; ++y) {
+              for (int x = 0; x < 360; ++x) {
+                if (named.Px(x, y)[2] <= blank.Px(x, y)[2] + 20) continue;
+                left = std::min(left, x);
+                right = std::max(right, x);
+                top = std::min(top, y);
+              }
+            }
+          }
+          const float dx = (left + right + 1 - frame.l - frame.r) * 0.5f;
+          const float dy = top - frame.b;
+          gate.Check(L"固定画布缩放：文件夹名称居中并紧贴当帧容器下方",
+                     drawn && frame.valid && right >= left && std::abs(dx) <= 2.0f &&
+                     dy >= -1.0f && dy <= 16.0f,
+                     L"step=" + std::to_wstring(step) + L" dx=" + std::to_wstring(dx) + L" dy=" + std::to_wstring(dy));
+        }
+      }
       const std::wstring cp = outDir.empty() ? std::wstring() : outDir + L"\\B7b4a-shadow-collapsed.png";
       if (okc && !cp.empty()) {
         Renderer::SavePng(cp, ss);

@@ -72,6 +72,7 @@ void RegisterClassOnce(HINSTANCE hInst) {
 //   `mf::<anon>` 并不包围 `mf` —— 放进匿名命名空间在 MSVC 上通常也能编过，但不合规，不留这种坑）。
 // 探针用它把"节拍对不对"判在**本机真实刷新率**上，而不是把 120Hz 写死
 //   （60Hz 机器上正确的帧间隔是 16.67ms —— 写死 120Hz 的断言会"在别的机器上永远红"）。
+#ifdef MF_WITH_PROBES
 double FolderWindow::CompositionRefreshPeriodMsForTest() {
   DWM_TIMING_INFO ti{};
   ti.cbSize = sizeof(ti);
@@ -81,6 +82,7 @@ double FolderWindow::CompositionRefreshPeriodMsForTest() {
   if (f.QuadPart <= 0 || ti.qpcRefreshPeriod == 0) return 0.0;
   return (double)ti.qpcRefreshPeriod * 1000.0 / (double)f.QuadPart;
 }
+#endif
 
 bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   hInst_ = hInst;
@@ -312,7 +314,7 @@ void FolderWindow::SetGrid(GridSpec g) {
 //   （实测首版就是这么坏掉的）：
 void FolderWindow::SyncCapture() {
   if (!hwnd_) return;
-  const bool want = drag_.active || captureFallback_;
+  const bool want = drag_.active || (captureFallback_ && !contextMenuOpen_);
   if (want && !captureHeld_) {
     SetCapture(hwnd_);
     captureHeld_ = true;
@@ -363,10 +365,12 @@ void FolderWindow::ReleaseInteraction() {
 
 // 测试钩子：把"激活被拒 ⇒ 捕获兜底"这一状态**确定性地**装进来。
 // 仅改状态位，随后仍走产品自己的 SyncCapture / WM_CAPTURECHANGED 路径。
+#ifdef MF_WITH_PROBES
 void FolderWindow::SetCaptureFallbackForTest(bool on) {
   captureFallback_ = on;
   SyncCapture();
 }
+#endif
 
 
 

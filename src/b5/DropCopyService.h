@@ -26,7 +26,7 @@ class DropCopyService {
              const std::wstring& root);
   int Pending() const;
   // 返回值表示条目是否发生变化。关闭后无法再接收新任务。
-  bool Drain(std::vector<Item>& items, const std::wstring& root);
+  bool Drain(std::vector<Item>& items, const std::wstring& root, std::vector<std::wstring>* failed = nullptr);
   bool Finish(ULONGLONG deadline, std::vector<Item>& items, const std::wstring& root);
 #ifdef MF_WITH_PROBES
   void OnProgressForTest(std::function<void(const std::atomic_bool&)> hook);

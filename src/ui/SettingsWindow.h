@@ -7,7 +7,7 @@
 //   2. **`glassStrength` 的单位换算分两层、各只有一处**：滑块 0–100 ↔ schema 0–1 在本层；
 //      schema 0–1 → 折射参数（n / bezel）在 `Material::GlassParamsForStrength`（B7a-2 C，2026-10-22）。
 //      任何一层都**不得**再写第二份 `n = 1.20 + s×0.60`。
-//   3. **"写而不读"必须显式标注**：`theme`（待 B7b）、
+//   3. **"写而不读"必须显式标注**：
 //      `coexistWarn`（F20 缓议）、`portable`（F13 缓议）在界面上带提示文案，
 //      代码里以 `kWriteOnlyHint` 标记 —— 禁止把"面板有这一行"读成"这一行已生效"（FD-10）。
 //
@@ -23,6 +23,29 @@
 #include "config/ConfigStore.h"
 
 namespace mf {
+
+enum class SettingField {
+  None, Theme, GlassStrength, BackdropBlur, GlassOpacity, VeilStrength,
+  Grid, CollapseAfterLaunch, Autostart, CoexistWarn, Portable, Hotkey
+};
+
+inline const wchar_t* SettingFieldName(SettingField field) {
+  switch (field) {
+    case SettingField::Theme: return L"theme";
+    case SettingField::GlassStrength: return L"glassStrength";
+    case SettingField::BackdropBlur: return L"backdropBlur";
+    case SettingField::GlassOpacity: return L"glassOpacity";
+    case SettingField::VeilStrength: return L"veilStrength";
+    case SettingField::Grid: return L"grid";
+    case SettingField::CollapseAfterLaunch: return L"collapseAfterLaunch";
+    case SettingField::Autostart: return L"autostart";
+    case SettingField::CoexistWarn: return L"coexistWarn";
+    case SettingField::Portable: return L"portable";
+    case SettingField::Hotkey: return L"hotkey";
+    case SettingField::None: return L"";
+  }
+  return L"";
+}
 
 class SettingsWindow {
  public:
@@ -52,7 +75,7 @@ class SettingsWindow {
     //   **返回值 = 是否已成功落盘**（X-05，2026-12-22）：返回 false 时面板把内存值
     //   **回滚**到上次成功落盘的快照并重绘 —— 失败的内存值不许继续存活，否则之后任意一次
     //   落盘成功（移动挂件、改条目、退出保存）都会把它一并写进磁盘，与"重启后恢复原值"相反。
-    std::function<bool(const std::wstring& what)> onChanged;
+    std::function<bool(SettingField what)> onChanged;
     // 「打开目录」按钮（数据组）—— 依赖倒置：窗口不认识 Shell。
     std::function<void()> onOpenDataDir;
   };
@@ -76,7 +99,7 @@ class SettingsWindow {
 
   // ---- 结构与文案（A24 逐行对照的唯一真源；产品与夹具共用）----
   static const std::vector<std::wstring>& GroupTitles();   // 3 组
-  static const std::vector<std::wstring>& RowLabels();     // 9 行（导出/导入不渲染）
+  static const std::vector<std::wstring>& RowLabels();     // 与 kRowCount 一致（导出/导入不渲染）
   static const std::vector<int>& RowGroups();              // 每行所属组
   static const std::vector<Kind>& RowKinds();
   // 该行是否属于"写而不读"（hint 文案见 RowHints）；用于证据与断言
@@ -133,12 +156,14 @@ class SettingsWindow {
   bool SetSegmentIndex(int row, int idx, bool commit = true);
   // X-05（2026-12-22）：提交一次落盘；失败则把内存 settings 回滚到 `committed_` 并重绘。
   //   返回落盘是否成功（调用方据此决定是否继续/记录）。
-  bool CommitOrRollback(const wchar_t* field);
+  bool CommitOrRollback(SettingField field);
 
   HWND hwnd_ = nullptr;
   HINSTANCE hInst_ = nullptr;
   Deps deps_;
   bool visible_ = false;
+  bool dismissOnDeactivate_ = false;
+  ULONGLONG shownAt_ = 0;
   UINT dpi_ = 96;
 
   int widthPx_ = 0;

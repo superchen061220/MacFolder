@@ -37,6 +37,7 @@
 #include "probe/ShotCapture.h"
 #include "ui/DesktopGrid.h"
 #include "ui/FolderWindow.h"
+#include "shell/IconService.h"
 
 #pragma comment(lib, "shell32.lib")
 
@@ -261,9 +262,29 @@ int RunProbeShots(const std::wstring& outDirRaw) {
   ShellDesktop sh = DiscoverShellDesktop();
   Log::Info(sh.note);
 
+  IconService icons(outDir + L"\\icons");
   FolderWindow widget;
   if (!widget.Create(GetModuleHandleW(nullptr), spot.left, spot.top)) {
     Log::Error(L"挂件创建失败，--probe-shots 中止");
+    return 1;
+  }
+  int resolved = 0;
+  widget.SetIconResolver([&icons, &resolved](const std::wstring& path) {
+    const auto icon = icons.GetPng(path, 64);
+    if (icon.ok && !icon.pngPath.empty()) ++resolved;
+    return icon.ok ? icon.pngPath : std::wstring();
+  });
+  wchar_t sys[MAX_PATH]{};
+  const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
+  if (!n || n >= MAX_PATH) return 1;
+  const std::wstring root(sys);
+  widget.SetItems({{L"记事本", root + L"\\notepad.exe"},
+                   {L"命令提示符", root + L"\\cmd.exe"},
+                   {L"计算器", root + L"\\calc.exe"},
+                   {L"控制面板", root + L"\\control.exe"}});
+  Log::Info(L"收起预览图标数=" + std::to_wstring(resolved));
+  if (resolved < 3) {
+    Log::Error(L"收起预览图标不足，不能用空占位截图验收");
     return 1;
   }
   Sleep(600);

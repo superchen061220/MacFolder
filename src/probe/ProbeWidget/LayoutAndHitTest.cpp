@@ -181,8 +181,14 @@ void WidgetCases::LayoutAndHitTest() {
   // ---- B7b-3（F7 / D19）：运行中指示点 ----
   //   分两层验：① 判定口径（纯函数，不依赖机器上真的在跑什么）；
   //   ② 接线（快照 → RenderItem.running → 轮询生命周期）。
-  //   ⚠ 全部用**显式快照**喂进来，不依赖本机进程表 —— 否则门禁结果随"此刻开了什么程序"漂移。
+  //   实际采集只验证当前探针自身。其余判断用显式快照，不依赖其他进程。
   {
+    wchar_t self[32768]{};
+    const DWORD length = GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
+    gate.Check(L"F7 进程快照包含正在运行的探针自身",
+               length > 0 && length < ARRAYSIZE(self) &&
+               mf::ProcessWatcher::IsRunning(mf::ProcessWatcher::TrackableExeName(self),
+                                             mf::ProcessWatcher::Snapshot()), L"");
     // ① 口径：exe 按文件名（大小写不敏感）；文档 / URL / 无扩展名 ⇒ 不跟踪
     const std::wstring kExePath = L"C:/Windows/System32/Notepad.EXE";
     gate.Check(L"F7 口径：.exe 取文件名（小写）",

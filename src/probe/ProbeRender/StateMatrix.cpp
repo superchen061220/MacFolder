@@ -13,6 +13,7 @@ struct StateCase {
   bool collapsed;
   bool empty;
   UINT dpi;
+  int expectedRows = 0;  // 0 表示铺满配置行数
 };
 
 void Cases::StateMatrix(bool injectBreak) {
@@ -20,12 +21,12 @@ void Cases::StateMatrix(bool injectBreak) {
       {L"收起态(12项)", GridSpec{3, 3}, 12, true, false, 96},
       // KI-266（2026-10-30）：0 条目的收起态 —— 新增文件夹就是这个状态，
       //   修前是一块**空玻璃**（实拍确认），现在是 9 个空位。
-      //   ⚠ 必须设 `empty=true`：探针的 nItems 用 `std::max(c.items,1)` 兜底，
-      //     只写 items=0 会拿到 **1** 个条目（首版实测踩到，断言恒红）。
       {L"收起态(0项)",  GridSpec{3, 3}, 0,  true, true,  96},
       {L"3x3(9项)",     GridSpec{3, 3}, 9,  false, false, 96},
       {L"4x4(16项)",    GridSpec{4, 4}, 16, false, false, 96},
       {L"5x4(20项)",    GridSpec{5, 4}, 20, false, false, 96},
+      {L"5x4(9项两行)", GridSpec{5, 4}, 9, false, false, 120, 2},
+      {L"3x3(1项一行)", GridSpec{3, 3}, 1, false, false, 144, 1},
       {L"空态",         GridSpec{3, 3}, 0,  false, true,  96},
       // ---- A6 的 DPI 矩阵（125% / 150% / 200%）----
       // ⚠ 复检补入：此前**只有 96 与 192**，而 A6 要求 125/150/200% 三档 ——
@@ -36,6 +37,8 @@ void Cases::StateMatrix(bool injectBreak) {
       {L"3x3@192dpi(200%)", GridSpec{3, 3}, 9, false, false, 192},
   };
 
+  gate.Check(L"状态矩阵有可循环使用的图标", !icons.empty(), L"");
+  if (icons.empty()) return;
   for (const auto& c : cases) {
     gate.Row(std::wstring(L"\n## ") + c.name);
 
@@ -57,7 +60,7 @@ void Cases::StateMatrix(bool injectBreak) {
     in.layout = lay;
     in.collapsed = c.collapsed;
     in.dpi = c.dpi;
-    const int nItems = c.empty ? 0 : std::min((int)icons.size(), std::max(c.items, 1));
+    const int nItems = c.empty ? 0 : c.items;
     for (int i = 0; i < nItems; ++i) {
       RenderItem it;
       it.name = icons[(size_t)(i % icons.size())].name;
@@ -94,7 +97,7 @@ void Cases::StateMatrix(bool injectBreak) {
       const int mn = LayoutEngine::ScaleDip(LayoutEngine::kPadMinDip, c.dpi);
       if (m < mn) m = mn;
       const int wantPanelW = 2 * m + c.grid.cols * S;
-      const int wantPanelH = 2 * m + c.grid.rows * S;
+      const int wantPanelH = 2 * m + (c.expectedRows ? c.expectedRows : c.grid.rows) * S;
       gate.Check(L"DPI 缩放：面板物理宽 = 2M + 列数×S（S/M 按 dpi 换算）",
             (lay.panel.right - lay.panel.left) == wantPanelW,
             L"实测=" + std::to_wstring(lay.panel.right - lay.panel.left) + L" 期望=" +
