@@ -1,0 +1,9 @@
+仅运行所选门禁 test-crashdump
+=== MacFolder gate run: tag=rev28-crash2 at 2026-12-28 22:37:59 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 50D9CD275A95F6E88420EFFF0E707A632F8A1A3FD988D20D2C8A1234585934C5
+
+--- test-crashdump: exit=0 checks=4 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=4（1 支正例）
+=== RESULT: ALL GREEN ===
