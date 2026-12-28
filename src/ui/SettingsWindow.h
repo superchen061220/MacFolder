@@ -90,6 +90,7 @@ class SettingsWindow {
 
   HWND hwnd() const { return hwnd_; }
   bool visible() const { return visible_; }
+  void RefreshTheme() { if (visible_) Paint(); }
 
   // 按 UI-v8 §5.1 B 定位并显示：
   //   anchor = 挂件**当前窗口矩形**（屏幕像素；展开/收起态都直接传它）

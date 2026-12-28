@@ -23,7 +23,7 @@ inline constexpr float kBubbleRadiusDip = 10.0f;  // 圆角
 //     一层高不透明度底 + 1px 描边 —— 它要在**任何**壁纸/窗口上都可读，而玻璃做不到这一点。
 
 struct Renderer::Impl {
-  ComPtr<ID2D1Factory1> d2d;
+  SharedD2DFactory d2d;
   ComPtr<IDWriteFactory> dwrite;
   ComPtr<IWICImagingFactory> wic;
   ComPtr<IDWriteTextFormat> nameFormat;
@@ -40,7 +40,7 @@ struct Renderer::Impl {
   std::unordered_map<std::wstring, uint64_t> iconFailRetryAt;
   int cachedFormatScale = -1;   // 字号随 DPI 变 → 缩放档变化时重建 TextFormat
   // KI-289：图标解码 + 缓存（实现在本文件；RenderPass 的 lambda 与预热路径共用它）
-  ComPtr<ID2D1Bitmap> GetIconCached(ID2D1RenderTarget* rt, float scale, const std::wstring& path);
+  ComPtr<ID2D1Bitmap> GetIconCached(ID2D1RenderTarget* renderTarget, float scale, const std::wstring& path);
 
   // ---- B7c 热点①（2026-10-20）：WIC 目标位图 + D2D render target 按**尺寸**复用 ----
   //   原先每帧 `wic->CreateBitmap` + `CreateWicBitmapRenderTarget`（各一次 COM 对象创建）。

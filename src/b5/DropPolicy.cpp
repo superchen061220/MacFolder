@@ -1,4 +1,5 @@
 #include "b5/DropPolicy.h"
+#include "b5/UndoStack.h"
 
 namespace mf::b5 {
 

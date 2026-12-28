@@ -24,13 +24,18 @@ bool TrayHost::Create(HWND hwnd, UINT callbackMsg, HICON icon, std::wstring_view
   if (tip.size() >= 128) tip = tip.substr(0, 127);
   wcsncpy_s(nid_.szTip, std::wstring(tip).c_str(), _TRUNCATE);
   nid_.uVersion = NOTIFYICON_VERSION_4;
+  return Restore();
+}
 
-  if (!Shell_NotifyIconW(NIM_ADD, &nid_)) {
+bool TrayHost::Restore() {
+  if (!nid_.hWnd) return false;
+  created_ = Shell_NotifyIconW(NIM_ADD, &nid_) != FALSE;
+  if (!created_) {
     mf::Log::Error(std::wstring(L"TrayHost: NIM_ADD 失败 ") + mf::LastErrorText());
     return false;
   }
-  Shell_NotifyIconW(NIM_SETVERSION, &nid_);
-  created_ = true;
+  if (!Shell_NotifyIconW(NIM_SETVERSION, &nid_))
+    mf::Log::Warn(L"TrayHost: NIM_SETVERSION 失败");
   mf::Log::Info(L"TrayHost: 托盘图标已建立");
   return true;
 }
@@ -41,6 +46,7 @@ void TrayHost::Remove() {
     created_ = false;
     mf::Log::Info(L"TrayHost: 托盘图标已移除");
   }
+  nid_ = {};
 }
 
 void TrayHost::ShowBalloon(std::wstring_view title, std::wstring_view text) {

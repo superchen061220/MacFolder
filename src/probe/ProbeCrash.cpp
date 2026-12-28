@@ -77,12 +77,33 @@ int RunTestCrashDump(const std::wstring& outDir) {
     }
   }
 
+  // 只清理子进程的日志，清理失败时不能让旧哨兵造成假绿。
+  const auto logDir = Join(outDir, L"crash-logs");
+  CreateDirectoryW(logDir.c_str(), nullptr);
+  const DWORD attrs = GetFileAttributesW(logDir.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY) ||
+      (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return 2;
+  const auto visitLogs = [&](auto visit) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(Join(logDir, L"*.log").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    bool ok = true;
+    do {
+      if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+          !visit(Join(logDir, fd.cFileName))) ok = false;
+    } while (FindNextFileW(h, &fd));
+    ok = ok && GetLastError() == ERROR_NO_MORE_FILES;
+    FindClose(h);
+    return ok;
+  };
+  if (!visitLogs([](const auto& path) { return DeleteFileW(path.c_str()); })) return 2;
+
   // 子进程继承本进程环境 ⇒ 只需在这里设一次
   SetEnvironmentVariableW(L"MF_CRASH_DUMP_DIR", outDir.c_str());
 
   wchar_t exe[MAX_PATH]{};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  std::wstring cmd = std::wstring(L"\"") + exe + L"\" --crash-test";
+  std::wstring cmd = std::wstring(L"\"") + exe + L"\" --crash-test --log-dir=\"" + logDir + L"\"";
 
   STARTUPINFOW si{};
   si.cb = sizeof(si);
@@ -123,9 +144,21 @@ int RunTestCrashDump(const std::wstring& outDir) {
          L"magic=" + std::wstring(magicOk ? L"MDMP" : L"bad") + L" size=" +
              std::to_wstring(size));
 
+  // ④ UTF-8 日志中的 ASCII 哨兵可直接按字节匹配。
+  bool tailFound = false;
+  const bool readOk = visitLogs([&](const auto& path) {
+    std::ifstream log(path.c_str(), std::ios::binary);
+    std::string line;
+    while (std::getline(log, line)) {
+      if (line.find("crash-test-buffered-tail") != std::string::npos) tailFound = true;
+    }
+    return log.eof() && !log.bad();
+  });
+  Report(readOk && tailFound, L"崩溃前缓冲日志已落盘", L"crash-test-buffered-tail");
+
   std::ofstream rep((outDir + L"\\crashdump-report.txt").c_str(), std::ios::binary);
   if (rep.is_open()) {
-    for (wchar_t c : g_report) rep << (char)(c < 128 ? c : '?');
+    rep << Narrow(g_report);
     rep << "checks=" << g_checks << " fail=" << g_fails << "\n";
   }
   Log::Info(L"crashdump: 结束 checks=" + std::to_wstring(g_checks) + L" fail=" +

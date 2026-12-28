@@ -25,6 +25,7 @@
 //   ⚠ 只为在私有区声明一个返回裸指针的成员；**不要**据此在本头文件里调用任何 DWrite 方法。
 //     刻意不引入 dwrite.h / wrl/client.h —— 本头文件长期只依赖 windows.h。
 struct IDWriteTextLayout;
+struct ID2D1Factory1;
 
 #include <cstdint>
 #include <string>
@@ -34,6 +35,24 @@ struct IDWriteTextLayout;
 #include "ui/LayoutEngine.h"
 
 namespace mf {
+
+// 单线程 D2D 工厂只在同一 UI 线程内共享，持有者在该线程上创建和销毁。
+class SharedD2DFactory {
+ public:
+  SharedD2DFactory() = default;
+  ~SharedD2DFactory() { Reset(); }
+  SharedD2DFactory(const SharedD2DFactory&) = delete;
+  SharedD2DFactory& operator=(const SharedD2DFactory&) = delete;
+
+  HRESULT Acquire();
+  void Reset();
+  ID2D1Factory1* Get() const { return ptr_; }
+  ID2D1Factory1* operator->() const { return ptr_; }
+  explicit operator bool() const { return ptr_ != nullptr; }
+
+ private:
+  ID2D1Factory1* ptr_ = nullptr;
+};
 
 // 一条要画的东西。**渲染器不认识 IconService / ConfigStore**（依赖倒置）：
 // 图标已经由调用方解析成 PNG 路径，渲染器只负责解码 + 落屏。

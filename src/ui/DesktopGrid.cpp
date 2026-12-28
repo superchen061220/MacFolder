@@ -79,8 +79,11 @@ struct Cache {
   int cy = 0;
   bool fromShell = false;
   UINT dpi = 0;
+  ULONGLONG failRetryAtTick = 0;
 };
 Cache g_cache;
+struct GCache { bool valid = false; int px = 0; bool fromReg = false; UINT dpi = 0; };
+GCache g_gcache;
 
 // 测试注入（-1 表示未注入）
 int g_testCx = -1;
@@ -103,7 +106,10 @@ GridStep FallbackStepForDpi(UINT dpi) {
   return s;
 }
 
-void InvalidateDesktopGridCache() { g_cache = Cache{}; }
+void InvalidateDesktopGridCache() {
+  g_cache = {};
+  g_gcache = {};
+}
 
 void SetDesktopGridForTest(int cx, int cy, bool fromShell) {
   g_testCx = cx;
@@ -115,6 +121,7 @@ void SetDesktopGridForTest(int cx, int cy, bool fromShell) {
 // B4k：图形规格值注入（-1 = 取消；同时清缓存让下一次查询走注入分支）
 void SetDesktopIconGraphicForTest(int specPx) {
   g_testGraphicSpec = specPx;
+  g_gcache = {};
 }
 
 bool QueryDesktopIconSpacing(UINT dpi, GridStep* out) {
@@ -136,13 +143,23 @@ bool QueryDesktopIconSpacing(UINT dpi, GridStep* out) {
     return out->fromShell;
   }
 
+  // Explorer 暂不可用时共享短冷却，回退步长仍按当前窗口 DPI 计算。
+  if (GetTickCount64() < g_cache.failRetryAtTick) {
+    *out = FallbackStepForDpi(dpi);
+    return false;
+  }
+  const auto fallback = [dpi, out] {
+    g_cache = {};
+    g_cache.failRetryAtTick = GetTickCount64() + 2000;
+    *out = FallbackStepForDpi(dpi);
+    return false;
+  };
+
   // ---- 只读查询 ----
   HWND lv = FindDesktopListView();
   if (!lv) {
     Log::Warn(L"DesktopGrid: 找不到桌面 SysListView32（explorer 重启中/第三方 shell）→ 回退固定步长");
-    *out = FallbackStepForDpi(dpi);
-    g_cache = Cache{true, out->cx, out->cy, false, dpi};
-    return false;
+    return fallback();
   }
 
   // ⚠ 必须带超时：explorer 忙时无超时的跨进程 SendMessage 会把本进程永久挂死（B4i §R5）
@@ -153,9 +170,7 @@ bool QueryDesktopIconSpacing(UINT dpi, GridStep* out) {
                                          SMTO_ABORTIFHUNG | SMTO_NORMAL, 200, &spacing);
   if (ok == 0) {
     Log::Warn(L"DesktopGrid: LVM_GETITEMSPACING 超时或无响应 → 回退固定步长");
-    *out = FallbackStepForDpi(dpi);
-    g_cache = Cache{true, out->cx, out->cy, false, dpi};
-    return false;
+    return fallback();
   }
 
   const int cxPx = (int)LOWORD((DWORD_PTR)spacing);
@@ -163,9 +178,7 @@ bool QueryDesktopIconSpacing(UINT dpi, GridStep* out) {
   if (cxPx <= 0 || cyPx <= 0) {
     Log::Warn(L"DesktopGrid: LVM_GETITEMSPACING 返回非法值 " + std::to_wstring(cxPx) + L"x" +
               std::to_wstring(cyPx) + L" → 回退固定步长");
-    *out = FallbackStepForDpi(dpi);
-    g_cache = Cache{true, out->cx, out->cy, false, dpi};
-    return false;
+    return fallback();
   }
 
   // ---- DPI 归一（B4i §S2 第 4 点）----
@@ -216,13 +229,9 @@ bool QueryWidgetIconSizePx(UINT dpi, int* outPx, bool* fromShell) {
 // 实现要点：
 //   · 值域白名单 {16,32,48,96}：注册表出现别的值（用户改过组策略/第三方工具）时不猜，
 //     回退 48 —— "可判定"优先于"尽量兼容"。
-//   · 缓存：进程内一份（键含 dpi，与 g_cache 同风格）。Explorer 改图标大小需要重启
-//     挂件才生效 —— 与"桌面网格极少变"同级，可接受且日志写明。
+//   · 缓存按 DPI 匹配，资源管理器重启或显示配置变化时与网格步长一起失效。
 //   · 只读：RegGetValueW 一次，不开写句柄、不 hook。
 bool QueryDesktopIconGraphicSizePx(UINT dpi, int* outPx, bool* fromRegistry) {
-  struct GCache { bool valid = false; int px = 0; bool fromReg = false; UINT dpi = 0; };
-  static GCache g_gcache;
-
   // 测试注入优先（探针确定性）：-1 = 未注入
   if (g_testGraphicSpec >= 0) {
     const int px = GridDipToPx(g_testGraphicSpec, dpi);

@@ -74,6 +74,13 @@ void Log::Shutdown() {
   inited_ = false;
 }
 
+bool Log::TryFlushOnCrash() {
+  std::unique_lock<std::mutex> lk(g_mu, std::try_to_lock);
+  if (!lk.owns_lock() || !g_file) return false;
+  fflush(g_file);
+  return true;
+}
+
 void Log::Write(LogLevel lvl, std::wstring_view msg) {
   // 2026-10-28：`inited_` / `cfg_.minLevel` 原先在**锁外**读，而 `Init`/`Shutdown` 在锁内写
   //   ⇒ 数据竞争（正是"某天日志突然整段消失/串档"这类难复现问题的来源）。

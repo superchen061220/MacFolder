@@ -23,6 +23,7 @@
 
 #include "common/Log.h"
 #include "common/Util.h"
+#include "b5/DropCopyService.h"
 #include "config/ConfigStore.h"
 #include "probe/ProbeGate.h"
 #include "probe/Probes.h"

@@ -22,12 +22,7 @@
 #include <vector>
 
 #include "b5/DropPolicy.h"
-#include "b5/DropCopyService.h"
-#include "b5/ItemStorage.h"
 #include "b5/ItemModel.h"
-#include "b5/OleDrop.h"
-#include "b5/UndoStack.h"
-#include "config/ConfigStore.h"
 #include "ui/Animator.h"
 #include "ui/BubbleWindow.h"       // B7b-3b/3c：自绘气泡（tooltip / 操作反馈）
 #include "ui/CompositionHost.h"   // D64：DComp 呈现层
@@ -42,11 +37,21 @@
 
 namespace mf {
 
+struct FolderConfig;
+namespace b5 {
+class DropCopyService;
+struct ItemStorage;
+class UndoStack;
+class UndoBackups;
+class DropTarget;
+struct DropHost;
+}
+
 class CaptureService;   // B7a-2：抓帧服务（SetCaptureService 注入）
 
 class FolderWindow {
  public:
-  FolderWindow() = default;
+  FolderWindow();
   ~FolderWindow();
 
  public:  // ---- G2（2026-10-23）：DComp 呈现层实验开关（`--dcomp`），**默认关（走 ULW）** ----
@@ -682,9 +687,7 @@ class FolderWindow {
   // 每次按索引重新取配置，避免 folders 扩容后持有悬空指针。保存失败时移除操作要回滚。
   using FolderConfigFn = std::function<FolderConfig*()>;
   using PersistFn = std::function<bool()>;
-  void SetPersistHook(FolderConfigFn folder, PersistFn save) {
-    storage_ = {std::move(folder), std::move(save)};
-  }
+  void SetPersistHook(FolderConfigFn folder, PersistFn save);
 
   // 右键菜单（F2）：条目 6 项，项与项序 = 设计-v6 §3 冻结清单。
   //   返回被点击的菜单项 id；-1 = 用户取消。**不在这里执行动作**（执行要 IO，交给 main/probe），
@@ -835,10 +838,10 @@ class FolderWindow {
 
   // 撤销（F6 / D17）：Ctrl+Z 或菜单。返回被撤销的那条记录的种类（用于日志/断言）
   bool Undo();
-  size_t undoDepth() const { return undo_.depth(); }
+  size_t undoDepth() const;
   // 夹具：清空撤销栈（每个用例独立，避免上一条用例的记录混进来）
 #ifdef MF_WITH_PROBES
-  void undoStackClearForTest() { undo_.Clear(); }
+  void undoStackClearForTest();
   std::wstring topRemoveBackupForTest() const;
   // 夹具：模拟"拖出后发生的破坏性变更"——**走产品同一条落盘+记撤销路径**。
   //   为什么不直接调 b5::PlanDragOutUndo 就完事：那样验的是纯函数，验不到"产品是否真的
@@ -866,10 +869,8 @@ class FolderWindow {
   void FinishDropCopies(ULONGLONG deadline = GetTickCount64() + 1500);
   size_t UnfinishedDrops() const;
 #ifdef MF_WITH_PROBES
-  void DropProgressForTest(std::function<void(const std::atomic_bool&)> hook) {
-    copies_->OnProgressForTest(std::move(hook));
-  }
-  void BeforeDropPostForTest(std::function<void()> hook) { copies_->BeforePostForTest(std::move(hook)); }
+  void DropProgressForTest(std::function<void(const std::atomic_bool&)> hook);
+  void BeforeDropPostForTest(std::function<void()> hook);
 #endif
   int pendingDropCopies() const;
   // owned 根目录（默认 %APPDATA%\MacFolder\owned-<id>）
@@ -883,8 +884,8 @@ class FolderWindow {
 
   std::vector<b5::Item> model_;
   std::wstring ownedRoot_;
-  b5::ItemStorage storage_;
-  b5::UndoStack undo_;
+  std::unique_ptr<b5::ItemStorage> storage_;
+  std::unique_ptr<b5::UndoStack> undo_;
   b5::DropTarget* dropTarget_ = nullptr;
   std::unique_ptr<b5::DropHost> dropBridge_;   // 每个窗口自己的桥（不能是全局）
   // 拖入后台复制：每个 HWND 独立队列，FinishDropCopies 后不再接收新任务。
@@ -963,7 +964,7 @@ class FolderWindow {
   bool ApplyRename(int idx, const std::wstring& newName);
   bool ApplyRemoveReference(int idx);
   std::wstring lastUndoMessage_;
-  b5::UndoBackups backups_;
+  std::unique_ptr<b5::UndoBackups> backups_;
 };
 
 }  // namespace mf

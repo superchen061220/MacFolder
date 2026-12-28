@@ -25,6 +25,7 @@ bool DispatchProbe(const CmdLine& cl, int* outRc) {
     //   门禁就会变成"恒绿夹具"（写了断言却测不到东西）。
     //   这是唯一允许制造崩溃的入口；它不进 RunApp，不碰单实例与配置。
     mf::Log::Info(L"crash-test: 故意抛出 ACCESS_VIOLATION（验证 minidump）");
+    mf::Log::Info(L"crash-test-buffered-tail");
     ::RaiseException(0xC0000005u, 0, 0, nullptr);
     *outRc = 1;
     return true;   // 不会执行到这里

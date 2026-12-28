@@ -26,28 +26,122 @@ if(MSVC)
   # 警告当错误会挡住「零新增警告」的判定粒度 —— 保持警告为警告，由自检脚本统计
 endif()
 
-file(GLOB_RECURSE MF_SOURCES CONFIGURE_DEPENDS
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/*.h
-)
-
-# ---- KI-272（2026-10-30）：探针是否编进产品 -------------------------------------
-#   ON  = 开发、测试和实验预设显式开启。
-#   OFF = 默认瘦身构建：递归排除 src/probe/ 下的所有 .cpp，改链
-#         tools/no-probes/NoProbeDispatch.cpp（识别到 --test-*/--probe-* 就明确拒绝，不静默起主程序）。
-#   ⚠ 两种构建共享同一份核心代码（同一个 glob 结果），不存在"门禁跑 A、用户拿 B"。
+# KI-272：两种构建使用同一份核心清单，仅切换探针与拒绝探针的入口。
 option(MF_WITH_PROBES "Include probe/test entry points (--test-*, --probe-*) in the binary" OFF)
 
-# ⚠ 必须在 add_executable **之前**改 MF_SOURCES：CMake 的 target_sources 只能追加，
-#   从已创建的 target 里移除源文件是不支持的（第一版写成 target_sources 追加 ⇒ OFF 无效）。
-if(NOT MF_WITH_PROBES)
-  file(GLOB_RECURSE MF_PROBE_CPP CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/probe/*.cpp)
-  list(REMOVE_ITEM MF_SOURCES ${MF_PROBE_CPP})
-  # ⚠ 产品版的分发实现**放在 tools/no-probes/ 而不是 src/**：src 下的 .cpp 会被上面的
-  #   GLOB_RECURSE 一起收走 —— 留在 src 里要么和 probe 版定义撞车（LNK2005），
-  #   要么被 #if 剔成空 TU，而依赖自检把 "#deps 0" 判成 stale binary（两次实测 exit 9）。
-  list(APPEND MF_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/tools/no-probes/NoProbeDispatch.cpp)
-  message(STATUS "MF_WITH_PROBES=OFF：瘦身构建，剔除 ${CMAKE_CURRENT_SOURCE_DIR}/src/probe/*.cpp")
+set(MF_CORE_SOURCES
+  src/app/Autostart.cpp
+  src/app/CrashHandler.cpp
+  src/app/SingleInstance.cpp
+  src/app/TrayHost.cpp
+  src/b5/DropCopyService.cpp
+  src/b5/DropPolicy.cpp
+  src/b5/ItemModel.cpp
+  src/b5/ItemStorage.cpp
+  src/b5/OleDrop.cpp
+  src/b5/UndoStack.cpp
+  src/capture/CaptureService.cpp
+  src/common/CmdLine.cpp
+  src/common/Dpi.cpp
+  src/common/Hotkey.cpp
+  src/common/Json.cpp
+  src/common/Log.cpp
+  src/common/Util.cpp
+  src/config/ConfigStore.cpp
+  src/main.cpp
+  src/shell/IconService.cpp
+  src/shell/LaunchService.cpp
+  src/shell/ProcessWatcher.cpp
+  src/shell/ShortcutService.cpp
+  src/ui/Animator.cpp
+  src/ui/BubbleWindow.cpp
+  src/ui/CompositionHost.cpp
+  src/ui/DesktopBackdrop.cpp
+  src/ui/DesktopBackdropService.cpp
+  src/ui/DesktopGrid.cpp
+  src/ui/FolderWindow.cpp
+  src/ui/FolderWindow/Animation.cpp
+  src/ui/FolderWindow/Backdrop.cpp
+  src/ui/FolderWindow/Diagnostics.cpp
+  src/ui/FolderWindow/DpiAndPosition.cpp
+  src/ui/FolderWindow/ExpansionAndKeys.cpp
+  src/ui/FolderWindow/HoverAndFeedback.cpp
+  src/ui/FolderWindow/LayoutAndHitTest.cpp
+  src/ui/FolderWindow/Messages.cpp
+  src/ui/FolderWindow/Presentation.cpp
+  src/ui/FolderWindowB5.cpp
+  src/ui/GlassShader.cpp
+  src/ui/GpuGlass.cpp
+  src/ui/LayoutEngine.cpp
+  src/ui/Material.cpp
+  src/ui/Renderer.cpp
+  src/ui/Renderer/BubbleAndText.cpp
+  src/ui/Renderer/CollapsedPreview.cpp
+  src/ui/Renderer/ExpandedItems.cpp
+  src/ui/Renderer/FrameDispatch.cpp
+  src/ui/Renderer/Geometry.cpp
+  src/ui/Renderer/MetricsAndAudit.cpp
+  src/ui/Renderer/PanelContainer.cpp
+  src/ui/Renderer/ResourceCache.cpp
+  src/ui/SettingsWindow.cpp
+  src/ui/Theme.cpp
+)
+
+set(MF_SOURCES ${MF_CORE_SOURCES})
+if(MF_WITH_PROBES)
+  set(MF_PROBE_SOURCES
+    src/probe/CoexistScan.cpp
+    src/probe/DxgiCapture.cpp
+    src/probe/ProbeB5.cpp
+    src/probe/ProbeB5/Completion.cpp
+    src/probe/ProbeB5/DropCopy.cpp
+    src/probe/ProbeB5/Fixture.cpp
+    src/probe/ProbeB5/ItemActions.cpp
+    src/probe/ProbeB5/Undo.cpp
+    src/probe/ProbeB6.cpp
+    src/probe/ProbeCapture.cpp
+    src/probe/ProbeCrash.cpp
+    src/probe/ProbeDcompShow.cpp
+    src/probe/ProbeDesktopLayer.cpp
+    src/probe/ProbeDesktopSnapshot.cpp
+    src/probe/ProbeDispatch.cpp
+    src/probe/ProbeDump.cpp
+    src/probe/ProbeDuplication.cpp
+    src/probe/ProbeDwmBackdrop.cpp
+    src/probe/ProbeGlassChain.cpp
+    src/probe/ProbeGlassSnapshot.cpp
+    src/probe/ProbeGpuGlass.cpp
+    src/probe/ProbeLayout.cpp
+    src/probe/ProbeMaterial.cpp
+    src/probe/ProbeRender.cpp
+    src/probe/ProbeRender/Backdrop.cpp
+    src/probe/ProbeRender/Overlays.cpp
+    src/probe/ProbeRender/PagingAndHover.cpp
+    src/probe/ProbeRender/Pixels.cpp
+    src/probe/ProbeRender/StateMatrix.cpp
+    src/probe/ProbeRender/Theme.cpp
+    src/probe/ProbeSettings.cpp
+    src/probe/ProbeShellServices.cpp
+    src/probe/ProbeShots.cpp
+    src/probe/ProbeWidget.cpp
+    src/probe/ProbeWidget/Animation.cpp
+    src/probe/ProbeWidget/DirectionAndRelayout.cpp
+    src/probe/ProbeWidget/DragAndSnap.cpp
+    src/probe/ProbeWidget/GrowthAndViewport.cpp
+    src/probe/ProbeWidget/InteractionAndFeedback.cpp
+    src/probe/ProbeWidget/KeyboardAndPaging.cpp
+    src/probe/ProbeWidget/LayoutAndHitTest.cpp
+    src/probe/ProbeWidget/MorphContinuity.cpp
+    src/probe/ProbeWidget/MorphEndpoints.cpp
+    src/probe/ProbeWidget/TextAndCollapse.cpp
+    src/probe/ProbeWidgetDrag.cpp
+    src/probe/ProbeWidgetPacing.cpp
+    src/probe/ShellDesktopLayer.cpp
+    src/probe/ShotCapture.cpp
+  )
+  list(APPEND MF_SOURCES ${MF_PROBE_SOURCES})
+else()
+  list(APPEND MF_SOURCES tools/no-probes/NoProbeDispatch.cpp)
 endif()
 
 add_executable(MacFolder WIN32 ${MF_SOURCES})

@@ -1,4 +1,5 @@
 #include "probe/ProbeB5/Fixture.h"
+#include "b5/ItemStorage.h"
 #include <cstring>
 
 namespace mf::probe::b5tests {

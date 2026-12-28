@@ -836,6 +836,17 @@ int RunTestApp(const std::wstring& outDir, bool injectBreak) {
   TestSingleInstancePipe();
   TestMultiFolderWiring(injectBreak);
 
+  const auto command = Autostart::CurrentCommand();
+  Check(L"A10 自启命令包含带引号的当前可执行文件路径",
+        command.size() > 2 && command.size() <= 32769 && command.front() == L'"' &&
+        command.back() == L'"' &&
+        GetFileAttributesW(command.substr(1, command.size() - 2).c_str()) != INVALID_FILE_ATTRIBUTES);
+  TrayHost uninitialized;
+  Check(L"未初始化托盘时恢复安全失败", !uninitialized.Restore() && !uninitialized.created());
+  Check(L"A13 拒绝功能键内的加号", !ParseHotkey(L"Ctrl+F+1").ok);
+  Check(L"A13 拒绝功能键内的空格", !ParseHotkey(L"Ctrl+F 1").ok);
+  Check(L"A13 拒绝功能键前导零", !ParseHotkey(L"Ctrl+F01").ok);
+
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +
              std::to_wstring(g_bad) + L"\n";
   WriteReport(dir, L"B6-test-app.md", g_table);

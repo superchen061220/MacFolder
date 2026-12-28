@@ -20,19 +20,40 @@
 
 #include <algorithm>
 
+#include "b5/DropCopyService.h"
+#include "b5/ItemStorage.h"
+#include "b5/OleDrop.h"
+#include "b5/UndoStack.h"
+#include "config/ConfigStore.h"
 #include "common/Log.h"
 #include "common/Util.h"
 #include "ui/FolderWindow.h"
 
 namespace mf {
 
+void FolderWindow::SetPersistHook(FolderConfigFn folder, PersistFn save) {
+  *storage_ = {std::move(folder), std::move(save)};
+}
+
+size_t FolderWindow::undoDepth() const { return undo_->depth(); }
+
+#ifdef MF_WITH_PROBES
+void FolderWindow::undoStackClearForTest() { undo_->Clear(); }
+
+void FolderWindow::DropProgressForTest(std::function<void(const std::atomic_bool&)> hook) {
+  copies_->OnProgressForTest(std::move(hook));
+}
+
+void FolderWindow::BeforeDropPostForTest(std::function<void()> hook) {
+  copies_->BeforePostForTest(std::move(hook));
+}
+#endif
+
 namespace {
 
 // ---------------------------------------------------------------------------
 // b5::DropHost 的桥：把纯虚回调转到 FolderWindow 的**具名**成员上。
-//   为什么需要这层：FolderWindow.h 要 include b5/OleDrop.h（为了持有 DropTarget 指针），
-//   若让 FolderWindow 直接继承 DropHost 就是头文件互相依赖；用一个不依赖 FolderWindow.h
-//   的小中介即可（它只持有指针）。
+//   让窗口头文件只需前向声明 DropHost 和 DropTarget。
 // ---------------------------------------------------------------------------
 class FolderDropBridge final : public b5::DropHost {
  public:
@@ -93,7 +114,7 @@ void FolderWindow::RebuildRenderItemsFromModel() {
 // 可回滚的操作传入旧模型。文件已移动或复制时保留新配置，供下次保存重试。
 bool FolderWindow::ApplyModelAndPersist(const std::wstring& why, std::vector<b5::Item>* previous) {
   using Failure = b5::ItemStorage::Failure;
-  const bool saved = storage_.Commit(model_, previous ? Failure::Rollback : Failure::RetryLater);
+  const bool saved = storage_->Commit(model_, previous ? Failure::Rollback : Failure::RetryLater);
   if (!saved) {
     if (previous) model_ = std::move(*previous);
     Log::Error(L"B5 落盘失败: " + why);
@@ -395,7 +416,7 @@ bool FolderWindow::ApplyRename(int idx, const std::wstring& newName) {
   ur.rename = std::move(rec);
   ur.label = L"重命名";
   if (!ApplyModelAndPersist(L"重命名 → " + newName, &previous)) return false;
-  undo_.Push(std::move(ur));
+  undo_->Push(std::move(ur));
   return true;
 }
 
@@ -408,7 +429,7 @@ bool FolderWindow::ApplyRemoveReference(int idx) {
   // 模型、撤销栈和文件此时均未改动，不需要依赖可能再度失败的文件改名来回滚。
   auto next = model_;
   next.erase(next.begin() + idx);
-  if (!storage_.Commit(next, b5::ItemStorage::Failure::Rollback)) {
+  if (!storage_->Commit(next, b5::ItemStorage::Failure::Rollback)) {
     Log::Error(L"B5 移除引用失败：配置未保存，条目和文件保持原样");
     return false;
   }
@@ -416,7 +437,7 @@ bool FolderWindow::ApplyRemoveReference(int idx) {
   if (model_[(size_t)idx].ownedCopy && b5::IsUnderRoot(model_[(size_t)idx].path, ownedRoot_)) {
     rec.ownedCopyPath = model_[(size_t)idx].path;
     // 同目录改名，撤销时可直接移回。
-    rec.ownedBackupPath = backups_.Backup(rec.ownedCopyPath);
+    rec.ownedBackupPath = backups_->Backup(rec.ownedCopyPath);
     rec.ownedDeleted = !rec.ownedBackupPath.empty();
     if (!rec.ownedDeleted) {
       Log::Warn(std::wstring(L"B5 移除引用：未能为 owned 副本建立备份，本次只删引用: ") +
@@ -428,7 +449,7 @@ bool FolderWindow::ApplyRemoveReference(int idx) {
   ur.kind = b5::UndoKind::Remove;
   ur.remove = std::move(rec);
   ur.label = L"移除引用";
-  undo_.Push(std::move(ur));
+  undo_->Push(std::move(ur));
   RebuildRenderItemsFromModel();
   return true;
 }
@@ -439,7 +460,7 @@ bool FolderWindow::ApplyRemoveReference(int idx) {
 // ===========================================================================
 bool FolderWindow::Undo() {
   b5::UndoRecord rec;
-  if (!undo_.Peek(&rec)) {
+  if (!undo_->Peek(&rec)) {
     Log::Info(L"B5 撤销：栈为空，无操作可撤销");
     return false;
   }
@@ -471,7 +492,7 @@ bool FolderWindow::Undo() {
       //   空表 ⇒ 一次 Ctrl+Z 清空用户整个文件夹并**落盘**。这里跳过该条记录。
       Log::Error(L"B5 撤销：未知的撤销记录类型 " +
                  std::to_wstring((int)rec.kind) + L"，已丢弃该记录（面板未改动）");
-      undo_.CommitPop();
+      undo_->CommitPop();
       return false;
   }
 
@@ -489,7 +510,7 @@ bool FolderWindow::Undo() {
     if (!fileOk) Log::Warn(std::wstring(L"B5 撤销拖出：搬回失败 ") + LastErrorText());
   }
   if (fileOk && plan.restoreOwnedCopy) {
-    const auto result = backups_.Restore(plan.restoreCopyFrom, plan.restoreCopyTo);
+    const auto result = backups_->Restore(plan.restoreCopyFrom, plan.restoreCopyTo);
     if (result == b5::UndoBackups::RestoreResult::Retry) {
       lastUndoMessage_ = GetFileAttributesW(plan.restoreCopyTo.c_str()) != INVALID_FILE_ATTRIBUTES
                              ? L"撤销未完成：原路径已被占用，请移走占用文件后重试"
@@ -517,7 +538,7 @@ bool FolderWindow::Undo() {
   const bool fileChanged = plan.deleteDestFile || plan.moveDestBack || (plan.restoreOwnedCopy && !backupMissing);
   const bool saved = ApplyModelAndPersist(std::wstring(L"撤销") + b5::UndoKindName(rec.kind),
                                           fileChanged ? nullptr : &previous);
-  if (saved || fileChanged) undo_.CommitPop();
+  if (saved || fileChanged) undo_->CommitPop();
   if (!saved) {
     lastUndoMessage_ = fileChanged ? L"文件已恢复，配置未保存" : L"保存失败，请重试撤销";
     return false;
@@ -575,7 +596,7 @@ bool FolderWindow::StartDragOut(int cell) {
     ur.kind = b5::UndoKind::DragOut;
     ur.dragOut = std::move(rec);
     ur.label = L"拖出（移动）";
-    undo_.Push(std::move(ur));
+    undo_->Push(std::move(ur));
     return ApplyModelAndPersist(L"拖出移动 → 条目同步移除");
   } else {
     // copy/link：什么都不改（条目保留、owned 副本保留）。
@@ -674,7 +695,7 @@ bool FolderWindow::CommitInternalDrag(POINT ptScreen) {
   model_ = std::move(reordered);
   ur.label = L"排序";
   if (!ApplyModelAndPersist(L"内部排序", &previous)) return false;
-  undo_.Push(std::move(ur));
+  undo_->Push(std::move(ur));
   return true;
 }
 
@@ -879,7 +900,7 @@ void FolderWindow::simulateDragOutMoveForTest(int cell, const std::wstring& dest
   ur.kind = b5::UndoKind::DragOut;
   ur.dragOut = std::move(rec);
   ur.label = L"拖出（移动）";
-  undo_.Push(std::move(ur));
+  undo_->Push(std::move(ur));
   ApplyModelAndPersist(L"拖出移动（夹具）→ 条目同步移除");
 }
 
@@ -899,7 +920,7 @@ void FolderWindow::simulateDragOutCopyForTest(int cell, const std::wstring& dest
   ur.kind = b5::UndoKind::DragOut;
   ur.dragOut = std::move(rec);
   ur.label = L"拖出（复制）";
-  undo_.Push(std::move(ur));
+  undo_->Push(std::move(ur));
   Log::Info(L"B5 拖出完成（复制语义，夹具）：条目保留；提示= " +
             b5::DragOutToast(b5::DropEffect::Copy, destPath));
 }
@@ -990,7 +1011,7 @@ bool FolderWindow::SortModel(bool byName) {
   const wchar_t* label = byName ? L"按名称排序" : L"按添加顺序排序";
   ur.label = label;
   if (!ApplyModelAndPersist(label, &previous)) return false;
-  undo_.Push(std::move(ur));
+  undo_->Push(std::move(ur));
   return true;
 }
 

@@ -25,6 +25,7 @@ class Log {
  public:
   static void Init(const LogConfig& cfg);
   static void Shutdown();
+  static bool TryFlushOnCrash();
 
   static void Write(LogLevel lvl, std::wstring_view msg);
 

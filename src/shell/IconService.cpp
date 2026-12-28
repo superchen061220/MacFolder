@@ -7,6 +7,8 @@
 //  · 红线④：位图尺寸 > kMaxImageDim 拒绝解码（防御异常源）
 
 #include "shell/IconService.h"
+#include <atomic>
+#include <cstdint>
 
 #include <shobjidl.h>
 #include <shlwapi.h>
@@ -116,7 +118,9 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, int maxDim, const std::wstring
   bool ok = false;
   // 2026-10-25（P2）：先写 `.tmp`，成功后再原子改名。旧实现直接写最终缓存名，
   //   编码中途失败会留下半成品；下次 FileExists 命中后永久显示坏图标。
-  const std::wstring tmpPath = pngPath + L".tmp";
+  static std::atomic<uint64_t> seq{0};
+  const std::wstring tmpPath = pngPath + L".tmp." + std::to_wstring(GetCurrentProcessId()) +
+                               L"." + std::to_wstring(++seq);
   IWICStream* stream = nullptr;
   IWICBitmapEncoder* enc = nullptr;
   IWICBitmapFrameEncode* frame = nullptr;
@@ -129,7 +133,7 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, int maxDim, const std::wstring
     if (FAILED(frame->Initialize(nullptr))) break;
     if (FAILED(frame->SetSize((UINT)w, (UINT)h))) break;
     WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
-    frame->SetPixelFormat(&fmt);
+    if (FAILED(frame->SetPixelFormat(&fmt))) break;
     if (FAILED(frame->WriteSource(writeSrc, nullptr))) break;
     if (FAILED(frame->Commit())) break;
     if (FAILED(enc->Commit())) break;

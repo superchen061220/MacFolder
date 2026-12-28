@@ -1,4 +1,5 @@
 #include "b5/ItemStorage.h"
+#include "config/ConfigStore.h"
 
 #include <algorithm>
 #include <utility>

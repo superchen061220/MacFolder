@@ -78,11 +78,12 @@ $gates = @(
   #   2026-11-01（§98.7/§98.10）：app 57 → 64（热键严格解析 3 + 命令行分词 3 + 图标资源 1，A13 段）
   #   2026-11-30（§101 / KI-291）：app 64 → 65（单实例服务管道可创建）
   #   2026-12-02（§105 / KI-299）：app 65 → 69（跨模态/vector 扩容后按 id 重新定位 4 条）
-  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 69 },
+  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 74 },
   @{ Name = 'test-crash';    Arg = { param($d) @(('--test-crash=' + $d)) };    Report = 'B6-test-crash.md';     Expect = 21 },
   # KI-263（2026-10-30）：崩溃**可观测性** —— 与上面那支无关（`--test-crash` 测强杀后配置不丢，
   #   被 TerminateProcess 杀的进程不走 UnhandledExceptionFilter，结构上测不到 dump）。
-  @{ Name = 'test-crashdump'; Arg = { param($d) @(('--test-crashdump=' + $d)) }; Report = 'crashdump-report.txt'; Expect = 3 },
+  # 第 4 条断言验证崩溃前缓冲日志落盘。
+  @{ Name = 'test-crashdump'; Arg = { param($d) @(('--test-crashdump=' + $d)) }; Report = 'crashdump-report.txt'; Expect = 4 },
   #   2026-11-30（§103）：settings 75 → 77（EndDraw 丢弃重建 RT + DPI 变化重设"…"截断）
   #   2026-12-20（P1-7 计数对齐）：settings 77 → 81 —— 12-10 那轮（§105 / KI-299~301：空态虚线框内缩、
   #     Toggle 命中区补下界、RowHints 补 kRowCollapse）给探针加了 4 条断言，但**没同步这里的 Expect**，

@@ -8,6 +8,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: cmake -S . -B build -A x64 -DMF_WITH_PROBES=ON "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=$pwd/build/bin"
-      - run: cmake --build build --config Release --parallel 4
-      - run: pwsh -NoProfile -File tools/agent/check.ps1 -SkipBuild
+      - name: Build Release
+        shell: cmd
+        run: tools\build-b1.cmd Release
+      - name: Build slim
+        shell: cmd
+        run: tools\build-b1.cmd slim
+      - name: Check config and layout
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/agent/check.ps1 -SkipBuild
+      - name: Verify probe separation
+        shell: pwsh
+        run: pwsh -NoProfile -File tools/recheck/check-build-modes.ps1

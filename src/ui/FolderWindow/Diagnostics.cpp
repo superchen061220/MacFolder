@@ -1,4 +1,5 @@
 #include "ui/FolderWindow.h"
+#include "b5/UndoStack.h"
 
 namespace mf {
 // KI-187 探针诊断：可见玻璃区域内缩多少像素（= 圆角半径，物理像素）。
@@ -52,7 +53,7 @@ void FolderWindow::ClearBackdropForTest() {
 #ifdef MF_WITH_PROBES
 std::wstring FolderWindow::topRemoveBackupForTest() const {
   b5::UndoRecord rec;
-  if (!undo_.Peek(&rec) || rec.kind != b5::UndoKind::Remove) return std::wstring();
+  if (!undo_->Peek(&rec) || rec.kind != b5::UndoKind::Remove) return std::wstring();
   return rec.remove.ownedBackupPath;
 }
 #endif

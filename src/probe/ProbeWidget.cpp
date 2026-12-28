@@ -31,6 +31,7 @@
 #include "common/Dpi.h"
 #include "common/Log.h"
 #include "common/Util.h"
+#include "config/ConfigStore.h"
 #include "probe/ProbeGate.h"
 #include "probe/Probes.h"
 

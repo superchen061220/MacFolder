@@ -81,7 +81,7 @@ struct Settings {
   std::wstring hotkey = L"Ctrl+Alt+Space";   // D15
   bool coexistWarn = true;                   // 写而不读（F20 缓议）
   bool portable = false;                     // 写而不读（F13 缓议）
-  bool onboardingDone = false;               // 写而不读（F10 缓议）
+  bool onboardingDone = false;               // schema v3 兼容保留，读写往返（F10 缓议）
   bool autostart = false;                    // D4：默认关，开启需用户单独同意
 };
 
@@ -92,13 +92,18 @@ struct FolderConfig {
   std::wstring name = L"程序文件夹";
   // B4k（D23）：收起态块底部标签（用户可自定义；空 = 不显示标签）。
   std::wstring label = L"文件夹";
+  // 新建和改名时同步；旧配置仍可分别保存名称和收起态标签。
+  void SetDisplayName(std::wstring text) {
+    name = text;
+    label = std::move(text);
+  }
   std::wstring lastMonitor;                                  // \\.\DISPLAY1
   std::vector<std::pair<std::wstring, Position>> positions;   // (monitor-id, pos)
   // 每文件夹可覆盖项（设计-v6 §7.1：appearance 只剩 `grid`，FD-06）。
   //   空串 = 跟随全局 settings.grid（D2 的"全局默认 + 每文件夹覆盖"）。
   //   ⚠ 旧的 `appearance.expand` 已随 D60 删除（读侧忽略 + 记日志）。
   std::wstring grid;
-  // 数据源（设计-v6 §7.1）：owned = 程序管理的隐藏目录；mirror = 镜像真实文件夹（D3 = v1 不做切换）
+  // schema v3 兼容保留，两个字段均读写往返。owned 为托管目录，mirror 为镜像目录（D3 暂不切换）。
   std::wstring sourceMode = L"owned";
   std::wstring sourcePath;
   // **空 vector = 未配置**（沿用代码内置条目，见 main.cpp）；hasItems = true 表示"以配置为准"。

@@ -1,4 +1,8 @@
 #include "ui/FolderWindow.h"
+#include "b5/DropCopyService.h"
+#include "b5/ItemStorage.h"
+#include "b5/OleDrop.h"
+#include "b5/UndoStack.h"
 
 #include "shell/ProcessWatcher.h"
 #include <d3d11.h>   // G4：背板上传/玻璃 RTV
@@ -256,6 +260,11 @@ void FolderWindow::SetLabel(const std::wstring& label) {
   RelayoutAndRedraw();   // 标签影响收起态包围盒（高度）与渲染内容
 }
 
+FolderWindow::FolderWindow()
+    : storage_(std::make_unique<b5::ItemStorage>()),
+      undo_(std::make_unique<b5::UndoStack>()),
+      backups_(std::make_unique<b5::UndoBackups>()) {}
+
 FolderWindow::~FolderWindow() { Destroy(); }
 
 void FolderWindow::Destroy() {
@@ -266,7 +275,7 @@ void FolderWindow::Destroy() {
     desktopSvc_->Stop();
     desktopSvc_.reset();
   }
-  backups_.Clear();
+  backups_->Clear();
   StopProcessPolling();    // B7b-3：先摘轮询定时器（窗口销毁后 KillTimer 仍可用，但没必要留）
   StopBackdropCapture();   // B7a-2：先退订，避免抓帧线程回调摸到已销毁的窗口
   capture_ = nullptr;      // 2026-10-25：析构期不再持有可能先被销毁的 CaptureService

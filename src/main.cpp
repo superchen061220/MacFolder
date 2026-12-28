@@ -37,6 +37,7 @@
 #include "probe/ProbeDispatch.h"
 #include "shell/IconService.h"
 #include "shell/LaunchService.h"
+#include "ui/DesktopGrid.h"
 #include "ui/FolderWindow.h"
 #include "ui/LayoutEngine.h"
 #include "ui/SettingsWindow.h"
@@ -470,8 +471,7 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
         if (mf::FolderConfig* f = FolderAt(app, index)) app->widgets[index]->SavePosition(f);
         mf::FolderConfig nf;
         nf.id = mf::NextFolderId(app->store.cfg);
-        nf.name = mf::NextFolderName(app->store.cfg);
-        nf.label = nf.name;
+        nf.SetDisplayName(mf::NextFolderName(app->store.cfg));
         nf.grid = app->store.cfg.settings.grid;   // D2：新建文件夹默认容量
         app->store.cfg.folders.push_back(std::move(nf));
         RECT r = app->widgets[index]->rect();
@@ -506,8 +506,7 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
             mf::Log::Warn(L"重命名文件夹：空名被拒绝");
           } else if (mf::FolderConfig* cur = mf::FindFolderById(app->store.cfg, folderId)) {
             // 设计-v6 §7.1：`name` 变更**不动** positions 键（键是设备名，与文件夹名无关）
-            cur->name = name;
-            cur->label = name;
+            cur->SetDisplayName(name);
             // widgets 按索引对齐、只增不重排（CreateWidget 用 resize），index 仍指向同一窗口。
             if (index < app->widgets.size() && app->widgets[index])
               app->widgets[index]->SetLabel(name);
@@ -580,8 +579,7 @@ void AddFolderFromUi(AppState* app) {
   SaveAllPositions(app);
   mf::FolderConfig nf;
   nf.id = mf::NextFolderId(app->store.cfg);
-  nf.name = mf::NextFolderName(app->store.cfg);
-  nf.label = nf.name;
+  nf.SetDisplayName(mf::NextFolderName(app->store.cfg));
   nf.grid = app->store.cfg.settings.grid;
   app->store.cfg.folders.push_back(std::move(nf));
 
@@ -796,12 +794,32 @@ void HandleTrayCommand(AppState* app, UINT cmd) {
 }
 
 LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  static const UINT kMsgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
   if (msg == WM_NCCREATE) {
     auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
   }
   auto* app = reinterpret_cast<AppState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (kMsgTaskbarCreated != 0 && msg == kMsgTaskbarCreated && app) {
+    mf::InvalidateDesktopGridCache();
+    app->tray.Restore();
+    return 0;
+  }
   switch (msg) {
+    case WM_DISPLAYCHANGE:
+      mf::InvalidateDesktopGridCache();
+      break;
+    case WM_SETTINGCHANGE:
+      if (app && lp && _wcsicmp(reinterpret_cast<const wchar_t*>(lp), L"ImmersiveColorSet") == 0 &&
+          app->store.cfg.settings.theme == L"auto") {
+        for (auto& w : app->widgets) {
+          if (w) w->SetThemeMode(L"auto");
+        }
+        if (app->settings) app->settings->RefreshTheme();
+        mf::Log::Info(L"系统配色已变化，已刷新自动主题");
+        return 0;
+      }
+      break;
     case WM_TRAY: {
       if (LOWORD(lp) == WM_RBUTTONUP && app) {
         POINT pt{};
@@ -1057,6 +1075,9 @@ int wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR lpCmdLine, _In_ int
   lc.alsoStdout = true;
   lc.redactPaths = cl.Has(L"redact-paths");
   lc.dir = cl.IsProbeRun() ? FixtureLogDir() : LogDirForApp();
+#ifdef MF_WITH_PROBES
+  if (cl.Has(L"crash-test")) lc.dir = cl.Get(L"log-dir", lc.dir);
+#endif
   mf::Log::Init(lc);
   // KI-263（2026-10-30）：崩溃可观测性。必须在最早期安装 —— 越晚装，越有可能在
   //   "启动阶段崩"这个最难复现的窗口里什么都不留下。清理旧 dump 也在这一步（启动时）。

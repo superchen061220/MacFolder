@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-#include "b5/UndoStack.h"
-
 namespace mf::b5 {
+
+enum class DropEffect;
 
 // ---- 拖入 ----
 struct DropTargetInfo {

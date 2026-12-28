@@ -24,6 +24,7 @@ class TrayHost {
  public:
   // 返回 false 表示加托盘图标失败（不影响主流程，附录 C.2 红线 7 的精神）
   bool Create(HWND hwnd, UINT callbackMsg, HICON icon, std::wstring_view tip);
+  bool Restore();
 
   void Remove();
   void ShowBalloon(std::wstring_view title, std::wstring_view text);

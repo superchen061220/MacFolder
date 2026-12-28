@@ -55,15 +55,40 @@ static constexpr float kGlassBodyOpacity = 0.85f;   // 默认档（RenderInput::
 namespace mf {
 using namespace drawing;
 
+namespace {
+// 只保存普通指针和计数，线程退出时不再执行 COM 操作。
+thread_local ID2D1Factory1* sharedFactory = nullptr;
+thread_local unsigned factoryUsers = 0;
+}
+
+HRESULT SharedD2DFactory::Acquire() {
+  if (ptr_) return S_OK;
+  if (!sharedFactory) {
+    const HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &sharedFactory);
+    if (FAILED(hr)) return hr;
+  }
+  ptr_ = sharedFactory;
+  ++factoryUsers;
+  return S_OK;
+}
+
+void SharedD2DFactory::Reset() {
+  if (!ptr_) return;
+  auto* factory = ptr_;
+  ptr_ = nullptr;
+  if (--factoryUsers == 0) {
+    sharedFactory = nullptr;
+    factory->Release();
+  }
+}
+
 Renderer::~Renderer() { Shutdown(); }
 
 bool Renderer::Init() {
   if (ready()) return true;
   if (!impl_) impl_ = new Impl();
 
-  D2D1_FACTORY_OPTIONS opts{};
-  HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
-                                 reinterpret_cast<void**>(impl_->d2d.GetAddressOf()));
+  HRESULT hr = impl_->d2d.Acquire();
   if (FAILED(hr)) {
     Log::Error(L"Renderer: D2D1CreateFactory 失败 " + HrText(hr));
     return false;

@@ -1,4 +1,5 @@
 #include "b5/ItemModel.h"
+#include "config/ConfigStore.h"
 
 #include <shlwapi.h>
 #include <windows.h>

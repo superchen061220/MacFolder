@@ -51,13 +51,16 @@ bool KeyFromName(const std::wstring& raw, UINT* vk, std::wstring* canon) {
   //   ⚠ 2026-11-01：必须**整段**都是数字。修前用 `_wtoi(upper+1)` 做前缀解析，
   //   `Ctrl+F1xyz` / `Ctrl+F2.5` 都会被"成功"解析成 F1/F2 并规范化写回配置 ——
   //   违反本文件头写的"解析失败就 ok=false，不猜、不部分接受"。
-  if (upper.size() >= 2 && upper[0] == L'F') {
-    const wchar_t* num = upper.c_str() + 1;
-    wchar_t* endp = nullptr;
-    const long n = wcstol(num, &endp, 10);
-    if (endp && *endp == L'\0' && n >= 1 && n <= 24) {
-      *vk = (UINT)(VK_F1 + n - 1);
-      *canon = L"F" + std::to_wstring((int)n);
+  if ((upper.size() == 2 || upper.size() == 3) && upper[0] == L'F' &&
+      upper[1] >= L'1' && upper[1] <= L'9') {
+    int n = upper[1] - L'0';
+    if (upper.size() == 3) {
+      if (upper[2] < L'0' || upper[2] > L'9') return false;
+      n = n * 10 + (upper[2] - L'0');
+    }
+    if (n <= 24) {
+      *vk = static_cast<UINT>(VK_F1 + n - 1);
+      *canon = upper;
       return true;
     }
   }

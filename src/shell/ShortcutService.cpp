@@ -30,12 +30,17 @@ ShortcutInfo ShortcutService::Parse(const std::wstring& lnkPath) {
     hr = pf->Load(lnkPath.c_str(), STGM_READ);
     if (FAILED(hr)) { info.hr = hr; break; }
 
-    wchar_t buf[MAX_PATH * 2]{};
-    if (SUCCEEDED(sl->GetPath(buf, (int)std::size(buf), nullptr, SLGP_UNCPRIORITY))) info.target = buf;
+    wchar_t buf[MAX_PATH * 2];
+    buf[0] = L'\0';
+    if (sl->GetPath(buf, (int)std::size(buf), nullptr, SLGP_UNCPRIORITY) == S_OK) info.target = buf;
+    buf[0] = L'\0';
     if (SUCCEEDED(sl->GetArguments(buf, (int)std::size(buf)))) info.args = buf;
+    buf[0] = L'\0';
     if (SUCCEEDED(sl->GetWorkingDirectory(buf, (int)std::size(buf)))) info.workDir = buf;
+    buf[0] = L'\0';
     if (SUCCEEDED(sl->GetDescription(buf, (int)std::size(buf)))) info.desc = buf;
     int idx = 0;
+    buf[0] = L'\0';
     if (SUCCEEDED(sl->GetIconLocation(buf, (int)std::size(buf), &idx))) {
       info.iconPath = buf;
       info.iconIndex = idx;

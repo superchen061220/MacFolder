@@ -351,10 +351,7 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
     }
   }
   // 旧的一套叠层（样板 specular / 染色 / 描边 / 高光 / 内阴影 / 外投影）在贴图生效时**整体跳过**。
-  //   ⚠ 连那两圈"外投影描边"也一并跳过（它们原本是外投影的近似），所以贴图路径目前**没有外投影**。
-  //     TODO(iOS26)：外投影落在轮廓之外，而窗口矩形恰好等于面板包围盒 ⇒ 会被裁掉。
-  //     正解是 LayoutEngine 给窗口留出投影边距，然后把两层软阴影并进贴图；属下一阶段改动。
-  //     现在贴图路径的"悬浮感"靠内阴影 + 底缘反射给，视觉上不至于贴死。
+  // 贴图路径跳过旧的两圈模拟投影描边。SetShadowMarginDip(10) 已为轮廓外的投影预留 10 DIP。
   if (!plateDrawn) {
   auto fillShape = [&](ID2D1Brush* b) {
     if (appleLook && sqBase) {

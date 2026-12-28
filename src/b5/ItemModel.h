@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "config/ConfigStore.h"
+namespace mf { struct FolderConfig; }
 
 namespace mf::b5 {
 

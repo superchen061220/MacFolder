@@ -2,6 +2,7 @@
 // 见头文件顶部的口径说明。这里只做三件事：定位目录、写 dump、下次启动清理。
 
 #include "app/CrashHandler.h"
+#include "common/Log.h"
 
 #include <windows.h>
 #include <dbghelp.h>
@@ -77,6 +78,8 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
                       nullptr);
     CloseHandle(f);
   }
+  // 优先完成转储，再尝试刷出尾部日志，不等待日志互斥锁。
+  mf::Log::TryFlushOnCrash();
 
   // 交给系统继续（EXECUTE_HANDLER = 终止进程，不再弹 WER 的"正在检查解决方案"）
   return EXCEPTION_EXECUTE_HANDLER;

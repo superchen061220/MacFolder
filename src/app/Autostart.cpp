@@ -6,22 +6,35 @@
 namespace mf {
 
 std::wstring Autostart::CurrentCommand() {
-  wchar_t exe[MAX_PATH]{};
-  const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) return L"";
-  return L"\"" + std::wstring(exe, n) + L"\"";
+  constexpr DWORD limit = 32768;
+  for (DWORD capacity = 260;; capacity = capacity > limit / 2 ? limit : capacity * 2) {
+    std::wstring exe(capacity, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, exe.data(), capacity);
+    if (!n) return {};
+    if (n < capacity) {
+      exe.resize(n);
+      return L"\"" + exe + L"\"";
+    }
+    if (capacity == limit) return {};
+  }
 }
 
 bool Autostart::IsEnabled(const std::wstring& valueName, std::wstring* rawValue) {
   HKEY key = nullptr;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
-  wchar_t buf[1024]{};
-  DWORD type = 0;
-  DWORD bytes = sizeof(buf) - sizeof(wchar_t);
-  const LONG rc = RegQueryValueExW(key, valueName.c_str(), nullptr, &type, (LPBYTE)buf, &bytes);
+  DWORD type = 0, bytes = 0;
+  LONG rc = RegQueryValueExW(key, valueName.c_str(), nullptr, &type, nullptr, &bytes);
+  // 最长路径另加两侧引号和终止符。保留原有的 REG_SZ 类型限制。
+  if (rc != ERROR_SUCCESS || type != REG_SZ || bytes > 32770 * sizeof(wchar_t)) {
+    RegCloseKey(key);
+    return false;
+  }
+  std::wstring value(bytes / sizeof(wchar_t) + 1, L'\0');
+  rc = RegQueryValueExW(key, valueName.c_str(), nullptr, &type,
+                        reinterpret_cast<BYTE*>(value.data()), &bytes);
   RegCloseKey(key);
-  if (rc != ERROR_SUCCESS || type != REG_SZ) return false;
-  const std::wstring value = buf;
+  if (rc != ERROR_SUCCESS || type != REG_SZ || bytes % sizeof(wchar_t)) return false;
+  value.resize(wcslen(value.c_str()));
   if (rawValue) *rawValue = value;
 
   // 命令行比对：路径同一但参数不同（或换过安装目录）都应视为"需要重写"
@@ -35,8 +48,8 @@ bool Autostart::SetEnabled(bool on, std::wstring* err, const std::wstring& value
   const LONG open = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE,
                                     nullptr, &key, nullptr);
   if (open != ERROR_SUCCESS) {
-    if (err) *err = L"打开 HKCU Run 失败: " + LastErrorText();
-    Log::Error(L"Autostart: 打不开 HKCU\\...\\Run");
+    if (err) *err = L"打开 HKCU Run 失败: " + HrText(HRESULT_FROM_WIN32(open));
+    Log::Error(L"Autostart: 打不开 HKCU\\...\\Run rc=" + std::to_wstring(open));
     return false;
   }
 

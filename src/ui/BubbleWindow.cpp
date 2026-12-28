@@ -142,17 +142,22 @@ RECT BubbleWindow::PlaceFor(const RECT& anchorScreen, int w, int h, const RECT& 
 }
 
 bool BubbleWindow::Present(const RenderSurface& s, const RECT& dst) {
-  if (!hwnd_ || s.w <= 0 || s.h <= 0 || s.bgra.empty()) return false;
-  // 先定位再送图：ULW 的 pptDst 必须传 NULL（否则每次重绘都会把窗口搬回 (0,0)，KI-055）
-  SetWindowPos(hwnd_, HWND_TOPMOST, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top,
-               SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  if (!hwnd_) return false;
+  const auto fail = [this] {
+    ShowWindow(hwnd_, SW_HIDE);
+    visible_ = false;
+    return false;
+  };
+  if (s.w <= 0 || s.h <= 0 || static_cast<size_t>(s.w) > SIZE_MAX / 4 / s.h ||
+      s.bgra.size() != static_cast<size_t>(s.w) * static_cast<size_t>(s.h) * 4)
+    return fail();
 
   if (dibW_ != s.w || dibH_ != s.h || !dibBmp_ || !dibDc_) {
     ReleaseUlw();
     screenDc_ = GetDC(hwnd_);
     if (!screenDc_) {
       Log::Error(L"BubbleWindow: GetDC 失败");
-      return false;
+      return fail();
     }
     dibDc_ = CreateCompatibleDC(screenDc_);
     BITMAPINFO bi{};
@@ -166,14 +171,22 @@ bool BubbleWindow::Present(const RenderSurface& s, const RECT& dst) {
     if (!dibBmp_ || !dibDc_ || !dibBits_) {
       Log::Error(L"BubbleWindow: CreateDIBSection 失败 err=" + std::to_wstring(GetLastError()));
       ReleaseUlw();
-      return false;
+      return fail();
     }
     dibOld_ = SelectObject(dibDc_, dibBmp_);
+    if (!dibOld_) {
+      ReleaseUlw();
+      return fail();
+    }
     dibW_ = s.w;
     dibH_ = s.h;
   }
   memcpy(dibBits_, s.bgra.data(), s.bgra.size());
 
+  // KI-055：先定位，ULW 的 pptDst 保持为空。送图成功后才显示。
+  if (!SetWindowPos(hwnd_, HWND_TOPMOST, dst.left, dst.top, dst.right - dst.left,
+                    dst.bottom - dst.top, SWP_NOACTIVATE))
+    return fail();
   POINT ptSrc{0, 0};
   SIZE sz{(LONG)s.w, (LONG)s.h};
   BLENDFUNCTION bf{};
@@ -182,8 +195,11 @@ bool BubbleWindow::Present(const RenderSurface& s, const RECT& dst) {
   bf.AlphaFormat = AC_SRC_ALPHA;
   if (!UpdateLayeredWindow(hwnd_, screenDc_, nullptr, &sz, dibDc_, &ptSrc, 0, &bf, ULW_ALPHA)) {
     Log::Error(L"BubbleWindow: UpdateLayeredWindow 失败 err=" + std::to_wstring(GetLastError()));
-    return false;
+    return fail();
   }
+  if (!SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW))
+    return fail();
   return true;
 }
 

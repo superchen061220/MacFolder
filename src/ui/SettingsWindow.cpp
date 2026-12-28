@@ -1,6 +1,7 @@
 #include "ui/SettingsWindow.h"
+#include "ui/Renderer.h"
 
-#include <d2d1.h>
+#include <d2d1_1.h>
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM
 #include <dwrite.h>
 #include <wincodec.h>
@@ -54,7 +55,7 @@ float ScaleOf(UINT dpi) { return (float)dpi / 96.0f; }
 }  // namespace
 
 struct SettingsWindow::Impl {
-  ComPtr<ID2D1Factory> d2d;
+  SharedD2DFactory d2d;
   ComPtr<IDWriteFactory> dw;
   ComPtr<ID2D1DCRenderTarget> rt;
   ComPtr<ID2D1SolidColorBrush> brush;
@@ -247,9 +248,7 @@ bool SettingsWindow::Create(HINSTANCE hInst, Deps deps) {
     hasCommitted_ = true;
   }
 
-  D2D1_FACTORY_OPTIONS opts{};
-  HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory), &opts,
-                                 reinterpret_cast<void**>(impl_->d2d.GetAddressOf()));
+  HRESULT hr = impl_->d2d.Acquire();
   if (FAILED(hr)) {
     Log::Error(L"SettingsWindow: D2D1CreateFactory 失败 " + HrText(hr));
     return false;

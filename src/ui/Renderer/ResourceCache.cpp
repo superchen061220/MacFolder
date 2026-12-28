@@ -16,10 +16,10 @@ constexpr size_t kMaxIconFailEntries = 512;
 // ---- 2026-11-03（KI-289）：图标解码 + 缓存（**唯一实现**）----
 //   为什么从 RenderPass 的局部 lambda 提出来：动画开始前要做**预热**（见 PrewarmIcons），
 //   预热走的是同一条解码/缓存/失败冷却路径。两处各写一份必然分叉（KI-102 家族）。
-//   `rt` 只为 `CreateBitmapFromWicBitmap` 服务（位图不依赖它存活，见 cachedW 处的实测结论）。
-ComPtr<ID2D1Bitmap> Renderer::Impl::GetIconCached(ID2D1RenderTarget* rt, float scale,
+//   `renderTarget` 只为 `CreateBitmapFromWicBitmap` 服务（位图不依赖它存活，见 cachedW 处的实测结论）。
+ComPtr<ID2D1Bitmap> Renderer::Impl::GetIconCached(ID2D1RenderTarget* renderTarget, float scale,
                                                    const std::wstring& path) {
-  if (!rt || path.empty()) return nullptr;
+  if (!renderTarget || path.empty()) return nullptr;
   auto found = iconCache.find(path);
   if (found != iconCache.end()) return found->second;
   // 2026-10-28（P0-2）：失败过的图标在冷却期内**直接返回**（不重解码、不重复打日志）。
@@ -74,7 +74,7 @@ ComPtr<ID2D1Bitmap> Renderer::Impl::GetIconCached(ID2D1RenderTarget* rt, float s
   }
   ComPtr<ID2D1Bitmap> b;
   const HRESULT h5 = (SUCCEEDED(h4) && src)
-                         ? rt->CreateBitmapFromWicBitmap(src.Get(), nullptr, b.GetAddressOf())
+                         ? renderTarget->CreateBitmapFromWicBitmap(src.Get(), nullptr, b.GetAddressOf())
                          : h4;
   if (FAILED(h5) || !b) {
     Log::Warn(L"Renderer: 图标解码失败(frame/convert/d2dbmp) GetFrame=" + HrText(h2) +

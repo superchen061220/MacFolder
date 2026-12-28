@@ -1,4 +1,5 @@
 #include "ui/FolderWindow.h"
+#include "config/ConfigStore.h"
 #include "ui/FolderWindow/Internal.h"
 #include "common/Dpi.h"
 #include "common/Util.h"
