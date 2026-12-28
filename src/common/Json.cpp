@@ -221,23 +221,31 @@ struct Parser {
 
   bool ParseNumber(Value* out) {
     const char* start = p;
+    const auto digit = [&] { return p < end && *p >= '0' && *p <= '9'; };
     if (Peek() == '-') Advance();
-    while (p < end && *p >= '0' && *p <= '9') Advance();
+    if (!digit()) return Fail("expected integer");
+    if (Peek() == '0') {
+      Advance();
+      if (digit()) return Fail("leading zero");
+    } else {
+      while (digit()) Advance();
+    }
     if (Peek() == '.') {
       Advance();
-      while (p < end && *p >= '0' && *p <= '9') Advance();
+      if (!digit()) return Fail("expected fraction digits");
+      while (digit()) Advance();
     }
     if (Peek() == 'e' || Peek() == 'E') {
       Advance();
       if (Peek() == '+' || Peek() == '-') Advance();
-      while (p < end && *p >= '0' && *p <= '9') Advance();
+      if (!digit()) return Fail("expected exponent digits");
+      while (digit()) Advance();
     }
-    if (p == start) return Fail("invalid number");
     std::string num(start, p);
     try {
       size_t idx = 0;
       double d = std::stod(num, &idx);
-      if (idx != num.size()) return Fail("invalid number");
+      if (idx != num.size() || !std::isfinite(d)) return Fail("invalid number");
       *out = Value(d);
       return true;
     } catch (...) {
@@ -306,11 +314,15 @@ void Value::DumpTo(std::string& out, int indent, int depth) const {
     case Type::Null: out += "null"; break;
     case Type::Bool: out += (b_ ? "true" : "false"); break;
     case Type::Number: {
+      if (!std::isfinite(n_)) {
+        out += "null";
+        break;
+      }
       // 整数不带小数点，避免 2 被写成 2.0；但先确认 double 在 long long 范围内，
-      // 否则 `(long long)n_` 是 UB（NaN/Inf/1e300 都能从 JSON 解析出来）。
+      // 避免对 1e300 等超范围的值执行整型转换。
       const double lo = (double)std::numeric_limits<long long>::min();
       const double hi = (double)std::numeric_limits<long long>::max();
-      if (std::isfinite(n_) && n_ > lo && n_ < hi && n_ == (double)(long long)n_ &&
+      if (n_ > lo && n_ < hi && n_ == (double)(long long)n_ &&
           n_ > -1e15 && n_ < 1e15) {
         char buf[32];
         _snprintf_s(buf, _TRUNCATE, "%lld", (long long)n_);
@@ -362,6 +374,7 @@ std::string Value::Dump(bool pretty) const {
 }
 
 bool Parse(std::string_view text, Value* out, std::string* err) {
+  if (!out) return false;
   Parser ps{text.data(), text.data() + text.size()};
   if (!ps.ParseValue(out, 0)) {
     if (err) *err = ps.err.empty() ? "parse failed" : ps.err;

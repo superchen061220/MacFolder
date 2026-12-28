@@ -169,23 +169,6 @@ void DesktopBackdropService::Loop() {
       needCapture = false;                    // 有缓存 ⇒ 退回只裁剪（快，不碰 DWM）
     }
 
-    // 真抓前**等动画结束**：`PrintWindow(Progman)` 会逼 DWM 重画全屏，
-    //   与展开/收起动画并行时实测把 500ms 动画打成 803ms / 14 帧。
-    //   等不到（超过 1.5s）就放弃本次，交给下一次请求。
-    if (needCapture && animating_.load(std::memory_order_acquire)) {
-      int waited = 0;
-      while (animating_.load(std::memory_order_acquire) && waited < 1500) {
-        Sleep(5);
-        waited += 5;
-      }
-      if (animating_.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lk(mu_);
-        pending_ = false;
-        dropped_.fetch_add(1, std::memory_order_relaxed);
-        continue;
-      }
-    }
-
     // ---- 缩放/模糊一律在锁外 ----
     bool ok = false;
     if (needCapture) {

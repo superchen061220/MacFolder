@@ -1,5 +1,7 @@
 #include "probe/ProbeB5/Fixture.h"
+#include "b5/OleDrop.h"
 #include "common/Util.h"
+#include <wrl/client.h>
 
 namespace mf::probe::b5tests {
 void Cases::DropCopy() {
@@ -17,6 +19,19 @@ void Cases::DropCopy() {
     // 拖到第 2 个格子的左半边 ⇒ 插入位 1（格矩形取自产品布局的 cells[]）
     const RECT cell = w.layout().cellCount > 1 ? w.layout().cells[1] : RECT{0, 0, 1, 1};
     const POINT dropPt{cell.left + 4, cell.top + 4};
+
+    // 空 OLE 数据缓存不提供 CF_HDROP，在可插入的格子上也应始终拒绝。
+    Microsoft::WRL::ComPtr<IDataObject> empty;
+    const HRESULT hr = CreateDataCache(nullptr, CLSID_NULL, IID_PPV_ARGS(empty.GetAddressOf()));
+    auto* dropTarget = w.dropTarget();
+    const POINTL pt{dropPt.x, dropPt.y};
+    DWORD enter = DROPEFFECT_COPY, over = DROPEFFECT_COPY;
+    const bool rejected = SUCCEEDED(hr) && empty && dropTarget &&
+        dropTarget->DragEnter(empty.Get(), 0, pt, &enter) == S_OK &&
+        dropTarget->DragOver(0, pt, &over) == S_OK &&
+        enter == DROPEFFECT_NONE && over == DROPEFFECT_NONE;
+    if (dropTarget) dropTarget->DragLeave();
+    gate.Check(L"A2 非文件拖入后 DragOver 仍拒绝", rejected);
 
     const std::wstring newFile = MakeFile(sandbox + L"\\src\\dragged.lnk", "LNK-CONTENT");
 
@@ -108,15 +123,15 @@ void Cases::DropCopy() {
         w.SetPage(1);
         // 只改变第二页首项名称，像素也必须跟着变化。仅验证启动下标会漏掉画错页。
         while (w.animating()) { w.TickAnimation(); Sleep(1); }
-        RenderSurface before, after;
-        const bool gotBefore = w.RenderToSurface(1.0, &before);
+        RenderSurface beforeFrame, after;
+        const bool gotBefore = w.RenderToSurface(1.0, &beforeFrame);
         auto renamed = many;
         renamed[perPage].display = L"Second page";
         w.SetModel(renamed, ownedRoot);
         const bool gotAfter = w.RenderToSurface(1.0, &after);
         gate.Check(L"A2 第 2 页首项改名后渲染内容同步变化",
-                   gotBefore && gotAfter && w.page() == 1 && before.w == after.w &&
-                   before.h == after.h && before.bgra != after.bgra, L"");
+                   gotBefore && gotAfter && w.page() == 1 && beforeFrame.w == after.w &&
+                   beforeFrame.h == after.h && beforeFrame.bgra != after.bgra, L"");
         w.SetModel(many, ownedRoot);
         const RECT c0 = w.layout().cells[0];
         b5::DropTargetInfo in2 = w.QueryDropTargetInfo(POINT{c0.left + 4, c0.top + 4}, false);

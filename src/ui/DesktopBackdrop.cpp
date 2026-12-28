@@ -49,7 +49,7 @@ bool PrintWindowBgra(HWND hwnd, const RECT& rect, std::vector<uint8_t>* bgra, in
   if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
 
   HDC screen = GetDC(nullptr);
-  HDC mem = CreateCompatibleDC(screen);
+  HDC mem = screen ? CreateCompatibleDC(screen) : nullptr;
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   bi.bmiHeader.biWidth = w;
@@ -58,11 +58,11 @@ bool PrintWindowBgra(HWND hwnd, const RECT& rect, std::vector<uint8_t>* bgra, in
   bi.bmiHeader.biBitCount = 32;
   bi.bmiHeader.biCompression = BI_RGB;
   void* bits = nullptr;
-  HBITMAP dib = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-  if (!dib || !bits) {
+  HBITMAP dib = mem ? CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+  if (!screen || !mem || !dib || !bits) {
     if (dib) DeleteObject(dib);
-    DeleteDC(mem);
-    ReleaseDC(nullptr, screen);
+    if (mem) DeleteDC(mem);
+    if (screen) ReleaseDC(nullptr, screen);
     return false;
   }
 

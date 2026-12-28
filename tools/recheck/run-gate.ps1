@@ -66,7 +66,7 @@ $gates = @(
   #   2026-11-01（§95）：drop 38 → 42（跨页插入位 / 格号→下标 四条断言）
   #   N-03 ~ N-05：drop 42 → 49（撤销保留新条目、退出收齐复制结果、完成消息主动唤醒）
   #   N-06：按添加顺序恢复本次运行内的新拖入项，验证撤销和落盘
-  @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 73 },
+  @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 74 },
   #   2026-12-21（补充审计 X-04）：undo 29 → 36（占用路径不还原别名条目 + 重试恢复旧内容）
   #   2026-12-22（补充审计 X-06）：undo 36 → 40（复制路径返回值如实 + 剪贴板内容核对）
   #   N-01 / N-02：undo 40 → 50（备份占用重试、退出保护、配置写入失败回滚）
@@ -74,11 +74,11 @@ $gates = @(
   @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 62 },
   # ---- B6 / B6b（2026-10-21）：配置 · 应用层 · 强杀零丢失 · 设置面板 ----
   #   注：test-crash 测的是 A5「强杀 16 次后配置零丢失」，**不是**崩溃转储（那条仍缺）。
-  @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 75 },
+  @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 77 },
   #   2026-11-01（§98.7/§98.10）：app 57 → 64（热键严格解析 3 + 命令行分词 3 + 图标资源 1，A13 段）
   #   2026-11-30（§101 / KI-291）：app 64 → 65（单实例服务管道可创建）
   #   2026-12-02（§105 / KI-299）：app 65 → 69（跨模态/vector 扩容后按 id 重新定位 4 条）
-  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 74 },
+  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 76 },
   @{ Name = 'test-crash';    Arg = { param($d) @(('--test-crash=' + $d)) };    Report = 'B6-test-crash.md';     Expect = 21 },
   # KI-263（2026-10-30）：崩溃**可观测性** —— 与上面那支无关（`--test-crash` 测强杀后配置不丢，
   #   被 TerminateProcess 杀的进程不走 UnhandledExceptionFilter，结构上测不到 dump）。

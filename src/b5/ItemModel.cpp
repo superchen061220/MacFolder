@@ -59,9 +59,9 @@ std::wstring PlanOwnedCopyPath(const std::wstring& ownedRoot, const std::wstring
                                const std::vector<std::wstring>& taken) {
   const std::wstring base = FileNameOf(sourcePath);
   if (base.empty()) return std::wstring();
-  const std::wstring dir = (ownedRoot.empty() || ownedRoot.back() == L'\\') ? ownedRoot
-                                                                           : ownedRoot + L"\\";
-  if (dir.empty()) return std::wstring();
+  if (ownedRoot.empty()) return {};
+  const bool hasSeparator = ownedRoot.back() == L'\\' || ownedRoot.back() == L'/';
+  const std::wstring dir = hasSeparator ? ownedRoot : ownedRoot + L"\\";
   for (int n = 0; n < 10000; ++n) {
     std::wstring name = (n == 0) ? base : (std::to_wstring(n) + L"-" + base);
     std::wstring cand = dir + name;
@@ -114,12 +114,12 @@ bool IsUnderRoot(const std::wstring& path, const std::wstring& root) {
     try {
       return ToLower(std::filesystem::path(s).lexically_normal().wstring());
     } catch (...) {
-      return ToLower(s);
+      return {};
     }
   };
   std::wstring r = norm(root);
   std::wstring p = norm(path);
-  if (r.empty()) return false;
+  if (r.empty() || p.empty()) return false;
   if (r.back() != L'\\') r += L'\\';
   if (p.size() <= r.size()) return false;
   // 必须是**组件边界**：C:\owned\a 在 C:\owned\ 之下；C:\ownedX\a 不在

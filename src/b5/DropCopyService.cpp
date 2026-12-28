@@ -35,7 +35,8 @@ struct StagedDrop {
       if (!SetFileInformationByHandle(file, FileDispositionInfo, &keep, sizeof(keep))) return false;
       deletePending = false;
     }
-    const auto prefix = path.substr(0, path.find_last_of(L"\\/") + 1);
+    const auto slash = path.find_last_of(L"\\/");
+    const auto prefix = slash == std::wstring::npos ? std::wstring{} : path.substr(0, slash + 1);
     const auto base = FileNameOf(source);
     for (int n = 1; n <= 10000; ++n) {
       if (TryRename(path)) {
@@ -231,7 +232,8 @@ std::shared_ptr<CopySink> DropCopyService::Stop(ULONGLONG deadline) {
   for (auto& t : workers_) {
     if (!t.joinable()) continue;
     CancelSynchronousIo((HANDLE)t.native_handle());
-    if (waitUntil(t, deadline + 250)) t.join();
+    const auto cancelEnd = (std::max)(deadline, GetTickCount64()) + 250;
+    if (waitUntil(t, cancelEnd)) t.join();
     else t.detach();  // 驱动未及时响应取消，只允许独立任务自行收尾
   }
   workers_.clear();

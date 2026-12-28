@@ -55,8 +55,16 @@ UINT SystemDpi() {
 
 float DpiScale(HWND hwnd) { return DpiForWindow(hwnd) / 96.0f; }
 
-int DipToPx(int dip, UINT dpi) { return (int)(((long long)dip * dpi + 48) / 96); }
-int PxToDip(int px, UINT dpi) { return (int)(((long long)px * 96 + dpi / 2) / dpi); }
+int DipToPx(int dip, UINT dpi) {
+  if (!dpi) dpi = 96;
+  return static_cast<int>((static_cast<long long>(dip) * dpi + (dip < 0 ? -48 : 48)) / 96);
+}
+
+int PxToDip(int px, UINT dpi) {
+  if (!dpi) dpi = 96;
+  const long long half = dpi / 2;
+  return static_cast<int>((static_cast<long long>(px) * 96 + (px < 0 ? -half : half)) / dpi);
+}
 
 RECT WorkAreaForPoint(POINT pt) {
   HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
@@ -79,33 +87,12 @@ RECT WorkAreaForWindow(HWND hwnd) {
   return WorkAreaForPoint(POINT{0, 0});
 }
 
-namespace {
-
-struct MonEnumCtx {
-  POINT pt;
-  std::wstring name;
-};
-
-BOOL CALLBACK MonitorEnumProc(HMONITOR mon, HDC, LPRECT, LPARAM lp) {
-  auto* ctx = reinterpret_cast<MonEnumCtx*>(lp);
+std::wstring MonitorDeviceName(POINT pt) {
+  HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
   MONITORINFOEXW mi{};
   mi.cbSize = sizeof(mi);
-  if (!GetMonitorInfoW(mon, &mi)) return TRUE;
-  POINT c{(ctx->pt.x), (ctx->pt.y)};
-  if (PtInRect(&mi.rcMonitor, c)) {
-    ctx->name = mi.szDevice;
-    return FALSE;  // 命中即停
-  }
-  return TRUE;
-}
-
-}  // namespace
-
-std::wstring MonitorDeviceName(POINT pt) {
-  MonEnumCtx ctx{pt, L""};
-  EnumDisplayMonitors(nullptr, nullptr, MonitorEnumProc, reinterpret_cast<LPARAM>(&ctx));
-  if (ctx.name.empty()) return L"\\\\.\\DISPLAY1";  // 兜底，不让 positions 键为空
-  return ctx.name;
+  if (mon && GetMonitorInfoW(mon, &mi) && mi.szDevice[0]) return mi.szDevice;
+  return L"\\\\.\\DISPLAY1";
 }
 
 std::wstring MonitorDeviceName(HWND hwnd) {

@@ -168,7 +168,9 @@ int DropTarget::ComputeInsertionIndex(POINT ptScreen) const {
 STDMETHODIMP DropTarget::DragEnter(IDataObject* data, DWORD, POINTL pt, DWORD* effect) {
   std::vector<std::wstring> paths;
   // 只接文件；不接纯文本/位图（设计 §7.9 只定义 CF_HDROP，CF_UNICODETEXT 作 URL 兜底属 B6）
-  if (!ExtractDropPaths(data, &paths)) {
+  dragAccepted_ = ExtractDropPaths(data, &paths);
+  if (!dragAccepted_) {
+    if (lastIndex_ >= 0) DragLeave();
     if (effect) *effect = DROPEFFECT_NONE;
     mf::Log::Info(L"DropTarget: DragEnter 被拒（IDataObject 里没有 CF_HDROP）");
     return S_OK;
@@ -188,6 +190,10 @@ STDMETHODIMP DropTarget::DragEnter(IDataObject* data, DWORD, POINTL pt, DWORD* e
 }
 
 STDMETHODIMP DropTarget::DragOver(DWORD, POINTL pt, DWORD* effect) {
+  if (!dragAccepted_) {
+    if (effect) *effect = DROPEFFECT_NONE;
+    return S_OK;
+  }
   const POINT sp{pt.x, pt.y};
   const int idx = ComputeInsertionIndex(sp);
   if (idx < 0) {
@@ -204,24 +210,21 @@ STDMETHODIMP DropTarget::DragOver(DWORD, POINTL pt, DWORD* effect) {
 }
 
 STDMETHODIMP DropTarget::DragLeave() {
+  dragAccepted_ = false;
   lastIndex_ = -1;
   if (host_) host_->OnDropHighlight(-1);
   return S_OK;
 }
 
 STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect) {
+  DragLeave();   // 包括取路径失败和无效落点，均结束本次拖动。
   if (effect) *effect = DROPEFFECT_NONE;   // 先置 NONE：任何一步失败都不能谎称"已接收"
   std::vector<std::wstring> paths;
   if (!ExtractDropPaths(data, &paths)) return S_OK;
 
   const POINT sp{pt.x, pt.y};
   const int idx = ComputeInsertionIndex(sp);
-  if (idx < 0) {
-    if (host_) host_->OnDropHighlight(-1);
-    return S_OK;
-  }
-  lastIndex_ = -1;
-  if (host_) host_->OnDropHighlight(-1);
+  if (idx < 0) return S_OK;
 
   const bool accepted = host_ && host_->OnDropFiles(paths, idx);
   if (effect) *effect = accepted ? DROPEFFECT_COPY : DROPEFFECT_NONE;

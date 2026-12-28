@@ -155,16 +155,21 @@ void BlurBox3(const uint8_t* src, int w, int h, int stride, int radius,
 }
 
 void Saturate(uint8_t* bgra, int w, int h, int stride, float sat) {
-  if (!bgra || sat == 1.0f) return;
+  if (!bgra || w <= 0 || h <= 0 || stride / 4 < w || !std::isfinite(sat) || sat == 1.0f) return;
+  const auto roundByte = [](float value) -> uint8_t {
+    if (value <= 0.0f) return 0;
+    if (value >= 255.0f) return 255;
+    return static_cast<uint8_t>(std::lround(value));
+  };
   for (int y = 0; y < h; ++y) {
     uint8_t* row = bgra + (size_t)y * stride;
     for (int x = 0; x < w; ++x) {
       uint8_t* p = row + x * 4;
       const float b = p[0], g = p[1], r = p[2];
       const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-      p[0] = ClampByte((int)(luma + (b - luma) * sat + 0.5f));
-      p[1] = ClampByte((int)(luma + (g - luma) * sat + 0.5f));
-      p[2] = ClampByte((int)(luma + (r - luma) * sat + 0.5f));
+      p[0] = roundByte(luma + (b - luma) * sat);
+      p[1] = roundByte(luma + (g - luma) * sat);
+      p[2] = roundByte(luma + (r - luma) * sat);
       // alpha 不动（抓帧恒 255）
     }
   }

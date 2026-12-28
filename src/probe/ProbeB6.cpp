@@ -27,7 +27,10 @@
 #include "app/Autostart.h"
 #include "app/SingleInstance.h"
 #include "app/TrayHost.h"
+#include <limits>
 #include "common/CmdLine.h"
+#include "common/Dpi.h"
+#include "common/Json.h"
 #include "common/Hotkey.h"
 #include "common/Log.h"
 #include "common/Util.h"
@@ -36,6 +39,7 @@
 #include "probe/Probes.h"
 #include "ui/FolderWindow.h"
 #include "ui/LayoutEngine.h"
+#include "ui/Material.h"
 
 namespace mf {
 namespace {
@@ -149,6 +153,16 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
   Log::Info(L"test-config 开始，输出目录: " + dir + (injectBreak ? L"（破坏模式）" : L""));
   g_table += L"# B6 test-config 判定表（KI-032 迁移 / KI-038 settings 全字段 / 原子写）\n";
   if (injectBreak) g_table += L"> 破坏模式：故意改错期望值，用于证明这套判定表会红\n";
+
+  Check(L"JSON 非有限数写为 null",
+        json::Value(std::numeric_limits<double>::quiet_NaN()).Dump() == "null" &&
+        json::Value(std::numeric_limits<double>::infinity()).Dump() == "null");
+  json::Value number;
+  Check(L"JSON 拒绝前导零和缺少数字的小数、指数",
+        !json::Parse("01", &number) && !json::Parse("-01", &number) &&
+        !json::Parse("1.", &number) && !json::Parse("1e", &number) &&
+        !json::Parse("1e+", &number) && !json::Parse("1e9999", &number) &&
+        json::Parse("-0.25E+2", &number) && !json::Parse("0", nullptr));
 
   const std::wstring sandbox = MakeSandbox(L"config");
   const std::wstring cfgPath = sandbox + L"\\folders.json";
@@ -846,6 +860,18 @@ int RunTestApp(const std::wstring& outDir, bool injectBreak) {
   Check(L"A13 拒绝功能键内的加号", !ParseHotkey(L"Ctrl+F+1").ok);
   Check(L"A13 拒绝功能键内的空格", !ParseHotkey(L"Ctrl+F 1").ok);
   Check(L"A13 拒绝功能键前导零", !ParseHotkey(L"Ctrl+F01").ok);
+  Check(L"DPI 负坐标对称取整，零 DPI 按 96 处理",
+        DipToPx(-10, 96) == -10 && DipToPx(-10, 144) == -15 && PxToDip(-15, 144) == -10 &&
+        DipToPx(-1, 144) == -2 && DipToPx(-10, 0) == -10 && PxToDip(10, 0) == 10);
+  const auto unchanged = [](int width, int stride, float sat) {
+    const std::vector<uint8_t> original{10, 80, 200, 255};
+    auto pixels = original;
+    Saturate(pixels.data(), width, 1, stride, sat);
+    return pixels == original;
+  };
+  Check(L"Saturate 对零宽、过短行距和 NaN 保持像素不变",
+        unchanged(0, 4, 0.0f) && unchanged(1, 3, 0.0f) &&
+        unchanged(1, 4, std::numeric_limits<float>::quiet_NaN()));
 
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +
              std::to_wstring(g_bad) + L"\n";

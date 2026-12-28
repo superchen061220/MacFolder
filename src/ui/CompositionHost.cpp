@@ -100,11 +100,14 @@ const std::wstring& CompositionHost::lastError() const {
 }
 
 bool CompositionHost::Init(HWND hwnd, std::wstring* err) {
-  if (!hwnd) {
-    if (err) *err = L"hwnd 为空";
+  const auto fail = [this, err](std::wstring message) {
+    Shutdown();
+    if (err) *err = message;
     return false;
-  }
-  if (!impl_) impl_ = new Impl();
+  };
+  if (!hwnd) return fail(L"hwnd 为空");
+  if (impl_) Shutdown();
+  impl_ = new Impl();
   Impl* m = impl_;
   m->hwnd = hwnd;
 
@@ -120,69 +123,29 @@ bool CompositionHost::Init(HWND hwnd, std::wstring* err) {
     hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, want, ARRAYSIZE(want),
                            D3D11_SDK_VERSION, m->d3d.GetAddressOf(), &got, m->ctx.GetAddressOf());
   }
-  if (FAILED(hr)) {
-    m->err = L"D3D11CreateDevice 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"D3D11CreateDevice 失败 hr=" + std::to_wstring((long)hr));
 
   // 2) DComp 设备
   ComPtr<IDXGIDevice> dxgi;
-  if (FAILED(m->d3d.As(&dxgi))) {
-    m->err = L"取 IDXGIDevice 失败";
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(m->d3d.As(&dxgi))) return fail(L"取 IDXGIDevice 失败");
   hr = DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(m->dcomp.GetAddressOf()));
-  if (FAILED(hr)) {
-    m->err = L"DCompositionCreateDevice 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"DCompositionCreateDevice 失败 hr=" + std::to_wstring((long)hr));
   hr = m->dcomp->CreateTargetForHwnd(hwnd, TRUE, m->target.GetAddressOf());
-  if (FAILED(hr)) {
-    m->err = L"CreateTargetForHwnd 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"CreateTargetForHwnd 失败 hr=" + std::to_wstring((long)hr));
   hr = m->dcomp->CreateVisual(m->root.GetAddressOf());
-  if (FAILED(hr)) {
-    m->err = L"CreateVisual(root) 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"CreateVisual(root) 失败 hr=" + std::to_wstring((long)hr));
   hr = m->dcomp->CreateVisual(m->contentVisual.GetAddressOf());
-  if (FAILED(hr)) {
-    m->err = L"CreateVisual(content) 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"CreateVisual(content) 失败 hr=" + std::to_wstring((long)hr));
   // 内容层暂时直接挂在 root 下；S3 会把玻璃 visual 插到它**下面**（先 AddVisual 的在下）
   hr = m->root->AddVisual(m->contentVisual.Get(), FALSE, nullptr);
-  if (FAILED(hr)) {
-    m->err = L"AddVisual 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"AddVisual 失败 hr=" + std::to_wstring((long)hr));
   hr = m->dcomp->CreateVisual(m->glassVisual.GetAddressOf());
   if (SUCCEEDED(hr)) hr = m->root->AddVisual(m->glassVisual.Get(), TRUE, nullptr);
-  if (FAILED(hr)) {
-    m->err = L"玻璃 AddVisual 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"玻璃 AddVisual 失败 hr=" + std::to_wstring((long)hr));
   hr = m->target->SetRoot(m->root.Get());
-  if (FAILED(hr)) {
-    m->err = L"SetRoot 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"SetRoot 失败 hr=" + std::to_wstring((long)hr));
   hr = m->dcomp->Commit();
-  if (FAILED(hr)) {
-    m->err = L"Commit 失败 hr=" + std::to_wstring((long)hr);
-    if (err) *err = m->err;
-    return false;
-  }
+  if (FAILED(hr)) return fail(L"Commit 失败 hr=" + std::to_wstring((long)hr));
   Log::Info(L"CompositionHost: DComp 就绪（featureLevel=" + std::to_wstring((int)got) + L"）");
   return true;
 }

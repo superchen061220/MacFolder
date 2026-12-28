@@ -73,6 +73,7 @@ class DropTarget final : public IDropTarget {
   DropHost* host_ = nullptr;
   HWND hwnd_ = nullptr;
   bool registered_ = false;
+  bool dragAccepted_ = false;
   int lastIndex_ = -1;
 };
 

@@ -54,7 +54,7 @@ UndoBackups::RestoreResult UndoBackups::Restore(const std::wstring& backup,
 
 std::wstring UndoBackups::Backup(const std::wstring& path) {
   // 备份名：<同目录>\.<文件名>.b5bak-<pid>-<seq>（同目录 ⇒ 同一卷 ⇒ 移动是改名，不需要拷贝）
-  const size_t slash = path.find_last_of(L'\\');
+  const size_t slash = path.find_last_of(L"\\/");
   const std::wstring dir = (slash == std::wstring::npos) ? std::wstring() : path.substr(0, slash + 1);
   const std::wstring leaf = (slash == std::wstring::npos) ? path : path.substr(slash + 1);
   const std::wstring bak = dir + L"." + leaf + L".b5bak-" + std::to_wstring(GetCurrentProcessId()) +
