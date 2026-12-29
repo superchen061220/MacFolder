@@ -60,7 +60,7 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
 $gates = @(
   #   2026-12-21（补充审计 X-01~X-03）：widget 319 → 324（拖动基准 + DPI 锚点 + 取消拖动释放捕获）
   @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 339 },
-  @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 233 },
+  @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 237 },
   @{ Name = 'test-layout';   Arg = { param($d) @(('--test-layout=' + $d)) };   Report = 'layout-report.txt';    Expect = 89 },
   # ---- B5（2026-10-17）验收：拖放与排序 ----
   #   2026-11-01（§95）：drop 38 → 42（跨页插入位 / 格号→下标 四条断言）

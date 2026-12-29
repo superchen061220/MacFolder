@@ -59,6 +59,56 @@ void Cases::Theme() {
           L"lum=" + std::to_wstring((int)bright) + L"（背景 235）");
     gate.Check(L"明暗自适应方向正确（暗处抬升、亮处压暗）", dark > 38.0 && bright < 216.0,
           L"dark=" + std::to_wstring((int)dark) + L" bright=" + std::to_wstring((int)bright));
+
+    // ---- 2026-12-29 晶莹水晶玻璃与色彩解析回归 ----
+    auto centerRgb = [&](uint8_t rIn, uint8_t gIn, uint8_t bIn, uint8_t outRgb[3]) -> bool {
+      const int W = 120, H = 120;
+      std::vector<uint8_t> bg((size_t)W * (size_t)H * 4, 0);
+      for (size_t i = 0; i < bg.size(); i += 4) {
+        bg[i + 0] = bIn;
+        bg[i + 1] = gIn;
+        bg[i + 2] = rIn;
+        bg[i + 3] = 255;
+      }
+      BackdropView bv;
+      bv.bgra = bg.data();
+      bv.w = W;
+      bv.h = H;
+      bv.stride = W * 4;
+      bv.screenRect = RECT{0, 0, W, H};
+      PlateSpec spec;
+      spec.w = W;
+      spec.h = H;
+      spec.panelScreen = RECT{0, 0, W, H};
+      spec.radiusPx = 24.0f;
+      spec.scale = 1.0f;
+      spec.look = look;
+      std::vector<uint8_t> out;
+      if (!ComposeGlass(bv, spec, &out) || out.size() < bg.size()) return false;
+      const uint8_t* p = out.data() + ((size_t)(H / 2) * (size_t)W + (size_t)(W / 2)) * 4;
+      outRgb[0] = p[2];
+      outRgb[1] = p[1];
+      outRgb[2] = p[0];
+      return true;
+    };
+    uint8_t midRgb[3]{};
+    const bool okMid = centerRgb(160, 160, 160, midRgb);
+    const int brDiff = std::abs((int)midRgb[2] - (int)midRgb[0]);
+    const int grDiff = std::abs((int)midRgb[1] - (int)midRgb[0]);
+    gate.Check(L"晶莹玻璃色彩：中性灰 160 无冷蓝偏色（|B-R|≤4 且 |G-R|≤4）",
+               okMid && brDiff <= 4 && grDiff <= 4,
+               L"rgb=(" + std::to_wstring(midRgb[0]) + L"," + std::to_wstring(midRgb[1]) + L"," +
+                   std::to_wstring(midRgb[2]) + L")");
+    gate.Check(L"晶莹玻璃通透度：亮背景 235 保持高通透明亮（175 < lum < 216）",
+               bright > 175.0 && bright < 216.0,
+               L"lum=" + std::to_wstring((int)bright));
+    uint8_t warmRgb[3]{};
+    const bool okWarm = centerRgb(240, 170, 90, warmRgb);
+    gate.Check(L"晶莹玻璃暖色保真：暖琥珀保持 R>G>B 且 R-B>90",
+               okWarm && warmRgb[0] > warmRgb[1] && warmRgb[1] > warmRgb[2] &&
+                   ((int)warmRgb[0] - (int)warmRgb[2]) > 90,
+               L"rgb=(" + std::to_wstring(warmRgb[0]) + L"," + std::to_wstring(warmRgb[1]) + L"," +
+                   std::to_wstring(warmRgb[2]) + L")");
   }
 
   // ================= B7b-1：主题（浅 / 深）=================
@@ -253,6 +303,18 @@ void Cases::GlassControls() {
               L"（=0 ⇒ 缓存键漏了 glassOpacity，滑块假死）");
     gate.Check(L"D77f 白纱 1.0 → 0.0 必须改像素（≥200）", dVeil >= 200,
           L"差异像素=" + std::to_wstring(dVeil) + L"（=0 ⇒ 缓存键漏了 veilStrength）");
+
+    // 2026-12-29：展开态去不透明糊底后，glassOpacity=0.68 必须保持真实半透明（中心 alpha < 220）
+    RenderInput oMid = base;
+    oMid.glassOpacity = 0.68f;
+    RenderSurface sMid;
+    const bool okMidAlpha = renderer.Render(oMid, &sMid);
+    const int cx = (lay.panel.left - lay.widget.left + lay.panel.right - lay.widget.left) / 2;
+    const int cy = (lay.panel.top - lay.widget.top + lay.panel.bottom - lay.widget.top) / 2;
+    const int midA = okMidAlpha ? sMid.AlphaAt(cx, cy) : -1;
+    gate.Check(L"晶莹玻璃真透：展开态 glassOpacity=0.68 中心保持半透明（120 < A < 220）",
+               okMidAlpha && midA > 120 && midA < 220,
+               L"alpha=" + std::to_wstring(midA));
   }
 }
 }  // namespace mf::probe::render

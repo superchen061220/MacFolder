@@ -125,7 +125,10 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
     }
     return RectF(minx, miny, maxx, maxy);
   };
-  if (in.backdrop.valid()) {
+  // 2026-12-29（晶莹水晶玻璃）：不再在玻璃贴图下方先铺一层不透明模糊背板，
+  // 否则展开态会吃掉 glassOpacity 的真实桌面透射（与收起态同口径）；仅在贴图未生成时作兜底。
+  auto drawBackdropFallback = [&]() {
+    if (!in.backdrop.valid()) return;
     const D2D1_RECT_F wr = xfRect(cr);
     const float rs = 0.5f * (std::fabs(xf._11) + std::fabs(xf._22));
     const D2D1_ROUNDED_RECT clipRR = D2D1::RoundedRect(wr, radiusPx * rs, radiusPx * rs);
@@ -138,8 +141,9 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
     if (clipGeo) {
       rt->SetTransform(D2D1::Matrix3x2F::Identity());
       DrawBackdropBitmap(rt, in.backdrop, origin, clipGeo);
+      rt->SetTransform(xf);
     }
-  }
+  };
   rt->SetTransform(xf);
   // ---- 2026-10-22 iOS 26：**整块玻璃改走逐像素合成** ----
   //   （透镜弯折 + 三通道色散 + 法线驱动的镜面环 + 贴轮廓的内阴影 + squircle 掩码）
@@ -353,6 +357,7 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
   // 旧的一套叠层（样板 specular / 染色 / 描边 / 高光 / 内阴影 / 外投影）在贴图生效时**整体跳过**。
   // 贴图路径跳过旧的两圈模拟投影描边。SetShadowMarginDip(10) 已为轮廓外的投影预留 10 DIP。
   if (!plateDrawn) {
+  drawBackdropFallback();
   auto fillShape = [&](ID2D1Brush* b) {
     if (appleLook && sqBase) {
       rt->FillGeometry(sqBase.Get(), b);

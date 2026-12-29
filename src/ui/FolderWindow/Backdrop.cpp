@@ -167,9 +167,9 @@ void FolderWindow::StartBackdropCapture(const RECT& travelScreen, bool oneShot, 
     //   展开用的是预热那张（覆盖整个行程），位置变了由**落定后**的 RefreshBackdropWhenIdle 补。
     if (anim_.running()) return;
 
-    // σ / 饱和度都来自**唯一换算点**（与 DDA 路径同一个函数，改滑块两边一起动）
+    // σ 来自唯一换算点；饱和度统一交由 GlassShader 在线性光空间单次处理（避免背板与着色器重复饱和）。
     const theme::Frost frost = theme::FrostForBlur((float)backdropBlur_);
-    desktopSvc_->Request(want, frost.blurSigmaDip, frost.saturate, dpi_);
+    desktopSvc_->Request(want, frost.blurSigmaDip, 1.0f, dpi_);
     // 请求区记账（拖动跟随的"已请求区"覆盖判定用）
     backdropWantRect_ = want;
     hasBackdropWant_ = true;

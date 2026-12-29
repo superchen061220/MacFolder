@@ -19,7 +19,8 @@ void GlassLook::ApplyStrength(float s01) {
   //     否则改了个寂寞（首轮就是这样：默认值改了、被这里盖回去，出图一点没变）。
   lens.bandDip = 18.0f + s * 8.0f;      // 0.5 → 22 DIP
   lens.peakDispDip = 10.0f + s * 5.0f;  // 0.5 → 12.5 DIP
-  lens.chroma = 0.030f + s * 0.040f;
+  // 晶莹水晶棱镜色散：略提边缘色散清晰度，0 档仍克制、默认 0.5 → 0.065
+  lens.chroma = 0.040f + s * 0.050f;
   // 折射越强，中心越"通透"一点（强透镜把注意力吸到边缘，中间压太多会脏）
   frost.blurSigmaDip = 0.80f - s * 0.40f;   // 0.5 → 0.6 DIP
 }
@@ -45,10 +46,10 @@ Frost FrostForBlur(float b01) {
   const float b = Clamp01(b01);
   Frost f;
   f.blurSigmaDip = 12.0f * b * b;
-  // 饱和：以**既有默认 1.12 为锚**（b=0.6 时逐值一致，避免顺手改了既有观感），
-  //   两端各偏 ±0.12：b=0 时不补饱和（背后是原图，补了会失真），b=1 时补 1.20（糊开要回一点色）。
-  f.saturate = 1.12f + 0.20f * (b - 0.6f);
-  f.brightness = 1.02f;
+  // 饱和（线性光空间单次提鲜，不再在背板与着色器重复饱和）：
+  //   b=0 → 1.00（原图不失真），默认 b=0.6 → 1.08，b=1.0 → 1.14（糊开后适度保鲜）。
+  f.saturate = 1.00f + 0.14f * b;
+  f.brightness = 1.00f;
   return f;
 }
 

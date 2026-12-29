@@ -91,10 +91,19 @@ void Edge(float2 p, out float dist, out float2 nrm) {
   nrm = (gl > 1e-6) ? float2(gx, gy) / gl : float2(sx, sy);
 }
 
-// 背板按屏幕坐标采样（纹理是 R8G8B8A8 装的 BGRA 数据 ⇒ 返回的 texel 是 (B,G,R)）
+// 背板按屏幕坐标采样（纹理为 R8G8B8A8_UNORM_SRGB 装 BGRA 字节序 ⇒ 硬件先解码为线性光再双线性插值，返回 (B,G,R)）
 float3 SampleRaw(float2 screenPt) {
   float2 uv = (screenPt - gBackdropOrigin) / gBackdropSize;
   return gBg.SampleLevel(gSmp, uv, 0).rgb;
+}
+
+float3 LinToSrgb3(float3 l) {
+  l = saturate(l);
+  return (l <= 0.0031308) ? (l * 12.92) : (1.055 * pow(l, 1.0 / 2.4) - 0.055);
+}
+float LinToSrgb1(float l) {
+  l = saturate(l);
+  return (l <= 0.0031308) ? (l * 12.92) : (1.055 * pow(l, 1.0 / 2.4) - 0.055);
 }
 
 float4 PSMain(VSOut i) : SV_Target {
@@ -104,7 +113,7 @@ float4 PSMain(VSOut i) : SV_Target {
   if (dist < -0.5) discard;
   float cov = saturate(dist + 0.5);
 
-  // ---- 1. 折射（**向外**采样：边缘看到的是玻璃外面被压进来的背景）----
+  // ---- 1. 折射（向外采样，线性光空间）----
   float edgeT = saturate(1.0 - dist / max(gBand, 1.0));
   float corner = nrm.x * nrm.y;
   float disp = gPeak * pow(edgeT, max(gFalloff, 0.5)) *
@@ -115,55 +124,57 @@ float4 PSMain(VSOut i) : SV_Target {
     float3 a = SampleRaw(sp + nrm * disp * gChroma);
     float3 m = SampleRaw(sp);
     float3 b = SampleRaw(sp - nrm * disp * gChroma);
-    c = float3(b.b, m.g, a.r);      // 还原成 (R,G,B)
+    // 与 CPU 同方向：R 取 +chroma（a.b）、G 取中间（m.g）、B 取 -chroma（b.r）
+    c = float3(a.b, m.g, b.r);
   } else {
     c = SampleRaw(sp).bgr;
   }
 
-  // ---- 2. 饱和 + 提亮 ----
-  float lum = dot(c, float3(0.299, 0.587, 0.114));
-  c = lerp(lum.xxx, c, gSat) * gBright;
-  float transmission = 0.54 - 0.18 * saturate(lum);
-  float chromaWeight = 0.76 + 0.52 * saturate(1.0 - 3.0 * (abs(c.r-c.g) + abs(c.g-c.b)));
-  float neutral = (1.0 - chromaWeight) * lum + (12.8 / 255.0) * (1.0 - saturate(lum));
-  float lift = 0.10 * saturate(0.67 - lum * 3.0);
-  c = (chromaWeight * c + neutral) * transmission + float3(8, 12, 26) / 255.0 + lift;
+  // ---- 2. 线性光单次 Rec.709 饱和度提鲜 + 清澈水晶透射（零冷蓝偏色）----
+  float lumLin = dot(c, float3(0.2126, 0.7152, 0.0722));
+  c = max(0.0, lerp(lumLin.xxx, c, gSat)) * gBright;
+  float sLum = LinToSrgb1(lumLin);
+  float transLin = saturate(1.0 - 0.36 * sLum * sLum);
+  float darkWeight = saturate(1.0 - sLum * 3.5);
+  float darkFloorLin = 0.018 * darkWeight * darkWeight;
+  c = c * transLin + darkFloorLin;
 
   float rad = radians(gLightAngle);
   float2 L = float2(cos(rad), sin(rad));
   float vT = i.uv.y;
   float tintA = lerp(gTintTop, gTintBottom, vT);
   float wide = max(1.0, gBand * 1.5);
-  // 弧形环境反射。坐标随玻璃尺寸变化，展开时反射带随曲面展开。
+  // 弧形水晶表面反光与中性白纱（纯白混合）
   float u = i.uv.x;
   float arc = vT + 0.42f * u - 0.22f * u * u;
   float sky = saturate(1.0f - arc * 1.65f);
-  float strip = saturate(1.0f - abs(arc - 0.29f) * 5.5f);
+  float strip = saturate(1.0f - abs(arc - 0.28f) * 6.5f);
   float pool = saturate((vT + 0.48f * u - 0.86f) * 1.65f);
   float reflection = gGlowStrength *
-                           (1.85f * sky * sky + 0.55f * strip * strip + 0.95f * pool * pool);
-  float veil = 0.35 * tintA + 0.31 * reflection;
-  c = lerp(c, float3(209, 232, 255) / 255.0, veil);
+                     (1.45f * sky * sky + 0.72f * strip * strip + 0.85f * pool * pool);
+  float veil = saturate(0.45 * tintA + 0.20 * reflection);
+  c = lerp(c, float3(1.0, 1.0, 1.0), veil);
 
-  // 透镜内缘：压暗一圈窄槽，让反射与折射在浅色背景上也有分界。
+  // 轻盈透镜内缘层次
   float d = dist / gRimPx;
   float facing = dot(nrm, L);
   float back = saturate(-facing);
-  float groove = saturate(1.0f - abs(d - 1.55f) * 0.72f);
+  float groove = saturate(1.0f - abs(d - 1.55f) * 0.78f);
   float shadow = saturate(1.0f - dist / max(gShadowH, 1.0));
-  float keep = 1.0f - gShadowA *
-                     (1.28f * groove * groove + shadow * shadow * (0.22f + 0.70f * back));
+  float keep = 1.0f - (0.72f * gShadowA) *
+               (1.05f * groove * groove + shadow * shadow * (0.18f + 0.58f * back));
   c *= keep;
 
-  // 宽而淡的天光和对侧聚光分离，避免四边同亮的描边感。
+  // 菲涅尔掠射清辉 + 迎光天光 + 对角焦散反弹（纯白水晶光泽）
   float skyEdge = saturate(1.0f - dist / max(gGlowW, 1.0));
   float lower = saturate(1.0f - (gSize.y - p.y) / max(gBounceH, 1.0));
-  float focus = saturate(1.0f - abs(d - 3.1f) * 0.34f);
+  float focus = saturate(1.0f - abs(d - 3.0f) * 0.36f);
   float graze = saturate(1.0f - dist / wide);
-  float scatter = 0.22 * graze * graze * (0.28f + 0.72f * facing * facing)
-                      + gGlowStrength * skyEdge * skyEdge * saturate(facing)
-                      + gBounceStrength * (0.45f * lower * lower + 1.35f * focus * focus * back * back);
-  c = lerp(c, float3(186, 226, 255) / 255.0, 0.36 * scatter);
+  float scatter = saturate(0.32f * (
+      0.22f * graze * graze * (0.24f + 0.76f * facing * facing)
+      + gGlowStrength * 1.25f * skyEdge * skyEdge * saturate(facing)
+      + gBounceStrength * (0.50f * lower * lower + 1.45f * focus * focus * back * back)));
+  c = lerp(c, float3(1.0, 1.0, 1.0), scatter);
 
   float ndl = saturate(facing);
   float dir = gRimAmbient + (1.0 - gRimAmbient) * pow(ndl, 1.6);
@@ -171,16 +182,17 @@ float4 PSMain(VSOut i) : SV_Target {
                  * (1.0 - smoothstep(gRimPx * 0.45, gRimPx * 1.70, dist));
   float catchEdge = 1.0 - smoothstep(0.0, gRimPx * 0.9, abs(dist));
 
-  float returnLight = gRimStrength * back * back * (0.065 + 0.035 * back * back);
+  float returnLight = gRimStrength * back * back * (0.075 + 0.045 * back * back);
   float amp = lerp(gRimFloor, gRimStrength, dir);
-  float sheen = 0.12 * amp + nrm.y * nrm.y * (0.15 + 0.17 * amp + returnLight);
-  float rimA = saturate(sheen * bandMask + 0.045 * catchEdge);
-  c = lerp(c, float3(176, 211, 255) / 255.0, rimA);
+  float topWeight = (nrm.y < 0.0) ? 1.0 : 0.58;
+  float sheen = 0.16 * amp + nrm.y * nrm.y * topWeight * (0.18 + 0.24 * amp) + returnLight;
+  float rimA = saturate(sheen * bandMask + 0.068 * catchEdge * (0.45 + 0.55 * dir));
+  c = lerp(c, float3(1.0, 1.0, 1.0), rimA);
 
-  // ---- 8. 输出（预乘；边光抬 alpha）----
-  //   gPad.x：0 = R8G8B8A8 重解释 BGRA 字节序（回读/探针），1 = 真 B8G8R8A8 RT（DComp surface）
+  // ---- 8. 线性光 → sRGB 输出（预乘；边光抬 alpha）----
   float alpha = cov * (gBaseAlpha + (1.0 - gBaseAlpha) * rimA);
-  float3 rgb = (gPad.x < 0.5) ? saturate(c).bgr : saturate(c);
+  float3 srgb = LinToSrgb3(c);
+  float3 rgb = (gPad.x < 0.5) ? srgb.bgr : srgb;
   return float4(rgb * alpha, alpha);
 }
 )HLSL";
@@ -295,7 +307,7 @@ bool GpuGlass::Impl::EnsureBackdrop(int w, int h) {
   d.Height = (UINT)h;
   d.MipLevels = 1;
   d.ArraySize = 1;
-  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;   // 装的是 BGRA 字节序 ⇒ 见 SampleRaw 注释
+  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;   // BGRA 字节序，硬件先解码线性光再双线性插值
   d.SampleDesc.Count = 1;
   d.Usage = D3D11_USAGE_DYNAMIC;
   d.BindFlags = D3D11_BIND_SHADER_RESOURCE;

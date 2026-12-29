@@ -19,10 +19,10 @@
 
 | 构建 | SHA-256 | 探针行为验证 |
 |---|---|---|
-| Release（`build`） | `D1B6317596A2BF402770D45DB026AA42BB3717BFD1C6DFBFF6DCDAE1C5822071` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
-| slim（`build-slim`） | `C36EF01B8D8743CD6C08DC2E14E54AA2875255094708D6F43BC1A0E5453EB602` | 拒绝探针，按预期退出 2 |
+| Release（临时验证构建，桌面实例占用 `build\bin\MacFolder.exe`） | `787B527DB97D7F5C06E848346793868DEA85D47C571F7E686EAA1E015580CE93` | 含探针，晶莹玻璃相关 6 支正例 + 1 支破坏组 + `probe-gpu-glass` 全绿 |
+| slim（`build-slim`） | `76D5F4D789D8F6892108FF1C88D13744767416128175B1453E924FD0AD9DD38D` | 拒绝探针，按预期退出 2 |
 
-- **全量门禁（Batch 14 · `batch14-full`）**：13 支正例共 **1,169 项 ALL GREEN**（`test-widget` 339/0、`test-render` 233/0、`test-layout` 89/0、`b5-test-drop` 81/0、`b5-test-undo` 62/0、`test-config` 79/0、`test-app` 78/0、`test-crash` 21/0、`test-crashdump` 6/0、`test-settings` 104/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组均如期报红；另 `tools/recheck/test-uninstall.ps1` 5/5 PASS；日志见 [ANIM-scale-gate-batch14-full-20261229-1414.log](evidence/ANIM-scale-gate-batch14-full-20261229-1414.log)。Batch 14 全部 6 项修复均完成门禁 0 负向证明并通过 GPT 二次复审。
+- **本轮验证（晶莹水晶玻璃优化）**：`test-render` 237/0（+4 条色彩/通透/真透断言）、`test-material` 39/0、`test-layout` 89/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0、`probe-glass-snapshot-break` 4/1（仅 `GS-03` 报红）、`probe-gpu-glass` exit 0；13 支正例累计期望计数同步至 **1,173 项**（`run-gate.ps1` `test-render` 233→237）。Batch 14 全量 1,169 项日志保留于 [ANIM-scale-gate-batch14-full-20261229-1414.log](evidence/ANIM-scale-gate-batch14-full-20261229-1414.log)。
 - **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；按 D78 仍需静置完成正式 300s 基准）。
 
 ---
@@ -134,6 +134,11 @@ DPI 换算对负坐标对称取整，零 DPI 按 96 处理。设备名与工作�
 - **`B14-04`（P2 · 设置窗 D2D 画刷创建失败兜底与有界重绘）**：`SettingsWindow.cpp` 检查 `CreateDCRenderTarget` / `CreateSolidColorBrush` / `BindDC` 返回值，失败时清理 `brush`/`rt` 并调度有界重绘定时器（`kPaintRetryTimerId`，最多重试 2 次），恢复后自动取消。
 - **`B14-05`（P3 · 滑块标签不误入拖动与拖动仅预览）**：`SettingsWindow.cpp` 的 `BeginSliderDrag()` 校验轨道左界 `IsSliderTrackX`，避免点击左侧标签将小数四舍五入落盘，并修正 `WM_MOUSEMOVE` 为 `commit=false` 仅预览、松手提交一次。
 - **`B14-06`（P3 · 重复录制相同热键退出录制态重绘）**：`SettingsWindow::CommitRecordedHotkey()` 在录制到相同热键且未落盘时仍调用 `Paint()` 退出“按键…/取消”界面；`ProbeSettings.cpp` 覆盖 B14-04/05/06 新增 3 条断言（`test-settings` 101→104）。
+
+### UI 晶莹水晶玻璃与色彩解析优化（2026-12-29）
+
+- **线性光色彩解析与零偏色**：`GlassShader.cpp` 引入 IEC 61966-2-1 sRGB↔线性光查找表（循环外预解码无背板基底，零每像素 `pow`），`GpuGlass.cpp` 背板纹理改 `R8G8B8A8_UNORM_SRGB` 硬件线性插值并修正色散通道序与 CPU 一致；去除 `FolderWindow/Backdrop.cpp` 重复饱和，统一 Rec.709 线性域单次柔和提鲜并移除 `chromaWeight` 彩度压扁与 `+(8,12,26)` 冷蓝偏色。
+- **高通透水晶曲线与纯白光学高光**：亮部透射显著提升（输入 235 中心亮度 ~96 → 203，`<216` 保持白字描边高可读性；输入 160 中性灰 `rgb=(153,153,153)` 零色偏；暖琥珀保真），白纱/弧形反光/菲涅尔/镜面环全部改为纯净中性白；`PanelContainer.cpp` 展开态绘制玻璃贴图时不再铺不透明糊底，恢复 `glassOpacity` 真实桌面透射。`ProbeRender/Theme.cpp` 新增 4 条回归断言（`test-render` 233→237）。设计见 [2026-12-29-crystal-glass-design.md](superpowers/specs/2026-12-29-crystal-glass-design.md)。
 
 ### 2.2 2026-12-25 复核前已解决的历史项（简表留档）
 
