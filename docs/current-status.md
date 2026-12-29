@@ -1,7 +1,7 @@
 # MacFolder 当前审查报告与状态（2026-12-29）
 
 > **本文定位**：当前唯一的未决问题与验收待办总清单。历史审查/审计报告保留当时现场与复现过程；**所有已验证修复的条目已移出 §1 归入 §2**，不再混在待办中。
-> **最新验证基线**：Batch 4–13，涵盖 CI 双模式校验、崩溃时尝试刷出日志、REV-14/15/16/18 架构维护、Batch 7–11 边界修复、2026-12-29 审查发现 `R261229-01..06`（Batch 12）及 Batch 13 审计发现 `B13-01..06` 全部闭环。最新双构建 `/W4` 零警告。
+> **最新验证基线**：Batch 4–14，涵盖 CI 双模式校验、崩溃时尝试刷出日志、REV-14/15/16/18 架构维护、Batch 7–11 边界修复、2026-12-29 审查发现 `R261229-01..06`（Batch 12）、Batch 13 审计发现 `B13-01..06` 及 Batch 14 审计发现 `B14-01..06` 全部闭环。最新双构建 `/W4` 零警告。
 
 ## 0. 结论速览（2026-12-29 清点后）
 
@@ -19,10 +19,10 @@
 
 | 构建 | SHA-256 | 探针行为验证 |
 |---|---|---|
-| Release（`build`） | `E0C3A8077447EBC2893C290A73E7C5C4CBB31149C3BF2DA813FE463FBB41BC0C` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
-| slim（`build-slim`） | `8EDB4C448E5B5BE5BC6E9DCFBD4CAEEB798DF4174B6676F04BFFCB4B97B911E5` | 拒绝探针，按预期退出 2 |
+| Release（`build`） | `D1B6317596A2BF402770D45DB026AA42BB3717BFD1C6DFBFF6DCDAE1C5822071` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
+| slim（`build-slim`） | `C36EF01B8D8743CD6C08DC2E14E54AA2875255094708D6F43BC1A0E5453EB602` | 拒绝探针，按预期退出 2 |
 
-- **全量门禁（Batch 13 · `batch13-full`）**：13 支正例共 **1,164 项 ALL GREEN**（`test-widget` 339/0、`test-render` 233/0、`test-layout` 89/0、`b5-test-drop` 81/0、`b5-test-undo` 62/0、`test-config` 79/0、`test-app` 76/0、`test-crash` 21/0、`test-crashdump` 6/0、`test-settings` 101/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组（`b5-test-drop-break`、`b5-test-undo-break`、`probe-glass-snapshot-break`）均如期报红；日志见 [ANIM-scale-gate-batch13-full-20261229-1400.log](evidence/ANIM-scale-gate-batch13-full-20261229-1400.log)。Batch 13 新增 16 条回归断言（含 GPT 二次审查补强的 4 条）均已覆盖并在门禁 0 负向证明中确认能捕获旧行为。
+- **全量门禁（Batch 14 · `batch14-full`）**：13 支正例共 **1,169 项 ALL GREEN**（`test-widget` 339/0、`test-render` 233/0、`test-layout` 89/0、`b5-test-drop` 81/0、`b5-test-undo` 62/0、`test-config` 79/0、`test-app` 78/0、`test-crash` 21/0、`test-crashdump` 6/0、`test-settings` 104/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组均如期报红；另 `tools/recheck/test-uninstall.ps1` 5/5 PASS；日志见 [ANIM-scale-gate-batch14-full-20261229-1414.log](evidence/ANIM-scale-gate-batch14-full-20261229-1414.log)。Batch 14 全部 6 项修复均完成门禁 0 负向证明并通过 GPT 二次复审。
 - **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；按 D78 仍需静置完成正式 300s 基准）。
 
 ---
@@ -125,6 +125,15 @@ DPI 换算对负坐标对称取整，零 DPI 按 96 处理。设备名与工作�
 - **`B13-04`（P1 · 拖出面板接入 `StartDragOut`）**：`Messages.cpp` 的 `WM_MOUSEMOVE` 经 `HandoffInternalDragToDragOut()` 在越过拖动阈值且指针离开当前展开面板时结束内部拖动并经 `StartDragOutByIndex()` 按稳定 `itemId` 发起 OLE 拖出（支持跨页拖动且不干扰直接调用 `UpdateInternalDrag()` 的排序单测），返回后 `SyncCapture()` 恢复捕获；`ProbeB5/DropCopy.cpp` 新增 2 条断言。
 - **`B13-05`（P1 · 拖动/点击稳定 `itemId` 校验）**：`InternalDrag` 记录稳定 `fromItemId`；松手单击与 `CommitInternalDrag()` 均核对/重解 `itemId`，防止期间 `Undo()` 改模型导致误启动或误排其他条目；`ProbeB5/DropCopy.cpp` 新增 2 条断言。
 - **`B13-06`（P2 · 生长动画期排队点击需同页同项松手确认）**：`FolderWindow` 新增 `pendingLaunchReleased_`、`pendingLaunchPage_`、`pendingLaunchItemId_` 校验，终帧仅在已同格松手时兑现，按住跨越终帧后移开、翻页或 `Undo` 改模型均取消启动、同格同项松手仅启动一次；`ProbeWidget/InteractionAndFeedback.cpp` 新增 4 条断言（`test-widget` 335→339），`ProbeB5/DropCopy.cpp` 新增 1 条模型变化断言（`b5-test-drop` 76→81）。
+
+### Batch 14 深度审计修复（2026-12-29，关闭 `B14-01..06`）
+
+- **`B14-01`（P1 · 卸载清单化与防误删）**：`tools/uninstall.ps1` 校验 `MacFolder.exe` 为真实文件（`-PathType Leaf`）后仅删除 MacFolder 安装清单文件（`MacFolder.exe` / `.previous` / `LICENSE` / `README.md` / `uninstall.ps1`）及指向本目标的开始菜单快捷方式，仅在目录已空时移除目录本身，绝不递归删除目录内其他用户文件或子目录。
+- **`B14-02`（P2 · 卸载目标进程与自启项隔离）**：`tools/uninstall.ps1` 按完整可执行路径筛选目标进程并经 `GetNamedPipeServerProcessId` 校验管道归属后再发 `quit`/停止，自启项（含 `MacFolder` 与 `MacFolder.Selftest`）同样校验路径匹配后再删；新增 `tools/recheck/test-uninstall.ps1` 5/5 通过。
+- **`B14-03`（P2 · 本地 `.lnk` 网络目标/图标保护）**：`IconService.cpp` 解析 `.lnk` 后校验 `si.target` 与 `si.iconPath`，任一为网络路径时直接跳过同步属性查询与外壳提图，避免 UI 线程阻塞；`ProbeB6.cpp` 新增 2 条断言（`test-app` 76→78）。
+- **`B14-04`（P2 · 设置窗 D2D 画刷创建失败兜底与有界重绘）**：`SettingsWindow.cpp` 检查 `CreateDCRenderTarget` / `CreateSolidColorBrush` / `BindDC` 返回值，失败时清理 `brush`/`rt` 并调度有界重绘定时器（`kPaintRetryTimerId`，最多重试 2 次），恢复后自动取消。
+- **`B14-05`（P3 · 滑块标签不误入拖动与拖动仅预览）**：`SettingsWindow.cpp` 的 `BeginSliderDrag()` 校验轨道左界 `IsSliderTrackX`，避免点击左侧标签将小数四舍五入落盘，并修正 `WM_MOUSEMOVE` 为 `commit=false` 仅预览、松手提交一次。
+- **`B14-06`（P3 · 重复录制相同热键退出录制态重绘）**：`SettingsWindow::CommitRecordedHotkey()` 在录制到相同热键且未落盘时仍调用 `Paint()` 退出“按键…/取消”界面；`ProbeSettings.cpp` 覆盖 B14-04/05/06 新增 3 条断言（`test-settings` 101→104）。
 
 ### 2.2 2026-12-25 复核前已解决的历史项（简表留档）
 

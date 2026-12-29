@@ -18,6 +18,7 @@
 // 退出码：0 = 全过；2 = 有 FAIL。`--*-break` 为门禁 0 的故意破坏（证明夹具真的会红）。
 
 #include <windows.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -33,6 +34,7 @@
 #include "common/Json.h"
 #include "common/Hotkey.h"
 #include "common/Log.h"
+#include "shell/IconService.h"
 #include "common/Util.h"
 #include "config/ConfigStore.h"
 #include "probe/ProbeGate.h"
@@ -923,6 +925,48 @@ int RunTestApp(const std::wstring& outDir, bool injectBreak) {
   Check(L"Saturate 对零宽、过短行距和 NaN 保持像素不变",
         unchanged(0, 4, 0.0f) && unchanged(1, 3, 0.0f) &&
         unchanged(1, 4, std::numeric_limits<float>::quiet_NaN()));
+
+  // B14-03：本地 .lnk 指向离线 UNC 共享（目标或图标路径）必须跳过同步属性查询与提图
+  {
+    const std::wstring sb = MakeSandbox(L"b14-icon-net");
+    auto createLnk = [](const std::wstring& lnkPath, const wchar_t* target, const wchar_t* icon) {
+      IShellLinkW* sl = nullptr;
+      HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                    IID_PPV_ARGS(&sl));
+      if (FAILED(hr) || !sl) return false;
+      bool ok = SUCCEEDED(sl->SetPath(target));
+      if (ok && icon && icon[0]) ok = SUCCEEDED(sl->SetIconLocation(icon, 0));
+      IPersistFile* pf = nullptr;
+      if (ok && SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && pf) {
+        ok = SUCCEEDED(pf->Save(lnkPath.c_str(), TRUE));
+        pf->Release();
+      } else {
+        ok = false;
+      }
+      sl->Release();
+      return ok;
+    };
+
+    const std::wstring netTargetLnk = sb + L"\\net-target.lnk";
+    const std::wstring netIconLnk = sb + L"\\net-icon.lnk";
+    const bool mk1 = createLnk(netTargetLnk, L"\\\\192.0.2.1\\offline\\app.exe", nullptr);
+    const bool mk2 = createLnk(netIconLnk, L"C:\\Windows\\System32\\notepad.exe",
+                               L"\\\\192.0.2.1\\offline\\app.ico");
+    IconService icons(sb + L"\\cache");
+    IconService::ResetNetworkAttrQueriesForTest();
+    const IconResult r1 = mk1 ? icons.GetPng(netTargetLnk, 64) : IconResult{};
+    const int q1 = IconService::NetworkAttrQueriesForTest();
+    Check(L"B14-03 本地 .lnk 指向网络目标时跳过同步属性查询与提图",
+          mk1 && !r1.ok && r1.pngPath.empty() && q1 == 0,
+          L"mk=" + std::to_wstring((int)mk1) + L" q=" + std::to_wstring(q1));
+
+    IconService::ResetNetworkAttrQueriesForTest();
+    const IconResult r2 = mk2 ? icons.GetPng(netIconLnk, 64) : IconResult{};
+    const int q2 = IconService::NetworkAttrQueriesForTest();
+    Check(L"B14-03 本地 .lnk 图标指向网络路径时跳过同步提图",
+          mk2 && !r2.ok && r2.pngPath.empty() && q2 == 0,
+          L"mk=" + std::to_wstring((int)mk2) + L" q=" + std::to_wstring(q2));
+  }
 
   g_table += L"\n# 汇总: checks=" + std::to_wstring(g_checks) + L" fail=" +
              std::to_wstring(g_bad) + L"\n";

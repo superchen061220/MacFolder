@@ -35,6 +35,11 @@ class IconService {
   static std::wstring CacheKey(const std::wstring& path, int dim, long long srcMtime, long long srcSize,
                                long long lnkTargetMtime);
 
+#ifdef MF_WITH_PROBES
+  static void ResetNetworkAttrQueriesForTest();
+  static int NetworkAttrQueriesForTest();
+#endif
+
  private:
   std::wstring cacheDir_;
 };

@@ -119,6 +119,7 @@ class SettingsWindow {
   bool SetValue(int row, int value, bool commit = true, bool force = false);  // 越界收窄；返回是否真的改变
   // 热键：产品"录制"按钮与夹具共用同一条解析/落盘路径（解析失败返回 false，原值不变）
   bool SetHotkeyText(const std::wstring& text);
+  bool CommitRecordedHotkey(const std::wstring& text);
   bool recordingHotkey() const { return recording_; }
   // 行内可点的"子控件"命中（px 客户坐标）：返回 0=行本身（分段/开关/滑块轨道）、
   //   1=行尾按钮（录制 / 打开目录）。滑块按 x 直接换算。
@@ -146,12 +147,24 @@ class SettingsWindow {
   //   ⚠ 不给它们加 `ForTest` 后缀：那是产品逻辑，不是测试专用的假实现（KI-273 的纪律）。
   void BeginSliderDrag(int row, int xClient);
   void EndSliderDrag();
+  static constexpr UINT_PTR kPaintRetryTimerId = 0x5352;
+#ifdef MF_WITH_PROBES
+  void InjectBrushCreateFailOnceForTest() { injectBrushFailOnce_ = true; }
+  void ResetRenderTargetForTest();
+  void PaintForTest() { Paint(); }
+  bool hasRenderTargetForTest() const;
+  bool paintRetryScheduledForTest() const { return paintRetryScheduled_; }
+  int paintCountForTest() const { return paintCount_; }
+#endif
 
  private:
   void Layout();
   void Paint();
+  void SchedulePaintRetry();
+  void CancelPaintRetry();
   void UpdateLayered();
   bool HitRow(POINT ptClient, int* row) const;
+  bool IsSliderTrackX(int row, int xClient) const;
   void ActivateRow(int row, int subX, bool commit = true);
   std::wstring SegmentText(int row) const;
   bool SetSegmentIndex(int row, int idx, bool commit = true);
@@ -177,6 +190,13 @@ class SettingsWindow {
   int focusRow_ = 0;
   int changedCount_ = 0;
   bool recording_ = false;   // 热键"录制"中：下一次按键被捕获（Esc 取消）
+  static constexpr int kMaxPaintRetries = 2;
+  int paintRetryRemaining_ = kMaxPaintRetries;
+  bool paintRetryScheduled_ = false;
+#ifdef MF_WITH_PROBES
+  bool injectBrushFailOnce_ = false;
+  int paintCount_ = 0;
+#endif
   // X-05：上次**成功落盘**的 settings 快照。Create 时初始化，每次提交成功后刷新；
   //   落盘失败时用它回滚内存值（面板显示与磁盘保持一致）。
   Settings committed_{};

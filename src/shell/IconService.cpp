@@ -40,7 +40,14 @@ std::wstring Sha1Lite(const std::wstring& s) {
   return buf;
 }
 
+#ifdef MF_WITH_PROBES
+std::atomic<int> g_networkAttrQueries{0};
+#endif
+
 long long FileMtime(const std::wstring& path) {
+#ifdef MF_WITH_PROBES
+  if (PathIsNetworkPathW(path.c_str())) ++g_networkAttrQueries;
+#endif
   WIN32_FILE_ATTRIBUTE_DATA fa{};
   if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa)) return 0;
   ULARGE_INTEGER u{fa.ftLastWriteTime.dwLowDateTime, fa.ftLastWriteTime.dwHighDateTime};
@@ -174,6 +181,11 @@ std::wstring IconService::CacheKey(const std::wstring& path, int dim, long long 
                   std::to_wstring(srcSize) + L"|" + std::to_wstring(lnkTargetMtime));
 }
 
+#ifdef MF_WITH_PROBES
+void IconService::ResetNetworkAttrQueriesForTest() { g_networkAttrQueries.store(0); }
+int IconService::NetworkAttrQueriesForTest() { return g_networkAttrQueries.load(); }
+#endif
+
 IconResult IconService::GetPng(const std::wstring& path, int dim) {
   IconResult r;
   double t0 = NowMs();
@@ -188,9 +200,16 @@ IconResult IconService::GetPng(const std::wstring& path, int dim) {
 
   // 设计-v4 §7.2 的键式：路径 + mtime + size + 目标 .lnk 的 mtime。
   // KI-066：原实现只有"路径 + dim + 自身 mtime"，目标换图标不会失效。
+  // B14-03：本地 .lnk 若指向网络目标或网络图标路径，同样跳过同步属性查询与提图，避免阻塞 UI 线程。
   long long lnkTargetMtime = 0;
   if (EndsWithNoCase(path, L".lnk")) {
     ShortcutInfo si = ShortcutService{}.Parse(path);
+    if ((!si.target.empty() && PathIsNetworkPathW(si.target.c_str())) ||
+        (!si.iconPath.empty() && PathIsNetworkPathW(si.iconPath.c_str()))) {
+      r.ms = NowMs() - t0;
+      Log::Warn(L"IconService: 跳过指向网络路径的快捷方式图标提取（避免 UI 阻塞）: " + path);
+      return r;
+    }
     if (!si.target.empty()) lnkTargetMtime = FileMtime(si.target);
   }
   std::wstring key = CacheKey(path, dim, FileMtime(path), FileSize(path), lnkTargetMtime);

@@ -78,7 +78,7 @@ $gates = @(
   #   2026-11-01（§98.7/§98.10）：app 57 → 64（热键严格解析 3 + 命令行分词 3 + 图标资源 1，A13 段）
   #   2026-11-30（§101 / KI-291）：app 64 → 65（单实例服务管道可创建）
   #   2026-12-02（§105 / KI-299）：app 65 → 69（跨模态/vector 扩容后按 id 重新定位 4 条）
-  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 76 },
+  @{ Name = 'test-app';      Arg = { param($d) @(('--test-app=' + $d)) };      Report = 'B6-test-app.md';       Expect = 78 },
   @{ Name = 'test-crash';    Arg = { param($d) @(('--test-crash=' + $d)) };    Report = 'B6-test-crash.md';     Expect = 21 },
   # KI-263（2026-10-30）：崩溃**可观测性** —— 与上面那支无关（`--test-crash` 测强杀后配置不丢，
   #   被 TerminateProcess 杀的进程不走 UnhandledExceptionFilter，结构上测不到 dump）。
@@ -92,7 +92,7 @@ $gates = @(
   #     三条回滚 + 面板读数一致 + 后续成功落盘不得把失败值带进磁盘）。
   #   N-07：滑块拖动时跨行、键盘和热键提交独立，失败可回滚
   #   REV-06：失焦保护窗新增 2 条回归断言
-  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 101 },
+  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 104 },
   # ---- B7a（2026-10-22）：CPU 材质链 · 抓帧服务 ----
   @{ Name = 'test-material'; Arg = { param($d) @(('--test-material=' + $d)) }; Report = 'B7a2-test-material.md'; Expect = 39 },
   @{ Name = 'test-capture';  Arg = { param($d) @(('--test-capture=' + $d)) };  Report = 'B7a1-test-capture.md';  Expect = 34 },

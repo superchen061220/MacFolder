@@ -607,6 +607,71 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
           asWin.ValueOf(SettingsWindow::kRowAutostart) == 0);
   }
 
+  // ---- ③ 后半之七：Batch 14（B14-04 画刷失败兜底 / B14-05 滑块标签不误拖 / B14-06 同热键重绘）----
+  {
+    // B14-04：CreateSolidColorBrush 失败不崩溃，清理 RT/画刷并安排有界重绘重试，定时器触发后自动重建
+    win.ResetRenderTargetForTest();
+    win.InjectBrushCreateFailOnceForTest();
+    const int p0 = win.paintCountForTest();
+    win.PaintForTest();
+    const bool safeOnFail = !win.hasRenderTargetForTest() &&
+                            win.paintRetryScheduledForTest() &&
+                            win.paintCountForTest() == p0;
+    SendMessageW(win.hwnd(), WM_TIMER, SettingsWindow::kPaintRetryTimerId, 0);
+    const bool recovered = win.hasRenderTargetForTest() &&
+                           !win.paintRetryScheduledForTest() &&
+                           win.paintCountForTest() == p0 + 1;
+    Check(L"B14-04 D2D 画刷创建失败不崩溃且定时器有界重绘自动重建", safeOnFail && recovered,
+          L"safe=" + std::to_wstring((int)safeOnFail) + L" recovered=" +
+              std::to_wstring((int)recovered));
+
+    // B14-05：点击滑块左侧标签区不得进入拖动、不得将小数四舍五入落盘；
+    //         拖动滑块轨道时 WM_MOUSEMOVE 实时更新预览值但不落盘、松手才提交一次且提交值一致
+    const double savedGlass = store.cfg.settings.glassStrength;
+    store.cfg.settings.glassStrength = 0.456;
+    const RECT gr = win.rowRectForTest(SettingsWindow::kRowGlass);
+    const LPARAM labelPt = MAKELPARAM(gr.left + 8, (gr.top + gr.bottom) / 2);
+    const int chBeforeLabel = changed;
+    SendMessageW(win.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, labelPt);
+    SendMessageW(win.hwnd(), WM_LBUTTONUP, 0, labelPt);
+    const bool labelUntouched =
+        store.cfg.settings.glassStrength == 0.456 && changed == chBeforeLabel;
+
+    const LPARAM trackStart = MAKELPARAM(gr.right - 20, (gr.top + gr.bottom) / 2);
+    const LPARAM trackMove = MAKELPARAM(gr.right - 60, (gr.top + gr.bottom) / 2);
+    const int chBeforeDrag = changed;
+    SendMessageW(win.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, trackStart);
+    const int valAfterDown = win.ValueOf(SettingsWindow::kRowGlass);
+    SendMessageW(win.hwnd(), WM_MOUSEMOVE, MK_LBUTTON, trackMove);
+    const int valAfterMove = win.ValueOf(SettingsWindow::kRowGlass);
+    const bool previewOnly = (changed == chBeforeDrag) && (valAfterMove < valAfterDown);
+    SendMessageW(win.hwnd(), WM_LBUTTONUP, 0, trackMove);
+    const bool committedOnce =
+        (changed == chBeforeDrag + 1) && (win.ValueOf(SettingsWindow::kRowGlass) == valAfterMove) &&
+        (std::fabs(store.cfg.settings.glassStrength - valAfterMove / 100.0) < 1e-6);
+    store.cfg.settings.glassStrength = savedGlass;
+    store.SaveAtomic(&err);
+    Check(L"B14-05 点击滑块标签不改小数不落盘，真拖动预览改值且松手提交一次",
+          labelUntouched && previewOnly && committedOnce,
+          L"label=" + std::to_wstring((int)labelUntouched) + L" down=" +
+              std::to_wstring(valAfterDown) + L" move=" + std::to_wstring(valAfterMove) +
+              L" commit=" + std::to_wstring((int)committedOnce));
+
+    // B14-06：重复录制与当前相同的热键后必须退出录制态并触发重绘，且不重复落盘
+    const RECT hr = win.rowRectForTest(SettingsWindow::kRowHotkey);
+    win.ClickAt(POINT{hr.right - 6, (hr.top + hr.bottom) / 2});
+    const bool enteredRec = win.recordingHotkey();
+    const int pBeforeRec = win.paintCountForTest();
+    const int chBeforeRec = changed;
+    const bool sameApplied = win.CommitRecordedHotkey(store.cfg.settings.hotkey);
+    Check(L"B14-06 重复录制相同热键退出录制态并重绘且不重复落盘",
+          enteredRec && !sameApplied && !win.recordingHotkey() &&
+          win.paintCountForTest() > pBeforeRec && changed == chBeforeRec,
+          L"entered=" + std::to_wstring((int)enteredRec) + L" rec=" +
+              std::to_wstring((int)win.recordingHotkey()) + L" paints=" +
+              std::to_wstring(win.paintCountForTest() - pBeforeRec));
+  }
+
   // ---- ② 后半：重启保持（重新 Load 同一份文件）----
   {
     ConfigStore re;

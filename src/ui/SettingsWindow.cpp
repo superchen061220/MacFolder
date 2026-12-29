@@ -344,6 +344,8 @@ void SettingsWindow::ShowAt(const RECT& anchor, const RECT& work, UINT dpi) {
   shownAt_ = GetTickCount64();
   visible_ = true;
   recording_ = false;
+  paintRetryRemaining_ = kMaxPaintRetries;
+  CancelPaintRetry();
   Paint();
   SetForegroundWindow(hwnd_);
   if (GetForegroundWindow() == hwnd_) {
@@ -365,6 +367,7 @@ void SettingsWindow::Hide() {
   //   `WM_LBUTTONUP` 不再送回本窗口 ⇒ `EndSliderDrag()` 永不执行 ⇒ `draggingRow_` 永久 ≥0。
   //   下次打开面板时 `WM_MOUSEMOVE` 只看 `draggingRow_ >= 0`，鼠标一划过那行就改写设置并落盘。
   EndSliderDrag();
+  CancelPaintRetry();
   ShowWindow(hwnd_, SW_HIDE);
   visible_ = false;
   Log::Info(L"SettingsWindow: 隐藏");
@@ -695,8 +698,28 @@ bool SettingsWindow::ClickAt(POINT ptClient) {
   return true;
 }
 
+bool SettingsWindow::CommitRecordedHotkey(const std::wstring& text) {
+  recording_ = false;
+  // B14-06：即便录制到与当前相同的热键（SetHotkeyText 提前返回 false、不重复落盘），
+  // 也必须立即重绘以退出“按键… / 取消”录制态界面。
+  if (!SetHotkeyText(text)) {
+    Paint();
+    return false;
+  }
+  return true;
+}
+
+bool SettingsWindow::IsSliderTrackX(int row, int xClient) const {
+  if (row < 0 || row >= (int)rowRects_.size()) return false;
+  if (RowKinds()[(size_t)row] != Kind::Slider) return false;
+  const int trackLeft = rowRects_[(size_t)row].right - (int)(kSliderW * ScaleOf(dpi_));
+  return xClient >= trackLeft;
+}
+
 void SettingsWindow::BeginSliderDrag(int row, int xClient) {
   if (draggingRow_ != row) EndSliderDrag();
+  // B14-05：点在滑块左侧标签/空白区不得进入拖动，否则松手 EndSliderDrag 会把原小数四舍五入落盘。
+  if (!IsSliderTrackX(row, xClient)) return;
   draggingRow_ = row;
   SetCapture(hwnd_);
   // 拖动第一帧只预览（commit=false）：落盘统一在 EndSliderDrag 提交一次
@@ -740,8 +763,7 @@ bool SettingsWindow::HandleKeyDown(UINT vk) {
       return true;
     }
     const std::wstring text = FormatHotkey(spec);
-    recording_ = false;
-    SetHotkeyText(text);
+    CommitRecordedHotkey(text);
     return true;
   }
 
@@ -814,16 +836,47 @@ void SettingsWindow::Paint() {
         D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
                                                           D2D1_ALPHA_MODE_PREMULTIPLIED),
         0, 0, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
-    if (FAILED(impl_->d2d->CreateDCRenderTarget(&props, impl_->rt.GetAddressOf()))) {
+    if (FAILED(impl_->d2d->CreateDCRenderTarget(&props, impl_->rt.GetAddressOf())) || !impl_->rt) {
       Log::Error(L"SettingsWindow: CreateDCRenderTarget 失败");
+      impl_->brush.Reset();
+      impl_->rt.Reset();
+      SchedulePaintRetry();
       return;
     }
     impl_->rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    impl_->rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), impl_->brush.GetAddressOf());
+    HRESULT hrBrush = E_FAIL;
+#ifdef MF_WITH_PROBES
+    if (injectBrushFailOnce_) {
+      injectBrushFailOnce_ = false;
+      hrBrush = E_OUTOFMEMORY;
+    } else
+#endif
+    {
+      hrBrush = impl_->rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1),
+                                                 impl_->brush.GetAddressOf());
+    }
+    if (FAILED(hrBrush) || !impl_->brush) {
+      Log::Error(L"SettingsWindow: CreateSolidColorBrush 失败 " + HrText(hrBrush));
+      impl_->brush.Reset();
+      impl_->rt.Reset();
+      SchedulePaintRetry();
+      return;
+    }
+  }
+  if (!impl_->brush) {
+    impl_->rt.Reset();
+    SchedulePaintRetry();
+    return;
   }
 
   RECT rc{0, 0, widthPx_, heightPx_};
-  impl_->rt->BindDC(impl_->memDC, &rc);
+  if (FAILED(impl_->rt->BindDC(impl_->memDC, &rc))) {
+    Log::Error(L"SettingsWindow: BindDC 失败");
+    impl_->brush.Reset();
+    impl_->rt.Reset();
+    SchedulePaintRetry();
+    return;
+  }
   impl_->rt->BeginDraw();
   impl_->rt->Clear(D2D1::ColorF(0, 0.0f));
 
@@ -1072,10 +1125,42 @@ void SettingsWindow::Paint() {
     Log::Warn(L"SettingsWindow: EndDraw 失败 " + HrText(endHr) + L"，丢弃渲染目标待下一帧重建");
     impl_->brush.Reset();
     impl_->rt.Reset();
+    SchedulePaintRetry();
     return;
   }
+  CancelPaintRetry();
+  paintRetryRemaining_ = kMaxPaintRetries;
+#ifdef MF_WITH_PROBES
+  ++paintCount_;
+#endif
   if (hwnd_) UpdateLayered();
 }
+
+void SettingsWindow::SchedulePaintRetry() {
+  if (!hwnd_ || paintRetryScheduled_ || paintRetryRemaining_ <= 0) return;
+  --paintRetryRemaining_;
+  paintRetryScheduled_ = true;
+  SetTimer(hwnd_, kPaintRetryTimerId, 100, nullptr);
+}
+
+void SettingsWindow::CancelPaintRetry() {
+  if (paintRetryScheduled_ && hwnd_) {
+    KillTimer(hwnd_, kPaintRetryTimerId);
+  }
+  paintRetryScheduled_ = false;
+}
+
+#ifdef MF_WITH_PROBES
+void SettingsWindow::ResetRenderTargetForTest() {
+  if (!impl_) return;
+  impl_->brush.Reset();
+  impl_->rt.Reset();
+}
+
+bool SettingsWindow::hasRenderTargetForTest() const {
+  return impl_ && impl_->rt && impl_->brush;
+}
+#endif
 
 void SettingsWindow::UpdateLayered() {
   if (!hwnd_ || !impl_ || !impl_->memDC) return;
@@ -1201,7 +1286,7 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     }
     case WM_MOUSEMOVE:
       if (self->draggingRow_ >= 0) {
-        self->ActivateRow(self->draggingRow_, GET_X_LPARAM(lp));
+        self->ActivateRow(self->draggingRow_, GET_X_LPARAM(lp), /*commit=*/false);
       }
       return 0;
     case WM_LBUTTONUP:
@@ -1229,6 +1314,13 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
       self->Paint();
       return 0;
     }
+    case WM_TIMER:
+      if (wp == kPaintRetryTimerId) {
+        self->CancelPaintRetry();
+        if (self->hwnd_) self->Paint();
+        return 0;
+      }
+      break;
     case WM_PAINT: {
       PAINTSTRUCT ps{};
       BeginPaint(hwnd, &ps);
@@ -1236,6 +1328,7 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
       return 0;
     }
     case WM_DESTROY:
+      self->CancelPaintRetry();
       self->hwnd_ = nullptr;
       self->visible_ = false;
       return 0;
