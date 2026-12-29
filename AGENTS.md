@@ -1,11 +1,17 @@
 # MacFolder — Agent Guide
 
-Win32 桌面文件夹（C++20 / MSVC / CMake+Ninja）。真相文档在 `README.md`、`docs/decisions-v3.md`、`docs/known-issues.md`、`docs/MacFolder-工作流程与批次计划-v8.md`；本文件只放 Agent 每次都要用到的入口。
+Win32 桌面文件夹（C++20 / MSVC / CMake+Ninja）。真相文档在 `README.md`、`docs/current-status.md`（当前唯一未决项与待验收清单）、`docs/decisions-v4.md`（增补 `docs/decisions-v3.md`）、`docs/README.md`、`docs/known-issues.md`、`docs/MacFolder-工作流程与批次计划-v8.md`；本文件只放 Agent 每次都要用到的入口。
+
+## 新会话冷启动（优先按此顺序）
+
+- 先读 `docs/current-status.md` 确认当前基线（截至 2026-12-28 Batch 4–11：Release/slim 双构建 `/W4` 零警告，已解决 28/34 项 REV，当前剩余 6 项：0 项 P1、3 项 P2 实机/环境验收、1 项 P3 维护债、2 项 P3 暂缓/接受）；勿把 `docs/` 下带日期的历史审查报告或 `docs/MacFolder-优化清单-v2.md` 当作现行待办。
+- 按任务再查 `docs/README.md` 对应契约（设计 v6 / UI v8+v9 / 批次计划 v8 / 决策 v4+v3）。桌面 `MacFolder-审查报告` 目录的 2026-10 旧报告已于 2026-12-29 清理，仅保留为未来外部只读审查归档目录。
 
 ## 构建与检查（优先用这些命令）
 
 - 增量构建：`tools\build-b1.cmd Release` → 产物 `build\bin\MacFolder.exe`
 - 瘦身构建（发布用，不含探针）：`tools\build-b1.cmd slim` → `build-slim\bin\MacFolder.exe`
+- 双模式校验（确认 Release 含探针 / slim 拒绝探针）：`pwsh -NoProfile -File tools\recheck\check-build-modes.ps1`
 - 一键检查：`pwsh -NoProfile -File tools\agent\check.ps1`（增量构建 + 冒烟门禁 `--test-config`、`--test-layout`；`-SkipBuild` 只跑门禁；`-Tests '--test-x'` 自定义）
 - DSH 内等价入口：`verify_project` 工具（`repoRoot=C:\Users\19155\Desktop\MacFolder`，`mode=quick|full`，命令定义在 `.dsh/verify.json`）——改完代码、说“完成”之前调用它
 - 基线回归（每批开工前）：`pwsh -NoProfile -File tools\regression.ps1 -Batch B1`
@@ -48,7 +54,7 @@ Win32 桌面文件夹（C++20 / MSVC / CMake+Ninja）。真相文档在 `README.
 2. **源码先定位后读函数**：先看 `git diff --stat` / 最近改动，再用符号或关键词定位，只读目标函数及相邻区间；不要连续整读 `FolderWindow.cpp`、`Renderer.cpp`、`Probe*.cpp` 等大文件。审计优先最近改动与小型高风险模块；**同时保留的未决候选最多 3 个，验证完一个可补入下一个**，不是给整轮发现总数设上限。
 3. **子代理先试点**：先用 1 个窄范围子代理确认配额可用，未确认前不并发派 4 个。子代理运行期间不重复读同一范围；遇到 `ACCOUNT_QUOTA` 等失败不原样重试，改为自己定向读或收尾。
 4. **工具输出限流**：命令默认 `Select-Object -Last N` / `--stat` / 只打印摘要，但必须保留关键首错/失败行，不可把首错截掉；`git diff` 只给目标文件或目标 hunk；日志与构建输出写 `%TEMP%` 后只回读汇总与失败行；不要把整份门禁日志或长 diff 灌进上下文。
-5. **验证按范围分级**：先跑与改动直接相关的 1–2 支门禁 + 新断言；需要时做一次负向证明（旧代码/破坏态即可）；全量 `run-gate` 不在每次小改后反复跑，只在收尾/里程碑跑一次（优先后台）；若全量红项确由本次改动引起，修复后先重跑相关门禁，收尾再跑一次全量（同一轮最多 2 次）。遇到既有的无关红项（如 `glass-snapshot` 崩溃、KI-187 偶发红）记录一次即可，不顺手扩大排查。
+5. **验证按范围分级**：先跑与改动直接相关的 1–2 支门禁 + 新断言；需要时做一次负向证明（旧代码/破坏态即可）；全量 `run-gate` 不在每次小改后反复跑，只在收尾/里程碑跑一次（优先后台）；若全量红项确由本次改动引起，修复后先重跑相关门禁，收尾再跑一次全量（同一轮最多 2 次）。遇到既有的无关环境抖动（如高负载下 D54 抖动率偶发超 3%、KI-187 偶发红；`glass-snapshot` 已在 REV-02 修复）记录一次即可，不顺手扩大排查。
 6. **试错一次设计好**：临时夹具/构建脚本先检查编译模式、退出清理、边界夹取（如屏幕右缘、日志文件占用）；同类错误不重复。夹具产物放 `%TEMP%`，只把证据日志与报告纳入提交。
 7. **预算检查点（软目标，不是精确计时）**：定向阅读/侦察约 25%，候选审计与验证约 50%，报告/提交/自检约 25%。若工具输出或上下文明显超预算、或上下文过半仍无已证实候选，立即停止扩面，交付“已证实发现 + 未覆盖范围”，不要用更多阅读补安全感。
 8. **范围不漂移**：用户说“只修第一部分”就只改那部分，不顺手修未要求的其他发现或重写历史文档。报告写结论、证据、未做项，不复述整份已知问题；内部推理按“最多 3 个同时未决假设、短链条”收敛。
