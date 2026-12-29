@@ -554,8 +554,42 @@ bool FolderWindow::Undo() {
 // ===========================================================================
 // 拖出（S4 · A11 的另一半）
 // ===========================================================================
+void FolderWindow::ClearPendingLaunch() {
+  pendingLaunchCell_ = -1;
+  pendingLaunchPage_ = -1;
+  pendingLaunchItemId_ = 0;
+  pendingLaunchHasItemId_ = false;
+  pendingLaunchAdmin_ = false;
+  pendingLaunchReleased_ = false;
+}
+
+bool FolderWindow::FlushPendingLaunch() {
+  const int cell = pendingLaunchCell_;
+  const int page = pendingLaunchPage_;
+  const uint64_t itemId = pendingLaunchItemId_;
+  const bool hasItemId = pendingLaunchHasItemId_;
+  const bool admin = pendingLaunchAdmin_;
+  ClearPendingLaunch();
+  if (cell < 0 || !expanded_ || currentPage_ != page) return false;
+  const int globalIdx = CellToItemIndex(cell);
+  if (globalIdx < 0) return false;
+  if (hasItemId &&
+      ((size_t)globalIdx >= model_.size() || model_[(size_t)globalIdx].itemId != itemId)) {
+    Log::Info(L"KI-231①: 排队期间条目身份已变化 → 取消启动（格 #" + std::to_wstring(cell) + L"）");
+    return false;
+  }
+  Log::Info(L"KI-231①: 执行排队的点击（格 #" + std::to_wstring(cell) + L"）");
+  ++growClickFlushCount_;
+  LaunchCell(cell, admin);
+  return true;
+}
+
 bool FolderWindow::StartDragOut(int cell) {
   const int idx = CellToItemIndex(cell);
+  return StartDragOutByIndex(idx, cell);
+}
+
+bool FolderWindow::StartDragOutByIndex(int idx, int reportCell) {
   if (idx < 0) return false;
   // ⚠ 2026-11-01：CellToItemIndex 按 `max(model_.size(), items_.size())` 放宽（为了 B4 的
   //   SetItems 路径），所以这里**必须**再查 model_ 上界 —— 否则只走 SetItems 的窗口
@@ -571,7 +605,15 @@ bool FolderWindow::StartDragOut(int cell) {
   Log::Info(L"B5 拖出开始: " + it.path + L"（允许 effect=" + std::to_wstring(allowed) + L"）");
 
   DWORD raw = DROPEFFECT_NONE;
-  const b5::DropEffect eff = b5::DoDragOut(hwnd_, {it.path}, allowed, &raw);
+  b5::DropEffect eff = b5::DropEffect::None;
+#ifdef MF_WITH_PROBES
+  if (dragOutRunnerForTest_) {
+    eff = dragOutRunnerForTest_({it.path}, allowed, &raw);
+  } else
+#endif
+  {
+    eff = b5::DoDragOut(hwnd_, {it.path}, allowed, &raw);
+  }
 
   if (eff == b5::DropEffect::None) {
     Log::Info(L"B5 拖出：未完成（用户取消或目标拒收）");
@@ -614,20 +656,31 @@ bool FolderWindow::StartDragOut(int cell) {
               L"落点未知 ⇒ 不记撤销（无任何可反做的动作）");
     Log::Info(L"B5 拖出提示: " + b5::DragOutToast(eff, L"目标位置"));
   }
-  if (dragOutFinished_) dragOutFinished_(cell, eff);
+  if (dragOutFinished_) dragOutFinished_(reportCell, eff);
   return true;
 }
 
 
 
-bool FolderWindow::BeginInternalDrag(int cell) {
+bool FolderWindow::BeginInternalDrag(int cell, const POINT* startScreen) {
   const int idx = CellToItemIndex(cell);
   if (idx < 0) return false;
   idrag_.active = true;
   idrag_.from = idx;
+  if ((size_t)idx < model_.size()) {
+    idrag_.fromItemId = model_[(size_t)idx].itemId;
+    idrag_.hasItemId = true;
+  } else {
+    idrag_.fromItemId = 0;
+    idrag_.hasItemId = false;
+  }
   idrag_.moved = false;
   idrag_.threshold = (std::max)((int)GetSystemMetrics(SM_CXDRAG), (int)GetSystemMetrics(SM_CYDRAG));
-  GetCursorPos(&idrag_.start);   // 读光标不是注入输入（附录 C 禁的是 SendInput 一类）
+  if (startScreen) {
+    idrag_.start = *startScreen;
+  } else {
+    GetCursorPos(&idrag_.start);   // 读光标不是注入输入（附录 C 禁的是 SendInput 一类）
+  }
   Log::Info(L"B5 内部拖动候选：条目 #" + std::to_wstring(idx));
   return true;
 }
@@ -646,29 +699,71 @@ void FolderWindow::UpdateInternalDrag(POINT ptScreen) {
   if (ins >= 0) SetDropHighlight(ins);
 }
 
+bool FolderWindow::HandoffInternalDragToDragOut(POINT ptScreen) {
+  // B13-04：仅在真实鼠标移动交互中，超过拖动阈值且指针离开当前展开面板矩形时，
+  // 结束内部拖动并转入 OLE 拖出（不干扰直接驱动 UpdateInternalDrag 的排序单测）。
+  if (!idrag_.active || !idrag_.moved || !expanded_ || model_.empty()) return false;
+  if (layout_.panel.right <= layout_.panel.left || layout_.panel.bottom <= layout_.panel.top) {
+    return false;
+  }
+  if (PtInRect(&layout_.panel, ptScreen)) return false;
+
+  const int currentIdx = idrag_.hasItemId ? FindItemId(idrag_.fromItemId) : idrag_.from;
+  idrag_.active = false;
+  idrag_.moved = false;
+  idrag_.from = -1;
+  idrag_.fromItemId = 0;
+  idrag_.hasItemId = false;
+  SetDropHighlight(-1);
+  if (pressIndex_ >= 0) {
+    pressIndex_ = -1;
+    RelayoutAndRedraw();
+  }
+  if (currentIdx >= 0 && (size_t)currentIdx < model_.size()) {
+    const int perPage = (int)layout_.perPage;
+    const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
+    StartDragOutByIndex(currentIdx, currentIdx - pageBase);
+  }
+  if (hwnd_) SyncCapture();
+  return true;
+}
+
 void FolderWindow::CancelInternalDrag() {
   if (!idrag_.active) return;
   idrag_.active = false;
   idrag_.moved = false;
   idrag_.from = -1;
+  idrag_.fromItemId = 0;
+  idrag_.hasItemId = false;
   SetDropHighlight(-1);
   Log::Info(L"B5 内部拖动取消");
 }
 
 bool FolderWindow::CommitInternalDrag(POINT ptScreen) {
   if (!idrag_.active) return false;
-  const int from = idrag_.from;
+  int from = idrag_.from;
+  const uint64_t fromItemId = idrag_.fromItemId;
+  const bool hasItemId = idrag_.hasItemId;
   const bool moved = idrag_.moved;
   int to = InsertionIndexForPoint(ptScreen);
   idrag_.active = false;
   idrag_.moved = false;
   idrag_.from = -1;
+  idrag_.fromItemId = 0;
+  idrag_.hasItemId = false;
   SetDropHighlight(-1);
 
   // 没过阈值 = 点击，不是拖动（与挂件本体拖动同一口径）
   if (!moved || from < 0 || to < 0) {
     Log::Info(L"B5 内部拖动：未移动（按点击处理）");
     return false;
+  }
+  if (hasItemId) {
+    from = FindItemId(fromItemId);
+    if (from < 0) {
+      Log::Info(L"B5 内部拖动：原条目已不存在，取消重排");
+      return false;
+    }
   }
   // 插入位是"缝隙编号"，而条目是全局下标 —— 必须把当前页内的缝隙换成全局下标
   //   2026-11-01：容量用 `layout_.perPage`（cols×rows），**不是** `itemsOnPage`

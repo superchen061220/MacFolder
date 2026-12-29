@@ -85,6 +85,30 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
+bool IsAsciiDigit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+
+// 仅匹配本程序生成的转储名：MacFolder-YYYYMMDD-HHMMSS-p<PID>.dmp（大小写不敏感）。
+bool IsOwnCrashDumpName(const wchar_t* name) {
+  if (!name) return false;
+  constexpr const wchar_t kPrefix[] = L"MacFolder-";
+  constexpr size_t kPrefixLen = 10;
+  if (_wcsnicmp(name, kPrefix, kPrefixLen) != 0) return false;
+  const wchar_t* p = name + kPrefixLen;
+  for (int i = 0; i < 8; ++i) {
+    if (!IsAsciiDigit(*p++)) return false;
+  }
+  if (*p++ != L'-') return false;
+  for (int i = 0; i < 6; ++i) {
+    if (!IsAsciiDigit(*p++)) return false;
+  }
+  if (*p++ != L'-') return false;
+  if (*p != L'p' && *p != L'P') return false;
+  ++p;
+  if (!IsAsciiDigit(*p)) return false;
+  while (IsAsciiDigit(*p)) ++p;
+  return _wcsicmp(p, L".dmp") == 0;
+}
+
 // 只在启动时跑：崩溃路径上不做文件枚举。
 void PruneOldDumps() {
   wchar_t dir[MAX_PATH]{};
@@ -101,6 +125,7 @@ void PruneOldDumps() {
     if (h == INVALID_HANDLE_VALUE) return;
     do {
       if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      if (!IsOwnCrashDumpName(fd.cFileName)) continue;
       ++count;
       if (oldest[0] == L'\0' || CompareFileTime(&fd.ftLastWriteTime, &oldestTime) < 0) {
         oldestTime = fd.ftLastWriteTime;

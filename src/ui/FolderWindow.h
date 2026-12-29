@@ -762,7 +762,7 @@ class FolderWindow {
 
   // 内部拖动排序（M3b）：mouse-capture + 落点动画，不走 OLE（设计-v6 §7.9）
   //   Begin/Cancel/Commit 三个入口让探针能驱动"按下→拖过 →松手"而不用注入真实输入。
-  bool BeginInternalDrag(int cell);
+  bool BeginInternalDrag(int cell, const POINT* startScreen = nullptr);
   void UpdateInternalDrag(POINT ptScreen);
   void CancelInternalDrag();
   // 提交：order 重排 + 落盘 + 记撤销。返回是否真的改变了顺序。
@@ -855,6 +855,12 @@ class FolderWindow {
   //   onFinished 在 DoDragDrop 返回后同步调用（参数为实际 effect 与目标路径，后者可能为空）。
   using DragOutFinishedFn = std::function<void(int cell, b5::DropEffect effect)>;
   void SetDragOutFinishedHook(DragOutFinishedFn f) { dragOutFinished_ = std::move(f); }
+#ifdef MF_WITH_PROBES
+  using DragOutRunnerForTestFn =
+      std::function<b5::DropEffect(const std::vector<std::wstring>& paths, DWORD allowed,
+                                   DWORD* rawOut)>;
+  void SetDragOutRunnerForTest(DragOutRunnerForTestFn f) { dragOutRunnerForTest_ = std::move(f); }
+#endif
   bool StartDragOut(int cell);
 
   // ---- 拖放宿主（供 OLE DropTarget 与 --test-drop 直接驱动）----
@@ -935,10 +941,17 @@ class FolderWindow {
   //   只在 `ShouldQueueClickDuringGrow()` 为真时写入；由 `TickAnimation` 的 justFinished
   //   分支兑现一次。任何"收起 / 新的一次按下"都会清掉它（避免隔一次动画偷偷启动）。
   int pendingLaunchCell_ = -1;
+  int pendingLaunchPage_ = -1;
+  uint64_t pendingLaunchItemId_ = 0;
+  bool pendingLaunchHasItemId_ = false;
   bool pendingLaunchAdmin_ = false;
+  bool pendingLaunchReleased_ = false;
   int growClickFlushCount_ = 0;   // 排队点击兑现次数（观测）
   int menuCell_ = -1;
   DragOutFinishedFn dragOutFinished_;
+#ifdef MF_WITH_PROBES
+  DragOutRunnerForTestFn dragOutRunnerForTest_;
+#endif
   LaunchFn launch_;
   int lastLaunchedGlobal_ = -1;
 
@@ -952,6 +965,10 @@ class FolderWindow {
   folder_detail::InternalDrag idrag_;
 
   // 由界面产生的写动作统一走这几条（**每条都落盘 + 记撤销**，不各写一份）
+  void ClearPendingLaunch();
+  bool FlushPendingLaunch();
+  bool StartDragOutByIndex(int idx, int reportCell);
+  bool HandoffInternalDragToDragOut(POINT ptScreen);
   void RebuildRenderItemsFromModel();
   bool ApplyModelAndPersist(const std::wstring& why, std::vector<b5::Item>* previous = nullptr);
   int FindItemId(uint64_t id) const;

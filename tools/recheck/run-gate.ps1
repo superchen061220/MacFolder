@@ -59,14 +59,14 @@ function Run-Capture([string]$exe, [string[]]$argv, [string]$t, [string]$wd) {
 #   并给每支钉死条数：某支被跳过、或某条断言被顺手删掉，这里立刻报红。
 $gates = @(
   #   2026-12-21（补充审计 X-01~X-03）：widget 319 → 324（拖动基准 + DPI 锚点 + 取消拖动释放捕获）
-  @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 335 },
+  @{ Name = 'test-widget';   Arg = { param($d) @(('--test-widget=' + $d)) };   Report = 'widget-report.txt';    Expect = 339 },
   @{ Name = 'test-render';   Arg = { param($d) @(('--test-render=' + $d)) };   Report = 'render-report.txt';    Expect = 233 },
   @{ Name = 'test-layout';   Arg = { param($d) @(('--test-layout=' + $d)) };   Report = 'layout-report.txt';    Expect = 89 },
   # ---- B5（2026-10-17）验收：拖放与排序 ----
   #   2026-11-01（§95）：drop 38 → 42（跨页插入位 / 格号→下标 四条断言）
   #   N-03 ~ N-05：drop 42 → 49（撤销保留新条目、退出收齐复制结果、完成消息主动唤醒）
   #   N-06：按添加顺序恢复本次运行内的新拖入项，验证撤销和落盘
-  @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 76 },
+  @{ Name = 'b5-test-drop';  Arg = { param($d) @(('--test-drop=' + $d)) };     Report = 'b5-drop-report.txt';   Expect = 81 },
   #   2026-12-21（补充审计 X-04）：undo 29 → 36（占用路径不还原别名条目 + 重试恢复旧内容）
   #   2026-12-22（补充审计 X-06）：undo 36 → 40（复制路径返回值如实 + 剪贴板内容核对）
   #   N-01 / N-02：undo 40 → 50（备份占用重试、退出保护、配置写入失败回滚）
@@ -74,7 +74,7 @@ $gates = @(
   @{ Name = 'b5-test-undo';  Arg = { param($d) @(('--test-undo=' + $d)) };     Report = 'b5-undo-report.txt';   Expect = 62 },
   # ---- B6 / B6b（2026-10-21）：配置 · 应用层 · 强杀零丢失 · 设置面板 ----
   #   注：test-crash 测的是 A5「强杀 16 次后配置零丢失」，**不是**崩溃转储（那条仍缺）。
-  @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 78 },
+  @{ Name = 'test-config';   Arg = { param($d) @(('--test-config=' + $d)) };   Report = 'B6-test-config.md';    Expect = 79 },
   #   2026-11-01（§98.7/§98.10）：app 57 → 64（热键严格解析 3 + 命令行分词 3 + 图标资源 1，A13 段）
   #   2026-11-30（§101 / KI-291）：app 64 → 65（单实例服务管道可创建）
   #   2026-12-02（§105 / KI-299）：app 65 → 69（跨模态/vector 扩容后按 id 重新定位 4 条）
@@ -83,7 +83,7 @@ $gates = @(
   # KI-263（2026-10-30）：崩溃**可观测性** —— 与上面那支无关（`--test-crash` 测强杀后配置不丢，
   #   被 TerminateProcess 杀的进程不走 UnhandledExceptionFilter，结构上测不到 dump）。
   # 第 4 条断言验证崩溃前缓冲日志落盘。
-  @{ Name = 'test-crashdump'; Arg = { param($d) @(('--test-crashdump=' + $d)) }; Report = 'crashdump-report.txt'; Expect = 4 },
+  @{ Name = 'test-crashdump'; Arg = { param($d) @(('--test-crashdump=' + $d)) }; Report = 'crashdump-report.txt'; Expect = 6 },
   #   2026-11-30（§103）：settings 75 → 77（EndDraw 丢弃重建 RT + DPI 变化重设"…"截断）
   #   2026-12-20（P1-7 计数对齐）：settings 77 → 81 —— 12-10 那轮（§105 / KI-299~301：空态虚线框内缩、
   #     Toggle 命中区补下界、RowHints 补 kRowCollapse）给探针加了 4 条断言，但**没同步这里的 Expect**，
@@ -92,7 +92,7 @@ $gates = @(
   #     三条回滚 + 面板读数一致 + 后续成功落盘不得把失败值带进磁盘）。
   #   N-07：滑块拖动时跨行、键盘和热键提交独立，失败可回滚
   #   REV-06：失焦保护窗新增 2 条回归断言
-  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 97 },
+  @{ Name = 'test-settings'; Arg = { param($d) @(('--test-settings=' + $d)) }; Report = 'B6b-test-settings.md'; Expect = 101 },
   # ---- B7a（2026-10-22）：CPU 材质链 · 抓帧服务 ----
   @{ Name = 'test-material'; Arg = { param($d) @(('--test-material=' + $d)) }; Report = 'B7a2-test-material.md'; Expect = 39 },
   @{ Name = 'test-capture';  Arg = { param($d) @(('--test-capture=' + $d)) };  Report = 'B7a1-test-capture.md';  Expect = 34 },

@@ -77,6 +77,38 @@ int RunTestCrashDump(const std::wstring& outDir) {
     }
   }
 
+  // B13-01：混放 4 份本程序历史转储与 2 份非本程序 .dmp（旧时间戳），
+  // 供子进程启动时 PruneOldDumps() 验证：只裁剪本程序转储，绝不误删外部 .dmp。
+  auto seedOldDump = [&](const wchar_t* name, WORD sec) {
+    const std::wstring p = Join(outDir, name);
+    HANDLE hf = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    const char body[] = "seed";
+    DWORD written = 0;
+    WriteFile(hf, body, sizeof(body) - 1, &written, nullptr);
+    SYSTEMTIME st{};
+    st.wYear = 2026;
+    st.wMonth = 1;
+    st.wDay = 1;
+    st.wSecond = sec;
+    FILETIME ft{};
+    SystemTimeToFileTime(&st, &ft);
+    SetFileTime(hf, &ft, &ft, &ft);
+    CloseHandle(hf);
+    return true;
+  };
+  const wchar_t* const ownSeeds[4] = {
+      L"MacFolder-20260101-000001-p1.dmp",
+      L"MacFolder-20260101-000002-p2.dmp",
+      L"MacFolder-20260101-000003-p3.dmp",
+      L"MacFolder-20260101-000004-p4.dmp",
+  };
+  const wchar_t* const foreignSeeds[2] = {L"other.dmp", L"MacFolder-bad.dmp"};
+  for (int i = 0; i < 4; ++i) seedOldDump(ownSeeds[i], static_cast<WORD>(i + 1));
+  seedOldDump(foreignSeeds[0], 0);
+  seedOldDump(foreignSeeds[1], 0);
+
   // 只清理子进程的日志，清理失败时不能让旧哨兵造成假绿。
   const auto logDir = Join(outDir, L"crash-logs");
   CreateDirectoryW(logDir.c_str(), nullptr);
@@ -155,6 +187,33 @@ int RunTestCrashDump(const std::wstring& outDir) {
     return log.eof() && !log.bad();
   });
   Report(readOk && tailFound, L"崩溃前缓冲日志已落盘", L"crash-test-buffered-tail");
+
+  // ⑤ B13-01：启动清理不得误删非本程序 .dmp（即便时间戳最旧）
+  const bool foreignKept =
+      GetFileAttributesW(Join(outDir, foreignSeeds[0]).c_str()) != INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(Join(outDir, foreignSeeds[1]).c_str()) != INVALID_FILE_ATTRIBUTES;
+  Report(foreignKept, L"B13-01 启动清理保留非本程序 .dmp",
+         L"other.dmp & MacFolder-bad.dmp");
+
+  // ⑥ B13-01：本程序旧转储应仅删最旧两份，加上本次新生成的 1 份共保留 3 份
+  const bool oldestPruned =
+      GetFileAttributesW(Join(outDir, ownSeeds[0]).c_str()) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(Join(outDir, ownSeeds[1]).c_str()) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(Join(outDir, ownSeeds[2]).c_str()) != INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(Join(outDir, ownSeeds[3]).c_str()) != INVALID_FILE_ATTRIBUTES;
+  int totalDmp = 0;
+  {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((outDir + L"\\*.dmp").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+      do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) ++totalDmp;
+      } while (FindNextFileW(h, &fd));
+      FindClose(h);
+    }
+  }
+  Report(oldestPruned && totalDmp == 5, L"B13-01 仅裁剪本程序旧转储（本程序 3 份 + 外部 2 份）",
+         L"totalDmp=" + std::to_wstring(totalDmp));
 
   std::ofstream rep((outDir + L"\\crashdump-report.txt").c_str(), std::ios::binary);
   if (rep.is_open()) {

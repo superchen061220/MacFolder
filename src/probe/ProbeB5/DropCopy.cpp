@@ -302,5 +302,204 @@ void Cases::Isolation() {
       gate.Check(L"A2 多窗口：两个窗口创建成功", false, L"Create 返回 false");
     }
   }
+
+  // ---------------------------------------------------------------------
+  // Batch 13（B13-04 / B13-05）：外拖接入 StartDragOut + Undo 跨按下身份校验
+  // ---------------------------------------------------------------------
+  {
+    ConfigStore s;
+    s.path = sandbox + L"\\b13-drag.json";
+    s.EnsurePrimaryFolder().id = L"g-b13";
+    const std::wstring root = sandbox + L"\\owned-b13";
+    CreateDirectoryW(root.c_str(), nullptr);
+
+    const std::wstring fa = MakeFile(root + L"\\a.txt", "A");
+    const std::wstring fb = MakeFile(root + L"\\b.txt", "B");
+    const std::wstring fc = MakeFile(root + L"\\c.txt", "C");
+    const std::wstring fd = MakeFile(root + L"\\d.txt", "D");
+
+    FolderWindow fw;
+    const bool created = fw.Create(hInst, 360, 220);
+    Quiesce(&fw);
+    if (created) {
+      b5::Item ia, ib, ic, id;
+      ia.itemId = 101; ia.path = fa; ia.sourcePath = fa; ia.display = L"A"; ia.ownedCopy = true;
+      ib.itemId = 102; ib.path = fb; ib.sourcePath = fb; ib.display = L"B"; ib.ownedCopy = true;
+      ic.itemId = 103; ic.path = fc; ic.sourcePath = fc; ic.display = L"C"; ic.ownedCopy = true;
+      id.itemId = 104; id.path = fd; id.sourcePath = fd; id.display = L"D"; id.ownedCopy = true;
+      fw.SetModel({ia, ib, ic, id}, root);
+      fw.SetPersistHook([&s] { return &s.EnsurePrimaryFolder(); }, [&s] { return s.SaveAtomic(); });
+      fw.SetExpanded(true);
+      while (fw.animating()) { fw.TickAnimation(); Sleep(1); }
+      fw.RelayoutAndRedraw();
+
+      auto lpFor = [&](POINT sc) -> LPARAM {
+        POINT c = sc;
+        ScreenToClient(fw.hwnd(), &c);
+        return (LPARAM)(((unsigned short)c.y << 16) | (unsigned short)c.x);
+      };
+      auto cellCenter = [&](int cell) -> POINT {
+        const RECT r = fw.layout().cells[(size_t)cell];
+        return POINT{r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2};
+      };
+
+      // ① B13-04：按住第 0 格拖出展开面板 → 触发一次 StartDragOut，取消后模型与撤销栈不变
+      int dragOutCalls = 0;
+      std::vector<std::wstring> dragOutPaths;
+      DWORD dragOutAllowed = 0;
+      fw.SetDragOutRunnerForTest([&](const std::vector<std::wstring>& paths, DWORD allowed,
+                                     DWORD* rawOut) {
+        ++dragOutCalls;
+        dragOutPaths = paths;
+        dragOutAllowed = allowed;
+        if (rawOut) *rawOut = DROPEFFECT_NONE;
+        return b5::DropEffect::None;
+      });
+      const size_t undoBefore = fw.undoDepth();
+      const POINT p0 = cellCenter(0);
+      const POINT pOut{fw.layout().panel.right + 48, p0.y};
+      SendMessageW(fw.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, lpFor(p0));
+      SendMessageW(fw.hwnd(), WM_MOUSEMOVE, MK_LBUTTON, lpFor(pOut));
+      SendMessageW(fw.hwnd(), WM_LBUTTONUP, 0, lpFor(pOut));
+      fw.SetDragOutRunnerForTest({});
+      gate.Check(L"B13-04 拖出面板接入 StartDragOut 且取消后模型与撤销栈不变",
+                 dragOutCalls == 1 && dragOutPaths.size() == 1 && dragOutPaths[0] == fa &&
+                 dragOutAllowed == b5::InitialEffectForDragOut(true) &&
+                 fw.model().size() == 4 && fw.model()[0].path == fa &&
+                 fw.undoDepth() == undoBefore,
+                 L"calls=" + std::to_wstring(dragOutCalls));
+
+      // ② B13-05（单击）：先证正常单击确实触发启动钩子；再证移除 A 后按住首格 B、
+      // 期间 Undo 恢复 A，再于当前首格松手不得误启动 A
+      int launchCount = 0;
+      fw.SetLaunchHook([&](const b5::Item&, bool) { ++launchCount; return true; });
+      const POINT baseClick = cellCenter(0);
+      SendMessageW(fw.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, lpFor(baseClick));
+      SendMessageW(fw.hwnd(), WM_LBUTTONUP, 0, lpFor(baseClick));
+      const bool normalClickWorks = (launchCount == 1);
+      launchCount = 0;
+      const bool removed = fw.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+      fw.RelayoutAndRedraw();
+      const POINT c0 = cellCenter(0);
+      SendMessageW(fw.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, lpFor(c0));
+      const bool undone = fw.Undo();
+      fw.RelayoutAndRedraw();
+      const POINT c0After = cellCenter(0);
+      SendMessageW(fw.hwnd(), WM_LBUTTONUP, 0, lpFor(c0After));
+      gate.Check(L"B13-05 按下首格 B 期间 Undo 恢复 A 后原位松手不误启动 A",
+                 normalClickWorks && removed && undone && fw.model().size() == 4 &&
+                 fw.model()[0].path == fa && launchCount == 0,
+                 L"normalClick=" + std::to_wstring((int)normalClickWorks) +
+                     L" launchCount=" + std::to_wstring(launchCount));
+
+      // ③ B13-05（重排）：移除 A 后按住首格 B 并在面板内拖动，期间 Undo 恢复 A，松手不得误排 A
+      const bool removed2 = fw.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+      fw.RelayoutAndRedraw();
+      const POINT dragStart = cellCenter(0);
+      const POINT dragMid = cellCenter(1);
+      SendMessageW(fw.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, lpFor(dragStart));
+      SendMessageW(fw.hwnd(), WM_MOUSEMOVE, MK_LBUTTON, lpFor(dragMid));
+      const bool undone2 = fw.Undo();
+      fw.RelayoutAndRedraw();
+      const POINT dropAt3 = cellCenter(3);
+      SendMessageW(fw.hwnd(), WM_LBUTTONUP, 0, lpFor(dropAt3));
+      gate.Check(L"B13-05 拖动 B 期间 Undo 恢复 A 后松手不误排 A（A 仍在首位、B 移至 C 后）",
+                 removed2 && undone2 && fw.model().size() == 4 &&
+                 fw.model()[0].path == fa && fw.model()[1].path == fc &&
+                 fw.model()[2].path == fb && fw.model()[3].path == fd,
+                 fw.model().size() == 4 ? (LeafName(fw.model()[0].path) + L"," +
+                                           LeafName(fw.model()[1].path) + L"," +
+                                           LeafName(fw.model()[2].path) + L"," +
+                                           LeafName(fw.model()[3].path)) : L"bad-size");
+
+      // ④ B13-06（B5 模型变化）：生长动画期按下首格 B，按住跨越终帧期间 Undo 恢复 A，同格松手不误启动 A
+      {
+        FolderWindow fwAnim;
+        const bool okAnim = fwAnim.Create(hInst, 360, 220);
+        int animLaunch = 0;
+        bool rmGrow = false, animGrow = false, undoGrow = false;
+        if (okAnim) {
+          fwAnim.SetModel({ia, ib, ic, id}, root);
+          fwAnim.SetPersistHook([&s] { return &s.EnsurePrimaryFolder(); }, [&s] { return s.SaveAtomic(); });
+          fwAnim.SetLaunchHook([&](const b5::Item&, bool) { ++animLaunch; return true; });
+          fwAnim.SetExpanded(true);
+          while (fwAnim.animating()) { fwAnim.TickAnimation(); Sleep(1); }
+          rmGrow = fwAnim.InvokeMenuItem(0, FolderWindow::kMenuRemoveRef);
+          fwAnim.SetExpanded(false);
+          while (fwAnim.animating()) { fwAnim.TickAnimation(); Sleep(1); }
+          fwAnim.SetExpanded(true);
+          Sleep(230);
+          fwAnim.TickAnimation();
+          animGrow = fwAnim.animating();
+          const RECT gr0 = fwAnim.layout().cells[0];
+          const POINT g0{gr0.left + (gr0.right - gr0.left) / 2, gr0.top + (gr0.bottom - gr0.top) / 2};
+          auto lpAnim = [&](POINT sc) -> LPARAM {
+            POINT c = sc;
+            ScreenToClient(fwAnim.hwnd(), &c);
+            return (LPARAM)(((unsigned short)c.y << 16) | (unsigned short)c.x);
+          };
+          SendMessageW(fwAnim.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, lpAnim(g0));
+          while (fwAnim.animating()) { fwAnim.TickAnimation(); Sleep(1); }
+          undoGrow = fwAnim.Undo();
+          fwAnim.RelayoutAndRedraw();
+          const RECT gr0After = fwAnim.layout().cells[0];
+          const POINT g0After{gr0After.left + (gr0After.right - gr0After.left) / 2,
+                              gr0After.top + (gr0After.bottom - gr0After.top) / 2};
+          SendMessageW(fwAnim.hwnd(), WM_LBUTTONUP, 0, lpAnim(g0After));
+        }
+        gate.Check(L"B13-06 生长排队点击期间 Undo 改模型后同格松手不误启动新首位条目",
+                   okAnim && rmGrow && animGrow && undoGrow && animLaunch == 0 &&
+                   fwAnim.model().size() == 4 && fwAnim.model()[0].path == fa,
+                   L"animGrow=" + std::to_wstring((int)animGrow) +
+                       L" launchCount=" + std::to_wstring(animLaunch));
+      }
+
+      // ⑤ B13-04（跨页外拖）：第 1 页拖动首项期间翻至第 2 页再移出面板，仍按稳定 ID 发起外拖
+      {
+        std::vector<b5::Item> ten;
+        for (int i = 0; i < 10; ++i) {
+          b5::Item it;
+          it.itemId = 200u + (uint64_t)i;
+          it.path = (i == 0) ? fa : MakeFile(root + L"\\p" + std::to_wstring(i) + L".txt", "X");
+          it.sourcePath = it.path;
+          it.display = L"P" + std::to_wstring(i);
+          it.ownedCopy = true;
+          ten.push_back(std::move(it));
+        }
+        fw.SetModel(std::move(ten), root);
+        if (!fw.expanded()) {
+          fw.SetExpanded(true);
+          while (fw.animating()) { fw.TickAnimation(); Sleep(1); }
+        }
+        fw.SetPage(0);
+        while (fw.animating()) { fw.TickAnimation(); Sleep(1); }
+        fw.RelayoutAndRedraw();
+        int crossDragCalls = 0;
+        std::wstring crossPath;
+        fw.SetDragOutRunnerForTest([&](const std::vector<std::wstring>& paths, DWORD,
+                                       DWORD* rawOut) {
+          ++crossDragCalls;
+          if (!paths.empty()) crossPath = paths[0];
+          if (rawOut) *rawOut = DROPEFFECT_NONE;
+          return b5::DropEffect::None;
+        });
+        const POINT s0 = cellCenter(0);
+        const POINT s1 = cellCenter(1);
+        SendMessageW(fw.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, lpFor(s0));
+        SendMessageW(fw.hwnd(), WM_MOUSEMOVE, MK_LBUTTON, lpFor(s1));
+        fw.SetPage(1);
+        fw.RelayoutAndRedraw();
+        const POINT pOut2{fw.layout().panel.right + 48, s0.y};
+        SendMessageW(fw.hwnd(), WM_MOUSEMOVE, MK_LBUTTON, lpFor(pOut2));
+        SendMessageW(fw.hwnd(), WM_LBUTTONUP, 0, lpFor(pOut2));
+        fw.SetDragOutRunnerForTest({});
+        gate.Check(L"B13-04 拖动期间翻至下一页后移出面板仍按稳定 ID 发起外拖",
+                   crossDragCalls == 1 && crossPath == fa,
+                   L"calls=" + std::to_wstring(crossDragCalls) + L" path=" + LeafName(crossPath));
+      }
+    } else {
+      gate.Check(L"B13-04/05 夹具窗口创建成功", false, L"Create 返回 false");
+    }
+  }
 }
 }  // namespace mf::probe::b5tests

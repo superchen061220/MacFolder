@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "app/Autostart.h"
 #include "app/TrayHost.h"
 #include "common/Log.h"
 #include "common/Util.h"
@@ -478,6 +479,132 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
           re.cfg.settings.autostart == baseAutostart,
           re.cfg.settings.autostart ? L"on" : L"off");
     win.SetValue(SettingsWindow::kRowGrid, 0);   // 复位 3x3
+  }
+
+  // ---- ③ 后半之六：B13-03 自启注册表与落盘事务协同（含原始快照无损回滚）----
+  {
+    ConfigStore asStore;
+    asStore.path = sandbox + L"\\autostart-tx.json";
+    asStore.cfg.settings.autostart = true;
+    std::wstring asErr;
+    asStore.SaveAtomic(&asErr);
+
+    auto makeStrBytes = [](const std::wstring& s) {
+      const size_t bytes = (s.size() + 1) * sizeof(wchar_t);
+      std::vector<BYTE> out(bytes);
+      memcpy(out.data(), s.c_str(), bytes);
+      return out;
+    };
+
+    AutostartSnapshot simReg{};
+    simReg.existed = true;
+    simReg.type = REG_SZ;
+    simReg.data = makeStrBytes(Autostart::CurrentCommand());
+
+    bool simAllowSave = true;
+    bool simRegFail = false;
+    bool simPersistFail = false;
+    int regSetCalls = 0;
+    int regRestoreCalls = 0;
+    int persistCalls = 0;
+
+    SettingsWindow asWin;
+    SettingsWindow::Deps asDeps;
+    asDeps.store = &asStore;
+    asDeps.onChanged = [&](SettingField field) {
+      if (field != SettingField::Autostart) return asStore.SaveAtomic(&asErr);
+      const auto r = Autostart::ApplyWithPersist(
+          simAllowSave, asStore.cfg.settings.autostart,
+          [&]() {
+            ++persistCalls;
+            if (simPersistFail) return false;
+            return asStore.SaveAtomic(&asErr);
+          },
+          [&](AutostartSnapshot* out, std::wstring*) {
+            *out = simReg;
+            return true;
+          },
+          [&](bool want, std::wstring* e) {
+            ++regSetCalls;
+            if (simRegFail) {
+              if (e) *e = L"ERROR_ACCESS_DENIED";
+              return false;
+            }
+            if (want) {
+              simReg.existed = true;
+              simReg.type = REG_SZ;
+              simReg.data = makeStrBytes(Autostart::CurrentCommand());
+            } else {
+              simReg.existed = false;
+              simReg.type = REG_SZ;
+              simReg.data.clear();
+            }
+            return true;
+          },
+          [&](const AutostartSnapshot& snap, std::wstring*) {
+            ++regRestoreCalls;
+            simReg = snap;
+            return true;
+          });
+      return r.ok;
+    };
+    const bool okCreate = asWin.Create(GetModuleHandleW(nullptr), std::move(asDeps));
+
+    // 1) 注册表写/删失败：返回 false、不落盘、面板与内存回滚
+    simRegFail = true;
+    const bool rRegFail = okCreate && asWin.SetValue(SettingsWindow::kRowAutostart, 0);
+    ConfigStore reload1;
+    reload1.path = asStore.path;
+    std::wstring le1;
+    Check(L"B13-03 自启注册表失败：返回 false、不落盘且面板回滚",
+          okCreate && !rRegFail && persistCalls == 0 && simReg.existed &&
+          asStore.cfg.settings.autostart == true &&
+          asWin.ValueOf(SettingsWindow::kRowAutostart) == 1 &&
+          reload1.Load(&le1) && reload1.cfg.settings.autostart == true);
+
+    // 2) 注册表成功但落盘失败：返回 false、注册表快照与面板均回滚
+    simRegFail = false;
+    simPersistFail = true;
+    regSetCalls = 0;
+    regRestoreCalls = 0;
+    persistCalls = 0;
+    const auto origData = simReg.data;
+    const bool rPersistFail = okCreate && asWin.SetValue(SettingsWindow::kRowAutostart, 0);
+    Check(L"B13-03 自启落盘失败：返回 false 且注册表与面板回滚原值",
+          okCreate && !rPersistFail && persistCalls == 1 && regSetCalls == 1 &&
+          regRestoreCalls == 1 && simReg.existed && simReg.type == REG_SZ &&
+          simReg.data == origData && asStore.cfg.settings.autostart == true &&
+          asWin.ValueOf(SettingsWindow::kRowAutostart) == 1);
+
+    // 3) 只读降级态（!allowSave）：不触碰注册表且返回 false
+    simPersistFail = false;
+    simAllowSave = false;
+    regSetCalls = 0;
+    regRestoreCalls = 0;
+    persistCalls = 0;
+    const bool rReadOnly = okCreate && asWin.SetValue(SettingsWindow::kRowAutostart, 0);
+    Check(L"B13-03 自启只读降级态：不触碰注册表且面板回滚",
+          okCreate && !rReadOnly && regSetCalls == 0 && regRestoreCalls == 0 &&
+          persistCalls == 0 && simReg.existed &&
+          asStore.cfg.settings.autostart == true &&
+          asWin.ValueOf(SettingsWindow::kRowAutostart) == 1);
+
+    // 4) 非标准旧路径/带参自启值在落盘失败时无损恢复原始类型与字节（不得误删）
+    simAllowSave = true;
+    simPersistFail = false;
+    asWin.SetValue(SettingsWindow::kRowAutostart, 0);   // 先正常关闭以测再次开启失败
+    const auto customBytes = makeStrBytes(L"\"C:\\OldDir\\MacFolder.exe\" --minimized");
+    simReg.existed = true;
+    simReg.type = REG_EXPAND_SZ;
+    simReg.data = customBytes;
+    simPersistFail = true;
+    regRestoreCalls = 0;
+    const bool rCustomRollback = okCreate && asWin.SetValue(SettingsWindow::kRowAutostart, 1);
+    Check(L"B13-03 非标准旧路径自启命令在落盘失败时无损恢复原类型与原值",
+          okCreate && !rCustomRollback && regRestoreCalls == 1 && simReg.existed &&
+          simReg.type == REG_EXPAND_SZ && simReg.data == customBytes &&
+          asStore.cfg.settings.autostart == false &&
+          asWin.ValueOf(SettingsWindow::kRowAutostart) == 0);
   }
 
   // ---- ② 后半：重启保持（重新 Load 同一份文件）----

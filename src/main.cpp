@@ -650,6 +650,32 @@ bool ApplySettingsChange(AppState* app, mf::SettingField field) {
   //   修前丢弃 Persist() 返回值、无条件打印"已生效并落盘"：只读降级态（配置损坏）或磁盘满时
   //   用户以为改好了，下次启动却被配置里的旧值覆盖；自启更糟 —— 注册表写了、配置没写，
   //   下次启动 ApplyAutostart 又按配置把注册表抹回去。
+  if (field == mf::SettingField::Autostart) {
+    const auto res = mf::Autostart::ApplyWithPersist(
+        app->allowSave, app->store.cfg.settings.autostart,
+        [&]() { return Persist(app, (L"设置:" + what).c_str()); });
+    if (!res.ok) {
+      if (res.registryFailed) {
+        mf::Log::Error(L"设置: 自启应用失败 " + res.error + L" → 本次改动已撤销");
+        if (app->tray.created()) {
+          app->tray.ShowBalloon(
+              L"开机自启设置失败",
+              L"无法更新开机自启注册表项，本次改动已撤销，设置保持原值。");
+        }
+      } else {
+        mf::Log::Error(L"设置: " + what + L" **未落盘** → 本次改动已撤销（面板回滚到上次保存的值）");
+        if (app->tray.created()) {
+          app->tray.ShowBalloon(
+              L"设置未能保存",
+              L"「" + what + L"」写入配置文件失败，本次改动已撤销，设置保持原值。"
+              L"请检查 %APPDATA%\\MacFolder\\folders.json 是否只读、被占用或磁盘已满。");
+        }
+      }
+      return false;
+    }
+    mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
+    return true;
+  }
   const bool changingKey = field == mf::SettingField::Hotkey;
   const auto key = changingKey ? mf::ParseHotkey(app->store.cfg.settings.hotkey) : mf::HotkeySpec{};
   const bool reserve = changingKey && (!app->hotkeyRegistered ||
@@ -682,11 +708,6 @@ bool ApplySettingsChange(AppState* app, mf::SettingField field) {
     app->activeKey = key;
     app->hotkeyId = nextId;
     app->hotkeyRegistered = true;
-  } else if (field == mf::SettingField::Autostart) {
-    std::wstring err;
-    if (!mf::Autostart::SetEnabled(app->store.cfg.settings.autostart, &err)) {
-      mf::Log::Error(L"设置: 自启应用失败 " + err);
-    }
   } else if (field == mf::SettingField::GlassStrength) {
     // B7a-2 C：折射强度改即生效（正展开的窗口会重订阅抓帧并重建位移场）
     for (auto& w : app->widgets) {

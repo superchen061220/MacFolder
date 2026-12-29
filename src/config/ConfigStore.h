@@ -174,6 +174,8 @@ class ConfigStore {
   // 空配置补默认文件夹（内部走 NormalizeAppConfig）
   FolderConfig& EnsurePrimaryFolder();
 
+  static constexpr size_t kMaxConfigBytes = 1u << 20;
+
   AppConfig cfg;
   std::wstring path;  // 完整文件路径
 

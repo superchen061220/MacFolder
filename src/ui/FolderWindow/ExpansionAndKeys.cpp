@@ -21,8 +21,7 @@ bool FolderWindow::SetExpanded(bool on) {
   //   反馈 toast 留在收起态也没有可读的上下文（用户已经在看别的了）。
   HideBubbles();
   // 2026-10-28（KI-231①）：收起 ⇒ 丢弃"排队待启动"的点击（否则它会在下一次动画结束时偷偷生效）
-  pendingLaunchCell_ = -1;
-  pendingLaunchAdmin_ = false;
+  ClearPendingLaunch();
   const RECT beforeRect = rect();   // B7a-2：展开前窗口（行程包围盒要用）
   expanded_ = on;
   // 状态切换时取消挂起的"折射强度重建"（收起后不应再抓帧）。

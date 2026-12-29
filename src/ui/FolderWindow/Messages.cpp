@@ -311,6 +311,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       }
       // B5：内部排序同样要退出（否则插入线会一直亮着，下一次按下从旧位置开始）
       if (idrag_.active) CancelInternalDrag();
+      ClearPendingLaunch();
       // X-03（2026-12-21）：取消拖动后必须走**唯一的捕获收敛点** SyncCapture()。
       //   旧实现只清 drag_：captureHeld_ 仍为 true、系统捕获仍在窗口上；而 WM_LBUTTONUP 的
       //   拖动分支因 drag_.active==false 不再进入，也就没有机会 SyncCapture ⇒ 鼠标被已取消的
@@ -392,7 +393,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         hoverIndex_ = cell;
         // ---- B5：条目格按下 = 内部排序的拖动候选（设计-v6 §7.9：不走 OLE，更跟手）----
         //   为什么不用图标块那条 drag_：那条是"搬窗口"，语义完全不同，共用会把两件事混起来。
-        BeginInternalDrag(cell);
+        BeginInternalDrag(cell, &pt);
         RelayoutAndRedraw();   // 让"按下"这一帧就亮起来（ULW 没有局部失效）
         Log::Info(L"FolderWindow: 单击条目格 #" + std::to_wstring(cell) + L"（启动归 B5 键盘路径）");
       } else if (part == HitPart::Panel) {
@@ -436,15 +437,22 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //   这里按**终态面板几何**（`layout_.cells`，布局是在 Start 之前就排好的）解出格子，
         //   记下来等动画落定那一帧再启动（兑现点在 `TickAnimation` 的 justFinished 分支）。
         //   ⚠ 只在 `ShouldQueueClickDuringGrow` 为真时排队；静止态的 Panel 仍是"空白无动作"。
-        pendingLaunchCell_ = -1;
+        ClearPendingLaunch();
         if (ShouldQueueClickDuringGrow(expanded_, anim_.running(), anim_.kind(), anim_.progress())) {
           const int idx = LayoutEngine::CellIndexAtPoint(layout_, pt, (int)renderItems_.size());
           if (idx >= 0) {
             pendingLaunchCell_ = idx;
+            pendingLaunchPage_ = currentPage_;
             pendingLaunchAdmin_ = (GetKeyState(VK_SHIFT) < 0);
+            pendingLaunchReleased_ = false;
+            const int globalIdx = CellToItemIndex(idx);
+            if (globalIdx >= 0 && (size_t)globalIdx < model_.size()) {
+              pendingLaunchItemId_ = model_[(size_t)globalIdx].itemId;
+              pendingLaunchHasItemId_ = true;
+            }
             Log::Info(L"KI-231①: 生长动画期点击 → 排队格 #" + std::to_wstring(idx) +
                       L"（进度 " + std::to_wstring((int)(anim_.progress() * 100)) +
-                      L"%，待动画落定后启动）");
+                      L"%，待动画落定并同格松手后启动）");
           }
         }
         if (pendingLaunchCell_ < 0) {
@@ -488,11 +496,12 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
 
     case WM_MOUSEMOVE: {
-      // ---- B5：内部排序期间只更新插入位，不动窗口位置 ----
+      // ---- B5：内部排序期间只更新插入位，不动窗口位置；拖出展开面板则转入 OLE 拖出 ----
       if (idrag_.active) {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ClientToScreen(hwnd_, &pt);
         UpdateInternalDrag(pt);
+        HandoffInternalDragToDragOut(pt);
         return 0;
       }
       if (!drag_.active) {
@@ -534,16 +543,20 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         pressIndex_ = -1;
         RelayoutAndRedraw();
       }
-      // ---- 2026-10-28（KI-231①）：动画期排队的点击 —— 松手点必须仍落在同一格 ----
-      //   （用户按下后拖到别处再松手不算点击，与非动画期的 KI-232 口径一致）
+      // ---- 2026-10-28（KI-231①）：动画期排队的点击 —— 松手点必须仍落在同一页同一项 ----
+      //   （用户按下后拖到别处、翻页或 Undo 改模型后再松手都不算原项点击）
       if (pendingLaunchCell_ >= 0) {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ClientToScreen(hwnd_, &pt);
         const int nowCell = LayoutEngine::CellIndexAtPoint(layout_, pt, (int)renderItems_.size());
-        if (nowCell != pendingLaunchCell_) {
-          Log::Info(L"KI-231①: 松手点已移开（格 #" + std::to_wstring(pendingLaunchCell_) +
+        if (currentPage_ != pendingLaunchPage_ || nowCell != pendingLaunchCell_) {
+          Log::Info(L"KI-231①: 松手点已移开或翻页（格 #" + std::to_wstring(pendingLaunchCell_) +
                     L" → #" + std::to_wstring(nowCell) + L"）→ 取消排队");
-          pendingLaunchCell_ = -1;
+          ClearPendingLaunch();
+        } else if (anim_.running()) {
+          pendingLaunchReleased_ = true;
+        } else {
+          FlushPendingLaunch();
         }
       }
       // ---- B5：内部拖动结束 —— 落点决定新顺序，改了顺序就落盘并记撤销 ----
@@ -552,6 +565,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         ClientToScreen(hwnd_, &pt);
         const bool wasDrag = idrag_.moved;
         const int pressedIdx = idrag_.from;
+        const uint64_t pressedItemId = idrag_.fromItemId;
+        const bool pressedHasItemId = idrag_.hasItemId;
         if (!wasDrag) {
           // ---- KI-232（2026-10-27，用户上报「鼠标交互不灵敏」）：**单击条目 = 启动** ----
           //   修前：这一击落到 `CommitInternalDrag` 的「未移动（按点击处理）」分支，而那个分支
@@ -563,12 +578,18 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
           idrag_.active = false;
           idrag_.moved = false;
           idrag_.from = -1;
+          idrag_.fromItemId = 0;
+          idrag_.hasItemId = false;
           SetDropHighlight(-1);
-          // 按下与抬起必须落在**同一项**（用户拖到别处再松手不算点击）
+          // 按下与抬起必须落在**同一项**（用户拖到别处或期间模型变化都不算原项点击）
           int cell = -1;
           const HitPart part = HitTestPart(pt, &cell);
           const int idx = (part == HitPart::Cell) ? CellToItemIndex(cell) : -1;
-          if (idx >= 0 && idx == pressedIdx) {
+          const bool sameItem = pressedHasItemId
+              ? (idx >= 0 && (size_t)idx < model_.size() &&
+                 model_[(size_t)idx].itemId == pressedItemId)
+              : (idx >= 0 && idx == pressedIdx);
+          if (sameItem) {
             LaunchCell(cell, GetKeyState(VK_SHIFT) < 0);   // Shift+单击 = 管理员（同一条契约）
           }
           return 0;

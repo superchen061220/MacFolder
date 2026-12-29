@@ -1,6 +1,8 @@
 #pragma once
 #include <windows.h>
 
+#include <cstdint>
+
 namespace mf::folder_detail {
 // ---- KI-187（2026-10-18）：展开态的"可见玻璃形状"判据 ----
 //   一次性算好「面板 ∩ 窗口」的区域内缩留白（像素 + 圆角像素）；
@@ -30,6 +32,8 @@ struct DragState {
 struct InternalDrag {
   bool active = false;
   int from = -1;
+  uint64_t fromItemId = 0;
+  bool hasItemId = false;
   POINT start{0, 0};
   int threshold = 4;
   bool moved = false;

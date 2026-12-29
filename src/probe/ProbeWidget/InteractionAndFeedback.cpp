@@ -157,6 +157,73 @@ void WidgetCases::InteractionAndFeedback() {
               std::to_wstring(cell) + L" 动画中=" + std::to_wstring((int)stillAnimating) +
               L" 排队兑现=" + std::to_wstring(widget.growClickFlushes()) + L"次 修前值=" +
               std::to_wstring(beforeIdx));
+
+    // B13-06：生长动画期按住跨越终帧不得提前启动；异格松手取消；同格松手仅启动一次
+    {
+      const RECT cr0 = widget.layout().cells[0];
+      const POINT pc0{cr0.left + (cr0.right - cr0.left) / 2, cr0.top + (cr0.bottom - cr0.top) / 2};
+
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const int flush0 = widget.growClickFlushes();
+      widget.SetExpanded(true);
+      Sleep(230);
+      widget.TickAnimation();
+      const bool animAtPress1 = widget.animating();
+      SendMessageW(h2, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor2(pc, h2));
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const int flushAfterFinish1 = widget.growClickFlushes();
+      gate.Check(L"B13-06 生长动画期长按跨越终帧未松手时不提前启动",
+                 animAtPress1 && flushAfterFinish1 == flush0,
+                 L"animAtPress=" + std::to_wstring((int)animAtPress1) +
+                     L" flushes=" + std::to_wstring(flushAfterFinish1) + L"/" +
+                     std::to_wstring(flush0));
+      SendMessageW(h2, WM_LBUTTONUP, 0, lParamFor2(pc0, h2));
+      gate.Check(L"B13-06 跨越终帧后移到异格松手取消启动",
+                 widget.growClickFlushes() == flush0,
+                 L"flushes=" + std::to_wstring(widget.growClickFlushes()) + L"/" +
+                     std::to_wstring(flush0));
+
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const int flush1 = widget.growClickFlushes();
+      widget.SetExpanded(true);
+      Sleep(230);
+      widget.TickAnimation();
+      const bool animAtPress2 = widget.animating();
+      SendMessageW(h2, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor2(pc, h2));
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      const bool heldQuiet = widget.growClickFlushes() == flush1;
+      SendMessageW(h2, WM_LBUTTONUP, 0, lParamFor2(pc, h2));
+      gate.Check(L"B13-06 跨越终帧后同格松手仅启动一次",
+                 animAtPress2 && heldQuiet && widget.growClickFlushes() == flush1 + 1 &&
+                     widget.lastLaunchedItemIndex() == cell,
+                 L"animAtPress=" + std::to_wstring((int)animAtPress2) +
+                     L" flushes=" + std::to_wstring(widget.growClickFlushes()) + L"/" +
+                     std::to_wstring(flush1 + 1));
+
+      // 跨越终帧后若发生翻页，即使松手落在同格坐标也不得误启动下一页条目
+      widget.SetExpanded(false);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetPage(0);
+      const int flush2 = widget.growClickFlushes();
+      widget.SetExpanded(true);
+      Sleep(230);
+      widget.TickAnimation();
+      const bool animAtPress3 = widget.animating();
+      SendMessageW(h2, WM_LBUTTONDOWN, MK_LBUTTON, lParamFor2(pc0, h2));
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      widget.SetPage(1);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+      SendMessageW(h2, WM_LBUTTONUP, 0, lParamFor2(pc0, h2));
+      gate.Check(L"B13-06 跨越终帧后翻页再同格松手取消启动",
+                 animAtPress3 && widget.page() == 1 && widget.growClickFlushes() == flush2,
+                 L"page=" + std::to_wstring(widget.page()) + L" flushes=" +
+                     std::to_wstring(widget.growClickFlushes()) + L"/" +
+                     std::to_wstring(flush2));
+      widget.SetPage(0);
+      while (widget.animating()) { widget.TickAnimation(); Sleep(1); }
+    }
   }
 
   // ================= B7b-3b/3c（2026-10-28）：气泡（tooltip / 反馈）=================

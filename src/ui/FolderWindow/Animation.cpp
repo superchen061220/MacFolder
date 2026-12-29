@@ -338,16 +338,8 @@ bool FolderWindow::TickAnimation() {
     // ---- 2026-10-28（KI-231①）：兑现"生长动画期排队的点击" ----
     //   放在 justFinished（而不是帧循环出口）：探针用虚拟时钟手动驱动 TickAnimation 时
     //   也走这里 ⇒ 可确定性断言，不必依赖真实计时（KI-199 的教训）。
-    if (pendingLaunchCell_ >= 0) {
-      const int cell = pendingLaunchCell_;
-      const bool admin = pendingLaunchAdmin_;
-      pendingLaunchCell_ = -1;
-      pendingLaunchAdmin_ = false;
-      Log::Info(L"KI-231①: 动画落定 → 执行排队的点击（格 #" + std::to_wstring(cell) + L"）");
-      if (expanded_ && CellToItemIndex(cell) >= 0) {
-        ++growClickFlushCount_;
-        LaunchCell(cell, admin);
-      }
+    if (pendingLaunchCell_ >= 0 && pendingLaunchReleased_) {
+      FlushPendingLaunch();
     }
   } else {
     UpdateLayeredContent(anim_.progress());

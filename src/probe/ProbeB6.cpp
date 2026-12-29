@@ -215,6 +215,39 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
           GetFileAttributesW(tmp.c_str()) == INVALID_FILE_ATTRIBUTES);
   }
 
+  // B13-02：序列化结果超过 1 MiB 上限时拒绝写入，保留原配置字节且不留临时文件
+  {
+    ConfigStore over;
+    over.path = sandbox + L"\\oversize.json";
+    over.EnsurePrimaryFolder().name = L"基线";
+    std::wstring error;
+    std::string beforeBytes, afterBytes;
+    const bool savedBase = over.SaveAtomic(&error) && ReadAllBytes(over.path, &beforeBytes);
+    auto& f = over.EnsurePrimaryFolder();
+    f.hasItems = true;
+    const std::wstring pad(600, L'A');
+    for (int i = 0; i < 1800; ++i) {
+      ConfigItem it;
+      it.path = L"C:\\oversize\\" + std::to_wstring(i) + L".exe";
+      it.order = i;
+      it.display = pad;
+      f.items.push_back(std::move(it));
+    }
+    error.clear();
+    const bool blocked = !over.SaveAtomic(&error);
+    const auto tmp = over.path + L".tmp." + std::to_wstring(GetCurrentProcessId());
+    ConfigStore reload;
+    reload.path = over.path;
+    std::wstring loadErr;
+    Check(L"B13-02 超 1 MiB 配置拒绝覆盖原文件且原文件仍可载入",
+          savedBase && blocked && !error.empty() &&
+          ReadAllBytes(over.path, &afterBytes) && afterBytes == beforeBytes &&
+          GetFileAttributesW(tmp.c_str()) == INVALID_FILE_ATTRIBUTES &&
+          reload.Load(&loadErr) && reload.cfg.folders.size() == 1 &&
+          reload.cfg.folders[0].name == L"基线",
+          error);
+  }
+
   // ---- S1：settings 缺省值（配置里没有 settings 字段）----
   {
     const std::string json = R"({"schema":2,"folders":[

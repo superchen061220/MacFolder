@@ -700,7 +700,7 @@ ConfigStore::ReadResult ConfigStore::ReadFileText(std::wstring* out) const {
     CloseHandle(h);
     return ReadResult::Empty;
   }
-  if (sz.QuadPart > (1 << 20)) {
+  if (sz.QuadPart > static_cast<LONGLONG>(kMaxConfigBytes)) {
     CloseHandle(h);
     return ReadResult::TooLarge;
   }
@@ -783,6 +783,13 @@ bool ConfigStore::WriteFileAtomic(const std::wstring& target, const std::string&
   //   目标不存在时回落 MoveFileEx（此时没有"旧版本"可备份）。
   if (target.empty()) {
     if (err) *err = L"目标路径为空（Save 前需先 Load 以确定路径）";
+    return false;
+  }
+  if (utf8.size() > kMaxConfigBytes) {
+    if (err) {
+      *err = L"配置大小超过上限（" + std::to_wstring(utf8.size()) + L" > " +
+             std::to_wstring(kMaxConfigBytes) + L" 字节），已拒绝保存以防下次无法载入";
+    }
     return false;
   }
 

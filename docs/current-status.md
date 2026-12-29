@@ -1,7 +1,7 @@
 # MacFolder 当前审查报告与状态（2026-12-29）
 
 > **本文定位**：当前唯一的未决问题与验收待办总清单。历史审查/审计报告保留当时现场与复现过程；**所有已验证修复的条目已移出 §1 归入 §2**，不再混在待办中。
-> **最新验证基线**：Batch 4–12，涵盖 CI 双模式校验、崩溃时尝试刷出日志、REV-14/15/16/18 架构维护、Batch 7–11 边界修复及 2026-12-29 审查发现 `R261229-01..06` 全部闭环。最新双构建 `/W4` 零警告。
+> **最新验证基线**：Batch 4–13，涵盖 CI 双模式校验、崩溃时尝试刷出日志、REV-14/15/16/18 架构维护、Batch 7–11 边界修复、2026-12-29 审查发现 `R261229-01..06`（Batch 12）及 Batch 13 审计发现 `B13-01..06` 全部闭环。最新双构建 `/W4` 零警告。
 
 ## 0. 结论速览（2026-12-29 清点后）
 
@@ -19,10 +19,10 @@
 
 | 构建 | SHA-256 | 探针行为验证 |
 |---|---|---|
-| Release（`build`） | `1CCA1A1A234363F01A4683C54A0F2474AD5E293B54A73435AF4244CFA17202FF` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
-| slim（`build-slim`） | `8EE5316004C8329EAAD3C9E6B3B004A0ED5B8B354F52137A1823C20045FAFC06` | 拒绝探针，按预期退出 2 |
+| Release（`build`） | `E0C3A8077447EBC2893C290A73E7C5C4CBB31149C3BF2DA813FE463FBB41BC0C` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
+| slim（`build-slim`） | `8EDB4C448E5B5BE5BC6E9DCFBD4CAEEB798DF4174B6676F04BFFCB4B97B911E5` | 拒绝探针，按预期退出 2 |
 
-- **全量门禁（Batch 12 · `batch12-full`）**：13 支正例共 **1,148 项 ALL GREEN**（`test-widget` 335/0、`test-render` 233/0、`test-layout` 89/0、`b5-test-drop` 76/0、`b5-test-undo` 62/0、`test-config` 78/0、`test-app` 76/0、`test-crash` 21/0、`test-crashdump` 4/0、`test-settings` 97/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组（`b5-test-drop-break`、`b5-test-undo-break`、`probe-glass-snapshot-break`）均如期报红；日志见 [ANIM-scale-gate-batch12-full-20261229-1326.log](evidence/ANIM-scale-gate-batch12-full-20261229-1326.log)。Batch 12 新增 OLE 效果协商与 JSON 有限极值往返断言此前已完成门禁 0 负向证明（旧实现分别报红 `76/1`、`78/1`，还原后回绿 `76/0`、`78/0`）。
+- **全量门禁（Batch 13 · `batch13-full`）**：13 支正例共 **1,164 项 ALL GREEN**（`test-widget` 339/0、`test-render` 233/0、`test-layout` 89/0、`b5-test-drop` 81/0、`b5-test-undo` 62/0、`test-config` 79/0、`test-app` 76/0、`test-crash` 21/0、`test-crashdump` 6/0、`test-settings` 101/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组（`b5-test-drop-break`、`b5-test-undo-break`、`probe-glass-snapshot-break`）均如期报红；日志见 [ANIM-scale-gate-batch13-full-20261229-1400.log](evidence/ANIM-scale-gate-batch13-full-20261229-1400.log)。Batch 13 新增 16 条回归断言（含 GPT 二次审查补强的 4 条）均已覆盖并在门禁 0 负向证明中确认能捕获旧行为。
 - **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；按 D78 仍需静置完成正式 300s 基准）。
 
 ---
@@ -116,6 +116,15 @@ DPI 换算对负坐标对称取整，零 DPI 按 96 处理。设备名与工作�
 - **`R261229-03`（P3 · 后台抓取代次保护）**：`DesktopBackdropService.cpp` 动画无缓存降级分支仅在 `myGen == gen_` 时清 `pending_`，避免清掉更新的待处理请求。
 - **`R261229-04`（P3 · DComp 错误阶段诊断）**：`CompositionHost.cpp` 拆分 `CreateVisual(glassVisual)` 与 `AddVisual` 错误检查，保留准确失败阶段。
 - **`R261229-05` / `R261229-06`（P3 · 验收清单对账）**：`B8-验收清单-20261130.md` 修正自动覆盖计数 10→11、注明 §2 历史快照口径，并将 A10 正常退出后托盘图标消失观察补入 B8 §3 与本文 REV-09。
+
+### Batch 13 深度审计修复（2026-12-29，关闭 `B13-01..06`）
+
+- **`B13-01`（P2 · 崩溃转储归属过滤）**：`CrashHandler.cpp` 的 `PruneOldDumps()` 仅计数并裁剪符合本程序命名格式（`MacFolder-YYYYMMDD-HHMMSS-p<PID>.dmp`）的文件，不再误删同目录其他程序的 `.dmp`；`ProbeCrash.cpp` 新增 2 条断言（`test-crashdump` 4→6）。
+- **`B13-02`（P2 · 配置写入 1 MiB 上限对齐）**：`ConfigStore` 读写共用 `kMaxConfigBytes = 1u << 20`，`WriteFileAtomic()` 创建临时文件前拒绝超限写入并保留原文件；`ProbeB6.cpp` 新增 1 条断言（`test-config` 78→79）。
+- **`B13-03`（P2 · 自启注册表与落盘事务回滚）**：`Autostart::ApplyWithPersist()` 统一处理只读降级保护、注册表预写失败拒提交及落盘失败按原始类型/字节快照无损恢复（不误删旧路径或带参自启命令），`main.cpp` 的 `ApplySettingsChange()` 接入该事务并在失败时提示气泡与返回 `false`；`ProbeSettings.cpp` 新增 4 条断言（`test-settings` 97→101）。
+- **`B13-04`（P1 · 拖出面板接入 `StartDragOut`）**：`Messages.cpp` 的 `WM_MOUSEMOVE` 经 `HandoffInternalDragToDragOut()` 在越过拖动阈值且指针离开当前展开面板时结束内部拖动并经 `StartDragOutByIndex()` 按稳定 `itemId` 发起 OLE 拖出（支持跨页拖动且不干扰直接调用 `UpdateInternalDrag()` 的排序单测），返回后 `SyncCapture()` 恢复捕获；`ProbeB5/DropCopy.cpp` 新增 2 条断言。
+- **`B13-05`（P1 · 拖动/点击稳定 `itemId` 校验）**：`InternalDrag` 记录稳定 `fromItemId`；松手单击与 `CommitInternalDrag()` 均核对/重解 `itemId`，防止期间 `Undo()` 改模型导致误启动或误排其他条目；`ProbeB5/DropCopy.cpp` 新增 2 条断言。
+- **`B13-06`（P2 · 生长动画期排队点击需同页同项松手确认）**：`FolderWindow` 新增 `pendingLaunchReleased_`、`pendingLaunchPage_`、`pendingLaunchItemId_` 校验，终帧仅在已同格松手时兑现，按住跨越终帧后移开、翻页或 `Undo` 改模型均取消启动、同格同项松手仅启动一次；`ProbeWidget/InteractionAndFeedback.cpp` 新增 4 条断言（`test-widget` 335→339），`ProbeB5/DropCopy.cpp` 新增 1 条模型变化断言（`b5-test-drop` 76→81）。
 
 ### 2.2 2026-12-25 复核前已解决的历史项（简表留档）
 

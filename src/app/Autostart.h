@@ -13,9 +13,24 @@
 
 #include <windows.h>
 
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace mf {
+
+struct AutostartSnapshot {
+  bool existed = false;
+  DWORD type = REG_SZ;
+  std::vector<BYTE> data;
+};
+
+struct AutostartCommitResult {
+  bool ok = false;
+  bool registryFailed = false;
+  bool persistFailed = false;
+  std::wstring error;
+};
 
 class Autostart {
  public:
@@ -30,9 +45,25 @@ class Autostart {
   // 查询：该值存在**且**等于当前 exe 的命令行才算启用（换过安装路径要重新写）
   static bool IsEnabled(const std::wstring& valueName = kValueName, std::wstring* rawValue = nullptr);
 
+  // 读取/恢复指定值的原始注册表快照（用于落盘失败时无损还原旧路径或带参命令）
+  static bool ReadSnapshot(AutostartSnapshot* out, std::wstring* err = nullptr,
+                           const std::wstring& valueName = kValueName);
+  static bool RestoreSnapshot(const AutostartSnapshot& snap, std::wstring* err = nullptr,
+                              const std::wstring& valueName = kValueName);
+
   // 写/删注册表值。on=false 时删除本程序的值（不存在不算失败）。
   static bool SetEnabled(bool on, std::wstring* err = nullptr,
                          const std::wstring& valueName = kValueName);
+
+  // 自启开关与配置落盘的事务协同：
+  //   1. 只读降级态（!allowSave）禁止触碰注册表，直接返回 persistFailed；
+  //   2. 先捕获注册表原始快照并应用变更，失败则不落盘、返回 registryFailed；
+  //   3. 再执行 persistFn 落盘；若落盘失败则按原始快照无损恢复（不误删旧路径/带参命令）。
+  static AutostartCommitResult ApplyWithPersist(
+      bool allowSave, bool wantEnabled, const std::function<bool()>& persistFn,
+      const std::function<bool(AutostartSnapshot*, std::wstring*)>& snapshotFn = {},
+      const std::function<bool(bool, std::wstring*)>& setEnabledFn = {},
+      const std::function<bool(const AutostartSnapshot&, std::wstring*)>& restoreFn = {});
 };
 
 }  // namespace mf
