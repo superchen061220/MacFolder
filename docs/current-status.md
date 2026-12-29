@@ -15,15 +15,14 @@
 
 ### 最新构建与门禁快照（2026-12-29）
 
-Release（独立临时验证构建，因桌面用户实例占用 `build\bin\MacFolder.exe`）与 `build-slim` 均构建成功，两个版本的 `/W4` 编译警告均为 0；slim 探针拒绝退出码 2 验证通过。
+正式 Release（`build\bin\MacFolder.exe`）与 `build-slim` 均构建成功，两个版本的 `/W4` 编译警告均为 0；`check-build-modes.ps1` 双模式校验全部通过（Release 含探针 exit 0、slim 拒绝探针 exit 2、无 `CaptureService` 启动依赖）。
 
 | 构建 | SHA-256 | 探针行为验证 |
 |---|---|---|
-| Release（临时验证构建） | `6F1705B6F4F63C67295FFDB39D15C92975FEF41D31FAB2D7A834412FBB190B6B` | 含探针，7 支相关门禁全绿 |
+| Release（`build`） | `1CCA1A1A234363F01A4683C54A0F2474AD5E293B54A73435AF4244CFA17202FF` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
 | slim（`build-slim`） | `8EE5316004C8329EAAD3C9E6B3B004A0ED5B8B354F52137A1823C20045FAFC06` | 拒绝探针，按预期退出 2 |
 
-- **本轮门禁（Batch 12 · `r261229`）**：6 支正例 392 项全过（`b5-test-drop` 76/0、`test-config` 78/0、`test-app` 76/0、`test-layout` 89/0、`test-material` 39/0、`test-capture` 34/0），`b5-test-drop-break` 如期报红（exit 2）；新增 OLE 效果协商与 JSON 有限极值往返断言均完成门禁 0 负向证明（旧实现分别报红 `76/1`、`78/1`，还原后回绿 `76/0`、`78/0`）。
-- **跨批次累计覆盖**：13 支正例共 **1,148 项**（`run-gate.ps1` Expect 已同步为 `drop 76 / config 78`）。本轮未跑 Widget，Batch 8 的 `test-widget` 335/1，仅 D54 收起抖动率超限（3/99 ≈ 3.03%，阈值 3%）。此前的[材质、抓帧及玻璃正例](evidence/ANIM-scale-gate-rev28-20261228-1908.log)和[强杀测试](evidence/ANIM-scale-gate-rev28-crash-20261228-2230.log)结果保留。
+- **全量门禁（Batch 12 · `batch12-full`）**：13 支正例共 **1,148 项 ALL GREEN**（`test-widget` 335/0、`test-render` 233/0、`test-layout` 89/0、`b5-test-drop` 76/0、`b5-test-undo` 62/0、`test-config` 78/0、`test-app` 76/0、`test-crash` 21/0、`test-crashdump` 4/0、`test-settings` 97/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组（`b5-test-drop-break`、`b5-test-undo-break`、`probe-glass-snapshot-break`）均如期报红；日志见 [ANIM-scale-gate-batch12-full-20261229-1326.log](evidence/ANIM-scale-gate-batch12-full-20261229-1326.log)。Batch 12 新增 OLE 效果协商与 JSON 有限极值往返断言此前已完成门禁 0 负向证明（旧实现分别报红 `76/1`、`78/1`，还原后回绿 `76/0`、`78/0`）。
 - **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；按 D78 仍需静置完成正式 300s 基准）。
 
 ---
