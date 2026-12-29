@@ -19,10 +19,10 @@
 
 | 构建 | SHA-256 | 探针行为验证 |
 |---|---|---|
-| Release（临时验证构建，桌面实例占用 `build\bin\MacFolder.exe`） | `787B527DB97D7F5C06E848346793868DEA85D47C571F7E686EAA1E015580CE93` | 含探针，晶莹玻璃相关 6 支正例 + 1 支破坏组 + `probe-gpu-glass` 全绿 |
+| Release（`build`） | `A50FF9330FB64396AC0285F6E35BBD2E334D0D728D47DFAD3C198641B4CA265F` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
 | slim（`build-slim`） | `76D5F4D789D8F6892108FF1C88D13744767416128175B1453E924FD0AD9DD38D` | 拒绝探针，按预期退出 2 |
 
-- **本轮验证（晶莹水晶玻璃优化）**：`test-render` 237/0（+4 条色彩/通透/真透断言）、`test-material` 39/0、`test-layout` 89/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0、`probe-glass-snapshot-break` 4/1（仅 `GS-03` 报红）、`probe-gpu-glass` exit 0；13 支正例累计期望计数同步至 **1,173 项**（`run-gate.ps1` `test-render` 233→237）。Batch 14 全量 1,169 项日志保留于 [ANIM-scale-gate-batch14-full-20261229-1414.log](evidence/ANIM-scale-gate-batch14-full-20261229-1414.log)。
+- **全量门禁（晶莹水晶玻璃 · `crystal-full`）**：13 支正例共 **1,173 项 ALL GREEN**（`test-widget` 339/0、`test-render` 237/0、`test-layout` 89/0、`b5-test-drop` 81/0、`b5-test-undo` 62/0、`test-config` 79/0、`test-app` 78/0、`test-crash` 21/0、`test-crashdump` 6/0、`test-settings` 104/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组均如期报红；另 `probe-gpu-glass` exit 0、`tools/recheck/test-uninstall.ps1` 5/5 PASS；日志见 [ANIM-scale-gate-crystal-full-20261229-1443.log](evidence/ANIM-scale-gate-crystal-full-20261229-1443.log)。
 - **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；按 D78 仍需静置完成正式 300s 基准）。
 
 ---
