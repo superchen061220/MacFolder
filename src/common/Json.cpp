@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -328,9 +329,14 @@ void Value::DumpTo(std::string& out, int indent, int depth) const {
         _snprintf_s(buf, _TRUNCATE, "%lld", (long long)n_);
         out += buf;
       } else {
-        char buf[40];
-        _snprintf_s(buf, _TRUNCATE, "%.10g", n_);
-        out += buf;
+        char buf[64];
+        const auto res = std::to_chars(buf, buf + sizeof(buf), n_, std::chars_format::general);
+        if (res.ec == std::errc{}) {
+          out.append(buf, static_cast<size_t>(res.ptr - buf));
+        } else {
+          _snprintf_s(buf, _TRUNCATE, "%.17g", n_);
+          out += buf;
+        }
       }
       break;
     }

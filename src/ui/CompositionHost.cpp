@@ -140,7 +140,8 @@ bool CompositionHost::Init(HWND hwnd, std::wstring* err) {
   hr = m->root->AddVisual(m->contentVisual.Get(), FALSE, nullptr);
   if (FAILED(hr)) return fail(L"AddVisual 失败 hr=" + std::to_wstring((long)hr));
   hr = m->dcomp->CreateVisual(m->glassVisual.GetAddressOf());
-  if (SUCCEEDED(hr)) hr = m->root->AddVisual(m->glassVisual.Get(), TRUE, nullptr);
+  if (FAILED(hr)) return fail(L"CreateVisual(glass) 失败 hr=" + std::to_wstring((long)hr));
+  hr = m->root->AddVisual(m->glassVisual.Get(), TRUE, nullptr);
   if (FAILED(hr)) return fail(L"玻璃 AddVisual 失败 hr=" + std::to_wstring((long)hr));
   hr = m->target->SetRoot(m->root.Get());
   if (FAILED(hr)) return fail(L"SetRoot 失败 hr=" + std::to_wstring((long)hr));

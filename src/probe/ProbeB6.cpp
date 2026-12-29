@@ -163,6 +163,24 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
         !json::Parse("1.", &number) && !json::Parse("1e", &number) &&
         !json::Parse("1e+", &number) && !json::Parse("1e9999", &number) &&
         json::Parse("-0.25E+2", &number) && !json::Parse("0", nullptr));
+  {
+    const double samples[] = {
+        std::numeric_limits<double>::max(),
+        std::numeric_limits<double>::lowest(),
+        1e300,
+        0.1234567890123456,
+    };
+    bool roundTripOk = true;
+    for (double v : samples) {
+      json::Value parsed;
+      const std::string dumped = json::Value(v).Dump();
+      if (!json::Parse(dumped, &parsed) || !parsed.IsNumber() || parsed.AsNumber() != v) {
+        roundTripOk = false;
+        break;
+      }
+    }
+    Check(L"JSON 有限浮点极值与高精度小数往返回读", roundTripOk);
+  }
 
   const std::wstring sandbox = MakeSandbox(L"config");
   const std::wstring cfgPath = sandbox + L"\\folders.json";

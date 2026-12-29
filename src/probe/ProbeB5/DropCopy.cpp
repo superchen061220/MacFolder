@@ -33,6 +33,58 @@ void Cases::DropCopy() {
     if (dropTarget) dropTarget->DragLeave();
     gate.Check(L"A2 非文件拖入后 DragOver 仍拒绝", rejected);
 
+    // 效果协商：仅当源端允许 COPY 时接受，MOVE/LINK/NONE 必须拒绝且清高亮、不调用 OnDropFiles
+    {
+      struct FakeHost final : b5::DropHost {
+        int highlight = -1;
+        int dropCalls = 0;
+        b5::DropTargetInfo QueryDropTargetInfo(POINT, bool) const override {
+          b5::DropTargetInfo info;
+          info.isPanel = true;
+          info.cell = 1;
+          info.itemCount = 3;
+          return info;
+        }
+        bool OnDropFiles(const std::vector<std::wstring>&, int) override {
+          ++dropCalls;
+          return true;
+        }
+        void OnDropHighlight(int insertionIndex) override { highlight = insertionIndex; }
+      };
+      FakeHost fakeHost;
+      b5::DropTarget target(&fakeHost, nullptr);
+      Microsoft::WRL::ComPtr<IDataObject> fileObj;
+      fileObj.Attach(new b5::FileDataObject({sandbox + L"\\src\\eff.lnk"}, DROPEFFECT_COPY));
+      DWORD effCopy = 0, effBoth = 0;
+      const bool okCopy = target.SimulateDrop(fileObj.Get(), dropPt, &effCopy, DROPEFFECT_COPY);
+      const bool okBoth = target.SimulateDrop(fileObj.Get(), dropPt, &effBoth,
+                                              DROPEFFECT_COPY | DROPEFFECT_MOVE);
+      gate.Check(L"A2 OLE 拖入效果协商：允许 COPY 或 COPY|MOVE 仅返回 COPY",
+                 okCopy && effCopy == DROPEFFECT_COPY &&
+                 okBoth && effBoth == DROPEFFECT_COPY && fakeHost.dropCalls == 2);
+
+      DWORD effMoveSim = DROPEFFECT_MOVE;
+      const bool okMoveSim = target.SimulateDrop(fileObj.Get(), dropPt, &effMoveSim, DROPEFFECT_MOVE);
+      DWORD effMoveDirect = DROPEFFECT_MOVE;
+      DWORD effLinkDirect = DROPEFFECT_LINK;
+      DWORD effNoneDirect = DROPEFFECT_NONE;
+      DWORD enterCopy = DROPEFFECT_COPY;
+      DWORD overMove = DROPEFFECT_MOVE;
+      const bool overCleared =
+          target.DragEnter(fileObj.Get(), 0, pt, &enterCopy) == S_OK &&
+          enterCopy == DROPEFFECT_COPY && fakeHost.highlight >= 0 &&
+          target.DragOver(0, pt, &overMove) == S_OK &&
+          overMove == DROPEFFECT_NONE && fakeHost.highlight == -1;
+      target.DragLeave();
+      const bool directRejected =
+          target.Drop(fileObj.Get(), 0, pt, &effMoveDirect) == S_OK && effMoveDirect == DROPEFFECT_NONE &&
+          target.Drop(fileObj.Get(), 0, pt, &effLinkDirect) == S_OK && effLinkDirect == DROPEFFECT_NONE &&
+          target.Drop(fileObj.Get(), 0, pt, &effNoneDirect) == S_OK && effNoneDirect == DROPEFFECT_NONE;
+      gate.Check(L"A2 OLE 拖入效果协商：MOVE/LINK/NONE 均拒绝且 DragOver 降级清高亮",
+                 !okMoveSim && effMoveSim == DROPEFFECT_NONE &&
+                 overCleared && directRejected && fakeHost.dropCalls == 2);
+    }
+
     const std::wstring newFile = MakeFile(sandbox + L"\\src\\dragged.lnk", "LNK-CONTENT");
 
     // ⚠ 这里刻意不走 b5::DropTarget（它需要真实 IDataObject）；但为了**不另写一份实现**，

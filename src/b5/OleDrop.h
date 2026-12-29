@@ -61,7 +61,8 @@ class DropTarget final : public IDropTarget {
   void Unregister();
 
   // 夹具用：直接喂一个 IDataObject 走同一条路径（不投递真实输入）
-  bool SimulateDrop(IDataObject* data, POINT ptScreen, DWORD* effectOut);
+  bool SimulateDrop(IDataObject* data, POINT ptScreen, DWORD* effectOut,
+                    DWORD allowedEffects = DROPEFFECT_COPY);
 
  private:
   // 从 IDataObject 取 CF_HDROP 的路径列表；拿不到返回空

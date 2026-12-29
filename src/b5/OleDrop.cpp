@@ -166,32 +166,46 @@ int DropTarget::ComputeInsertionIndex(POINT ptScreen) const {
 }
 
 STDMETHODIMP DropTarget::DragEnter(IDataObject* data, DWORD, POINTL pt, DWORD* effect) {
+  const DWORD sourceAllowed = effect ? *effect : DROPEFFECT_NONE;
+  const DWORD negotiated = sourceAllowed & AllowedEffectsForDropIn();
   std::vector<std::wstring> paths;
   // 只接文件；不接纯文本/位图（设计 §7.9 只定义 CF_HDROP，CF_UNICODETEXT 作 URL 兜底属 B6）
   dragAccepted_ = ExtractDropPaths(data, &paths);
-  if (!dragAccepted_) {
-    if (lastIndex_ >= 0) DragLeave();
+  if (!dragAccepted_ || negotiated == DROPEFFECT_NONE) {
+    if (lastIndex_ >= 0) {
+      lastIndex_ = -1;
+      if (host_) host_->OnDropHighlight(-1);
+    }
     if (effect) *effect = DROPEFFECT_NONE;
-    mf::Log::Info(L"DropTarget: DragEnter 被拒（IDataObject 里没有 CF_HDROP）");
+    mf::Log::Info(!dragAccepted_
+                      ? L"DropTarget: DragEnter 被拒（IDataObject 里没有 CF_HDROP）"
+                      : L"DropTarget: DragEnter 被拒（源端不允许复制）");
     return S_OK;
   }
   const POINT sp{pt.x, pt.y};
   const int idx = ComputeInsertionIndex(sp);
   if (idx < 0) {
+    if (lastIndex_ >= 0) {
+      lastIndex_ = -1;
+      if (host_) host_->OnDropHighlight(-1);
+    }
     if (effect) *effect = DROPEFFECT_NONE;
     return S_OK;
   }
   lastIndex_ = idx;
   if (host_) host_->OnDropHighlight(idx);
-  if (effect) *effect = AllowedEffectsForDropIn();   // FD-03：只给 COPY
+  if (effect) *effect = negotiated;   // FD-03：仅在与源端允许集合有交集时给 COPY
   mf::Log::Info(L"DropTarget: DragEnter 接受 " + std::to_wstring(paths.size()) +
                 L" 个文件，插入位=" + std::to_wstring(idx));
   return S_OK;
 }
 
 STDMETHODIMP DropTarget::DragOver(DWORD, POINTL pt, DWORD* effect) {
-  if (!dragAccepted_) {
+  const DWORD sourceAllowed = effect ? *effect : DROPEFFECT_NONE;
+  const DWORD negotiated = sourceAllowed & AllowedEffectsForDropIn();
+  if (!dragAccepted_ || negotiated == DROPEFFECT_NONE) {
     if (effect) *effect = DROPEFFECT_NONE;
+    if (lastIndex_ >= 0) { lastIndex_ = -1; if (host_) host_->OnDropHighlight(-1); }
     return S_OK;
   }
   const POINT sp{pt.x, pt.y};
@@ -205,7 +219,7 @@ STDMETHODIMP DropTarget::DragOver(DWORD, POINTL pt, DWORD* effect) {
     lastIndex_ = idx;
     if (host_) host_->OnDropHighlight(idx);
   }
-  if (effect) *effect = AllowedEffectsForDropIn();
+  if (effect) *effect = negotiated;
   return S_OK;
 }
 
@@ -217,8 +231,14 @@ STDMETHODIMP DropTarget::DragLeave() {
 }
 
 STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect) {
-  DragLeave();   // 包括取路径失败和无效落点，均结束本次拖动。
+  const DWORD sourceAllowed = effect ? *effect : DROPEFFECT_NONE;
+  const DWORD negotiated = sourceAllowed & AllowedEffectsForDropIn();
+  DragLeave();   // 包括取路径失败、效果不兼容和无效落点，均结束本次拖动。
   if (effect) *effect = DROPEFFECT_NONE;   // 先置 NONE：任何一步失败都不能谎称"已接收"
+  if (negotiated == DROPEFFECT_NONE) {
+    mf::Log::Info(L"DropTarget: Drop 被拒（源端不允许复制）");
+    return S_OK;
+  }
   std::vector<std::wstring> paths;
   if (!ExtractDropPaths(data, &paths)) return S_OK;
 
@@ -227,21 +247,22 @@ STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect
   if (idx < 0) return S_OK;
 
   const bool accepted = host_ && host_->OnDropFiles(paths, idx);
-  if (effect) *effect = accepted ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+  if (effect) *effect = accepted ? negotiated : DROPEFFECT_NONE;
   mf::Log::Info(std::wstring(L"DropTarget: Drop ") + (accepted ? L"已接收" : L"被宿主拒绝") +
                 L"（" + std::to_wstring(paths.size()) + L" 个文件，插入位=" + std::to_wstring(idx) + L"）");
   return S_OK;
 }
 
-bool DropTarget::SimulateDrop(IDataObject* data, POINT ptScreen, DWORD* effectOut) {
+bool DropTarget::SimulateDrop(IDataObject* data, POINT ptScreen, DWORD* effectOut,
+                              DWORD allowedEffects) {
   POINTL pt{ptScreen.x, ptScreen.y};
-  DWORD e1 = DROPEFFECT_NONE;
+  DWORD e1 = allowedEffects;
   DragEnter(data, 0, pt, &e1);
   if (e1 == DROPEFFECT_NONE) {
     if (effectOut) *effectOut = DROPEFFECT_NONE;
     return false;
   }
-  DWORD e2 = DROPEFFECT_NONE;
+  DWORD e2 = allowedEffects;
   Drop(data, 0, pt, &e2);
   if (effectOut) *effectOut = e2;
   return e2 != DROPEFFECT_NONE;

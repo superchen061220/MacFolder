@@ -1,9 +1,9 @@
-# MacFolder 当前审查报告与状态（2026-12-28）
+# MacFolder 当前审查报告与状态（2026-12-29）
 
 > **本文定位**：当前唯一的未决问题与验收待办总清单。历史审查/审计报告保留当时现场与复现过程；**所有已验证修复的条目已移出 §1 归入 §2**，不再混在待办中。
-> **最新验证基线**：Batch 4–11，涵盖 CI 双模式校验、崩溃时尝试刷出日志、REV-14/15/16/18 架构维护及 Batch 7–11 边界修复。最新双构建 `/W4` 零警告。
+> **最新验证基线**：Batch 4–12，涵盖 CI 双模式校验、崩溃时尝试刷出日志、REV-14/15/16/18 架构维护、Batch 7–11 边界修复及 2026-12-29 审查发现 `R261229-01..06` 全部闭环。最新双构建 `/W4` 零警告。
 
-## 0. 结论速览（2026-12-28 清点后）
+## 0. 结论速览（2026-12-29 清点后）
 
 - **已解决 28 项**（REV-01、02、04–08、11–14、16–23、25–29、31–34），原 34 项待办剩余 **6 项**。
 - **当前剩余 6 项分布**：
@@ -13,17 +13,17 @@
   - **P3（已拍板暂缓/接受）：2 项**（REV-24、REV-30）
 - **决策落地**：[D78、D79、D80](decisions-v4.md) 全部落地（A4 按私有工作集 ≤40 MiB 验收、单页网格收掉末尾空行、保持便携包与可选安装）。
 
-### 最新构建与门禁快照（2026-12-28）
+### 最新构建与门禁快照（2026-12-29）
 
-Release 与 slim 均构建成功，两个版本的 `/W4` 编译警告均为 0。配置与布局冒烟、双模式校验均通过。
+Release（独立临时验证构建，因桌面用户实例占用 `build\bin\MacFolder.exe`）与 `build-slim` 均构建成功，两个版本的 `/W4` 编译警告均为 0；slim 探针拒绝退出码 2 验证通过。
 
-| 构建 | SHA-256 | 双模式校验（`check-build-modes.ps1`） |
+| 构建 | SHA-256 | 探针行为验证 |
 |---|---|---|
-| Release | `E19805468F70C0AF0BCA828F5DC375FB13030F928B31AE6E13429F53A632A39A` | 含探针，退出 0 |
-| slim | `952042E626A390873D3BEBEBC642DC59D461C79EA7972D935C0B14039CB3E4E8` | 拒绝探针，按预期退出 2 |
+| Release（临时验证构建） | `6F1705B6F4F63C67295FFDB39D15C92975FEF41D31FAB2D7A834412FBB190B6B` | 含探针，7 支相关门禁全绿 |
+| slim（`build-slim`） | `8EE5316004C8329EAAD3C9E6B3B004A0ED5B8B354F52137A1823C20045FAFC06` | 拒绝探针，按预期退出 2 |
 
-- **本轮门禁（rev28-b11）**：3 支正例 204 项全过，`test-app` 76/0、`test-material` 39/0、`test-layout` 89/0。
-- **跨批次累计覆盖**：13 支正例共 **1,145 项**。本轮未跑 Widget，Batch 8 的 `test-widget` 335/1，仅 D54 收起抖动率超限（3/99 ≈ 3.03%，阈值 3%）。此前的[材质、抓帧及玻璃正例](evidence/ANIM-scale-gate-rev28-20261228-1908.log)和[强杀测试](evidence/ANIM-scale-gate-rev28-crash-20261228-2230.log)结果保留。
+- **本轮门禁（Batch 12 · `r261229`）**：6 支正例 392 项全过（`b5-test-drop` 76/0、`test-config` 78/0、`test-app` 76/0、`test-layout` 89/0、`test-material` 39/0、`test-capture` 34/0），`b5-test-drop-break` 如期报红（exit 2）；新增 OLE 效果协商与 JSON 有限极值往返断言均完成门禁 0 负向证明（旧实现分别报红 `76/1`、`78/1`，还原后回绿 `76/0`、`78/0`）。
+- **跨批次累计覆盖**：13 支正例共 **1,148 项**（`run-gate.ps1` Expect 已同步为 `drop 76 / config 78`）。本轮未跑 Widget，Batch 8 的 `test-widget` 335/1，仅 D54 收起抖动率超限（3/99 ≈ 3.03%，阈值 3%）。此前的[材质、抓帧及玻璃正例](evidence/ANIM-scale-gate-rev28-20261228-1908.log)和[强杀测试](evidence/ANIM-scale-gate-rev28-crash-20261228-2230.log)结果保留。
 - **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；按 D78 仍需静置完成正式 300s 基准）。
 
 ---
@@ -34,7 +34,7 @@ Release 与 slim 均构建成功，两个版本的 `/W4` 编译警告均为 0。
 
 | 编号 | 状态 | 位置 | 剩余缺口与验收方式 |
 |---|---|---|---|
-| **REV-09** | 待验证 | [B8 验收清单](B8-验收清单-20261130.md)、[tools/bench.ps1](../tools/bench.ps1) | ① **正式 300s 静置 A4 基准**待运行并落盘：`pwsh -NoProfile -File tools/bench.ps1 -Slim -ResourcesOnly -Seconds 300 -Tag A4`（15s 冒烟已达标，但短测不替代 D78 正式验收）；② **真机人工场景**：A1（`--test-launch=100`）、A6/A12/A18（双屏/高 DPI/四边贴边截图矩阵）、A9（Win+D/全屏/UAC）、真实热键冲突、真实网络断连与拔盘、实际安装目录升级演练。 |
+| **REV-09** | 待验证 | [B8 验收清单](B8-验收清单-20261130.md)、[tools/bench.ps1](../tools/bench.ps1) | ① **正式 300s 静置 A4 基准**待运行并落盘：`pwsh -NoProfile -File tools/bench.ps1 -Slim -ResourcesOnly -Seconds 300 -Tag A4`（15s 冒烟已达标，但短测不替代 D78 正式验收）；② **真机人工场景**：A1（`--test-launch=100`）、A6/A12/A18（双屏/高 DPI/四边贴边截图矩阵）、A9（Win+D/全屏/UAC）、A10（正常退出后托盘图标消失观察）、真实热键冲突、真实网络断连与拔盘、实际安装目录升级演练。 |
 | **REV-03** | 待验证 | `src/ui/Renderer/FrameDispatch.cpp` | 四向短描边已落地，当前壁纸同位像素中位数对比度达 `15.58 / 12.15 / 10.29 / 7.63`；仅剩多张极端亮/花壁纸与多显示器的肉眼可读性抽查。 |
 | **REV-10** | 待验证 / 观察 | `.github/workflows/windows-smoke.yml`、`tools/recheck/run-gate.ps1` | CI 已配置 Release 和 slim 双构建、配置与布局冒烟及 `check-build-modes.ps1` 校验。本地已补跑 `test-crash` 和 `test-crashdump`，均通过。仅待托管运行器实跑，并继续观察高负载下 D54 抖动率偶发超过 3% 的情况。 |
 
@@ -109,6 +109,14 @@ Release 与 slim 均构建成功，两个版本的 `/W4` 编译警告均为 0。
 ### Batch 11 边界修复
 
 DPI 换算对负坐标对称取整，零 DPI 按 96 处理。设备名与工作区统一按最近显示器查询。`Saturate` 拒绝无效尺寸、行距和非有限饱和度，颜色分量限幅后取整。`CompositionHost::Init` 失败时清理已建资源并向调用方返回错误，避免 `ready()` 误报。新增两条应用断言，旧实现 76/2，修复后 76/0。
+
+### Batch 12 边界与文档修复（2026-12-29，关闭 `R261229-01..06`）
+
+- **`R261229-01`（P2 · OLE 拖入效果协商）**：`OleDrop.cpp` 在 `DragEnter`/`DragOver`/`Drop` 与源端允许效果取交集（`sourceAllowed & AllowedEffectsForDropIn()`），仅允许 `COPY` 时接受；`MOVE`/`LINK`/`NONE` 均拒绝、清除高亮且不触发 `OnDropFiles`；`SimulateDrop` 支持默认 `DROPEFFECT_COPY` 掩码参数。`ProbeB5/DropCopy.cpp` 新增 2 条断言（`b5-test-drop` 74→76），旧实现 76/1，修复后 76/0。
+- **`R261229-02`（P3 · JSON 有限浮点极值往返）**：`Json.cpp` 改用 C++20 `std::to_chars(..., general)`（回退 `%.17g`）替代 `%.10g`，确保 `double::max()`、`lowest()`、`1e300` 与高精度小数往返回读一致。`ProbeB6.cpp` 新增 1 条断言（`test-config` 77→78），旧实现 78/1，修复后 78/0。
+- **`R261229-03`（P3 · 后台抓取代次保护）**：`DesktopBackdropService.cpp` 动画无缓存降级分支仅在 `myGen == gen_` 时清 `pending_`，避免清掉更新的待处理请求。
+- **`R261229-04`（P3 · DComp 错误阶段诊断）**：`CompositionHost.cpp` 拆分 `CreateVisual(glassVisual)` 与 `AddVisual` 错误检查，保留准确失败阶段。
+- **`R261229-05` / `R261229-06`（P3 · 验收清单对账）**：`B8-验收清单-20261130.md` 修正自动覆盖计数 10→11、注明 §2 历史快照口径，并将 A10 正常退出后托盘图标消失观察补入 B8 §3 与本文 REV-09。
 
 ### 2.2 2026-12-25 复核前已解决的历史项（简表留档）
 

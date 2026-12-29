@@ -162,7 +162,7 @@ void DesktopBackdropService::Loop() {
       const bool haveCache = (src != nullptr && !src->bgra.empty());
       if (!haveCache) {
         std::lock_guard<std::mutex> lk(mu_);
-        pending_ = false;                     // 放弃本次：下次静止时再补
+        if (myGen == gen_) pending_ = false;  // 仅清除当前代次：避免清掉更新的待处理请求
         dropped_.fetch_add(1, std::memory_order_relaxed);
         continue;
       }
