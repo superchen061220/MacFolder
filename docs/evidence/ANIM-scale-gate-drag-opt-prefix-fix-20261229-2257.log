@@ -1,0 +1,14 @@
+仅运行所选门禁 b5-test-drop, b5-test-drop-break, b5-test-undo, b5-test-undo-break
+=== MacFolder gate run: tag=drag-opt-prefix-fix at 2026-12-29 22:57:14 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 90AA5555278CE830E824293A84B2A527C041CE7DA10613BB02465A045AE2DC5B
+
+--- b5-test-drop: exit=0 checks=91 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=62 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop-break: exit=2 checks=90 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+--- b5-test-undo-break: exit=2 checks=61 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=1
+
+总计 checks=153（2 支正例）
+=== RESULT: ALL GREEN ===

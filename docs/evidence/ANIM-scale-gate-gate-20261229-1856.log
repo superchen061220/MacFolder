@@ -1,0 +1,12 @@
+仅运行所选门禁 test-render, test-layout, test-config, test-settings
+=== MacFolder gate run: tag=gate at 2026-12-29 18:56:27 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 4A88898FA2A0560848C871F29E78925FEE625E36CF00624F537CD251D4A305E5
+
+--- test-render: exit=0 checks=244 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=92 fail=0 非自证FAIL行=0 [OK]
+--- test-config: exit=0 checks=85 fail=0 非自证FAIL行=0 [OK]
+--- test-settings: exit=0 checks=119 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=540（4 支正例）
+=== RESULT: ALL GREEN ===

@@ -1,0 +1,17 @@
+仅运行所选门禁 b5-test-drop, b5-test-drop-break, b5-test-undo, b5-test-undo-break, test-widget, test-render
+=== MacFolder gate run: tag=drag-opt at 2026-12-29 22:44:01 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = AED3FB6A26BB9B0868B52D569B6C534C9F6E7073A52D35B73663FCEA41E81815
+
+--- test-widget: exit=2 checks=359 fail=1 非自证FAIL行=1 [RED]
+    FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=5.300000%（抖动 7/可见运动 131）上界=3%
+--- test-render: exit=0 checks=245 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=89 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=62 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop-break: exit=2 checks=88 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+--- b5-test-undo-break: exit=2 checks=61 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=1
+
+总计 checks=755（4 支正例）
+=== RESULT: RED (有门禁报红) ===

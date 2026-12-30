@@ -1,0 +1,11 @@
+仅运行所选门禁 test-widget, test-render, test-layout
+=== MacFolder gate run: tag=collapse-frame0 at 2026-12-29 19:52:34 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = C97DB4C9C1117A55442C6DA19BD4E617DDF748E488DD32D2106F1199BC1A3A21
+
+--- test-widget: exit=0 checks=359 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=244 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=92 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=695（3 支正例）
+=== RESULT: ALL GREEN ===

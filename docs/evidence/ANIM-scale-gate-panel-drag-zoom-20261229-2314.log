@@ -1,0 +1,10 @@
+仅运行所选门禁 test-widget, b5-test-drop
+=== MacFolder gate run: tag=panel-drag-zoom at 2026-12-29 23:14:27 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 3FC4493F8B847D4E3D080984BB005685C598A613B69401913C7BF57A184A5651
+
+--- test-widget: exit=0 checks=362 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=91 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=453（2 支正例）
+=== RESULT: ALL GREEN ===

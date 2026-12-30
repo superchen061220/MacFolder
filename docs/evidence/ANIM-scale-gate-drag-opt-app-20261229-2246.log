@@ -1,0 +1,10 @@
+仅运行所选门禁 test-app, test-config
+=== MacFolder gate run: tag=drag-opt-app at 2026-12-29 22:46:35 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = AED3FB6A26BB9B0868B52D569B6C534C9F6E7073A52D35B73663FCEA41E81815
+
+--- test-config: exit=0 checks=85 fail=0 非自证FAIL行=0 [OK]
+--- test-app: exit=0 checks=81 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=166（2 支正例）
+=== RESULT: ALL GREEN ===

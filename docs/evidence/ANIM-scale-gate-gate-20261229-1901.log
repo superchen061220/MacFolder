@@ -1,0 +1,13 @@
+仅运行所选门禁 test-widget, test-render
+=== MacFolder gate run: tag=gate at 2026-12-29 19:01:52 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 85BC82708E71AAFC6F44C9596AB42B1C177769A049713CFC2D91AE5FE41E65A1
+
+--- test-widget: exit=2 checks=352 fail=3 非自证FAIL行=3 [RED]
+    FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=7.400000%（抖动 10/可见运动 134）上界=3%
+    FAIL D54 平滑度：收起 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  收起实测=3.000000%（抖动 3/可见运动 98）上界=3%
+    FAIL KI-187 ②：展开态点**原图标位置**（已被面板覆盖）→ **不**收起  原点=(204,204) 在面板内=1 点击前展开=1 点击后展开=0（应 1）
+--- test-render: exit=0 checks=244 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=596（2 支正例）
+=== RESULT: RED (有门禁报红) ===

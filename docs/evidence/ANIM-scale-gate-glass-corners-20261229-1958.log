@@ -1,0 +1,12 @@
+仅运行所选门禁 test-widget, test-render, test-layout
+=== MacFolder gate run: tag=glass-corners at 2026-12-29 19:58:19 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = CF0DDB33D88B3B3D6133C43CE599CFE040ECFEB123696EC7CFB0AB81715A6392
+
+--- test-widget: exit=2 checks=359 fail=1 非自证FAIL行=1 [RED]
+    FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=3.000000%（抖动 4/可见运动 133）上界=3%
+--- test-render: exit=0 checks=245 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=92 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=696（3 支正例）
+=== RESULT: RED (有门禁报红) ===

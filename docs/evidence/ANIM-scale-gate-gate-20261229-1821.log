@@ -1,0 +1,14 @@
+仅运行所选门禁 test-config, test-app, test-settings, test-widget, b5-test-drop
+=== MacFolder gate run: tag=gate at 2026-12-29 18:21:46 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 227493FE2320FD7746712FCF7EF131B2E85C11470CC8073D88139D5D729CF0C7
+
+--- test-widget: exit=2 checks=346 fail=1 非自证FAIL行=1 [RED] COUNT-MISMATCH(期望 339，实际 346)
+    FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=3.800000%（抖动 5/可见运动 131）上界=3%
+--- b5-test-drop: exit=0 checks=81 fail=0 非自证FAIL行=0 [OK]
+--- test-config: exit=0 checks=83 fail=0 非自证FAIL行=0 [RED] COUNT-MISMATCH(期望 79，实际 83)
+--- test-app: exit=-1 checks=? fail=? 非自证FAIL行=0 [RED] COUNT-MISSING(期望 78：报告里没有 checks= 行)
+--- test-settings: exit=0 checks=112 fail=0 非自证FAIL行=0 [RED] COUNT-MISMATCH(期望 106，实际 112)
+
+总计 checks=81（5 支正例）
+=== RESULT: RED (有门禁报红) ===

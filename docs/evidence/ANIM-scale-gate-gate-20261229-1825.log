@@ -1,0 +1,11 @@
+仅运行所选门禁 b5-test-undo, test-layout, test-app
+=== MacFolder gate run: tag=gate at 2026-12-29 18:25:49 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = 227493FE2320FD7746712FCF7EF131B2E85C11470CC8073D88139D5D729CF0C7
+
+--- test-layout: exit=0 checks=89 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=62 fail=0 非自证FAIL行=0 [OK]
+--- test-app: exit=-1 checks=? fail=? 非自证FAIL行=0 [RED] COUNT-MISSING(期望 81：报告里没有 checks= 行)
+
+总计 checks=151（3 支正例）
+=== RESULT: RED (有门禁报红) ===

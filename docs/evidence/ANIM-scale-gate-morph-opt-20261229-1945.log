@@ -1,0 +1,13 @@
+仅运行所选门禁 test-widget, test-render, test-layout
+=== MacFolder gate run: tag=morph-opt at 2026-12-29 19:45:36 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = D1B7CFDDA7883FDFDC8D31435C3FD4636E04681BBD0124AD6A73A01D1C740757
+
+--- test-widget: exit=2 checks=358 fail=2 非自证FAIL行=2 [RED]
+    FAIL D54 平滑度：展开 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  展开实测=5.100000%（抖动 7/可见运动 135）上界=3%
+    FAIL D54 平滑度：收起 3 轮合并抖动率 ≤3%（旧节拍实测 ~5%）  收起实测=3.000000%（抖动 3/可见运动 99）上界=3%
+--- test-render: exit=0 checks=244 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=92 fail=0 非自证FAIL行=0 [OK]
+
+总计 checks=694（3 支正例）
+=== RESULT: RED (有门禁报红) ===

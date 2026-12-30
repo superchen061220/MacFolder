@@ -13,17 +13,17 @@
   - **P3（已拍板暂缓/接受）：2 项**（REV-24、REV-30）
 - **决策落地**：[D78、D79、D80](decisions-v4.md) 全部落地（A4 按私有工作集 ≤40 MiB 验收、单页网格收掉末尾空行、保持便携包与可选安装）。
 
-### 最新构建与门禁快照（2026-12-29）
+### 最新构建与门禁快照（2026-12-30）
 
 正式 Release（`build\bin\MacFolder.exe`）与 `build-slim` 均构建成功，两个版本的 `/W4` 编译警告均为 0；`check-build-modes.ps1` 双模式校验全部通过（Release 含探针 exit 0、slim 拒绝探针 exit 2、无 `CaptureService` 启动依赖）。
 
 | 构建 | SHA-256 | 探针行为验证 |
 |---|---|---|
-| Release（`build`） | `A50FF9330FB64396AC0285F6E35BBD2E334D0D728D47DFAD3C198641B4CA265F` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
-| slim（`build-slim`） | `76D5F4D789D8F6892108FF1C88D13744767416128175B1453E924FD0AD9DD38D` | 拒绝探针，按预期退出 2 |
+| Release（`build`） | `57EC4524FCD8B92CA11E8AFCDA2A129D9735B6848B6F52915E8A4991A9863D86` | 含探针，13 支正例 + 3 支破坏组全量门禁 ALL GREEN |
+| slim（`build-slim`） | `A2969529DF6030C467D57281FA1C65D9A12842830DE9D652072DB7FA9EB1AABF` | 拒绝探针，按预期退出 2 |
 
-- **全量门禁（晶莹水晶玻璃 · `crystal-full`）**：13 支正例共 **1,173 项 ALL GREEN**（`test-widget` 339/0、`test-render` 237/0、`test-layout` 89/0、`b5-test-drop` 81/0、`b5-test-undo` 62/0、`test-config` 79/0、`test-app` 78/0、`test-crash` 21/0、`test-crashdump` 6/0、`test-settings` 104/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组均如期报红；另 `probe-gpu-glass` exit 0、`tools/recheck/test-uninstall.ps1` 5/5 PASS；日志见 [ANIM-scale-gate-crystal-full-20261229-1443.log](evidence/ANIM-scale-gate-crystal-full-20261229-1443.log)。
-- **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；按 D78 仍需静置完成正式 300s 基准）。
+- **全量门禁（提交前全量校验 · `precommit`）**：13 支正例共 **1,245 项 ALL GREEN**（`test-widget` 362/0、`test-render` 249/0、`test-layout` 92/0、`b5-test-drop` 91/0、`b5-test-undo` 62/0、`test-config` 85/0、`test-app` 81/0、`test-crash` 21/0、`test-crashdump` 6/0、`test-settings` 119/0、`test-material` 39/0、`test-capture` 34/0、`probe-glass-snapshot` 4/0），3 支破坏组（`b5-test-drop-break` / `b5-test-undo-break` / `probe-glass-snapshot-break`）均如期报红；`check-build-modes.ps1` 3/3 PASS；日志见 [ANIM-scale-gate-precommit-20261230-1333.log](evidence/ANIM-scale-gate-precommit-20261230-1333.log)。
+- **slim 15s 资源冒烟**：收起态私有工作集峰值 `14.816 MiB` / CPU `0.0000%`；展开态私有工作集峰值 `22.555 MiB` / CPU `0.4142%`（较上轮 `0.7250%` 降 42.9%，低于 0.5% 目标；正式 300s 基准已于 2026-12-30 按用户决定暂缓，必要时再补测）。
 
 ---
 
@@ -33,7 +33,7 @@
 
 | 编号 | 状态 | 位置 | 剩余缺口与验收方式 |
 |---|---|---|---|
-| **REV-09** | 待验证 | [B8 验收清单](B8-验收清单-20261130.md)、[tools/bench.ps1](../tools/bench.ps1) | ① **正式 300s 静置 A4 基准**待运行并落盘：`pwsh -NoProfile -File tools/bench.ps1 -Slim -ResourcesOnly -Seconds 300 -Tag A4`（15s 冒烟已达标，但短测不替代 D78 正式验收）；② **真机人工场景**：A1（`--test-launch=100`）、A6/A12/A18（双屏/高 DPI/四边贴边截图矩阵）、A9（Win+D/全屏/UAC）、A10（正常退出后托盘图标消失观察）、真实热键冲突、真实网络断连与拔盘、实际安装目录升级演练。 |
+| **REV-09** | 待验证 | [B8 验收清单](B8-验收清单-20261130.md)、[tools/bench.ps1](../tools/bench.ps1) | ① **正式 300s 静置 A4 基准（暂缓，2026-12-30 用户决定）**：耗时过长先跳过，15s 冒烟已达标（收起 `14.816 MiB` / 展开 `22.555 MiB`、CPU `0.4142%`），后续确有必要（如资源相关改动或发布前）再按原命令补跑：`pwsh -NoProfile -File tools/bench.ps1 -Slim -ResourcesOnly -Seconds 300 -Tag A4`；② **真机人工场景**：A1（`--test-launch=100`）、A6/A12/A18（双屏/高 DPI/四边贴边截图矩阵）、A9（Win+D/全屏/UAC）、A10（正常退出后托盘图标消失观察）、真实热键冲突、真实网络断连与拔盘、实际安装目录升级演练。 |
 | **REV-03** | 待验证 | `src/ui/Renderer/FrameDispatch.cpp` | 四向短描边已落地，当前壁纸同位像素中位数对比度达 `15.58 / 12.15 / 10.29 / 7.63`；仅剩多张极端亮/花壁纸与多显示器的肉眼可读性抽查。 |
 | **REV-10** | 待验证 / 观察 | `.github/workflows/windows-smoke.yml`、`tools/recheck/run-gate.ps1` | CI 已配置 Release 和 slim 双构建、配置与布局冒烟及 `check-build-modes.ps1` 校验。本地已补跑 `test-crash` 和 `test-crashdump`，均通过。仅待托管运行器实跑，并继续观察高负载下 D54 抖动率偶发超过 3% 的情况。 |
 
@@ -139,6 +139,12 @@ DPI 换算对负坐标对称取整，零 DPI 按 96 处理。设备名与工作�
 
 - **线性光色彩解析与零偏色**：`GlassShader.cpp` 引入 IEC 61966-2-1 sRGB↔线性光查找表（循环外预解码无背板基底，零每像素 `pow`），`GpuGlass.cpp` 背板纹理改 `R8G8B8A8_UNORM_SRGB` 硬件线性插值并修正色散通道序与 CPU 一致；去除 `FolderWindow/Backdrop.cpp` 重复饱和，统一 Rec.709 线性域单次柔和提鲜并移除 `chromaWeight` 彩度压扁与 `+(8,12,26)` 冷蓝偏色。
 - **高通透水晶曲线与纯白光学高光**：亮部透射显著提升（输入 235 中心亮度 ~96 → 203，`<216` 保持白字描边高可读性；输入 160 中性灰 `rgb=(153,153,153)` 零色偏；暖琥珀保真），白纱/弧形反光/菲涅尔/镜面环全部改为纯净中性白；`PanelContainer.cpp` 展开态绘制玻璃贴图时不再铺不透明糊底，恢复 `glassOpacity` 真实桌面透射。`ProbeRender/Theme.cpp` 新增 4 条回归断言（`test-render` 233→237）。设计见 [2026-12-29-crystal-glass-design.md](superpowers/specs/2026-12-29-crystal-glass-design.md)。
+
+### 苹果原生玻璃光影、微交互与弹窗磨砂玻璃统一（2026-12-29）
+
+- **玻璃光影三项升级**：`Geometry.cpp::DrawOuterShadow` 升级为贴边超椭圆接触阴影 + 向下扩散柔和环境阴影（严格位于 10 DIP 外边距内不侵入主体）；`DesktopBackdrop.cpp` + `GlassShader.cpp` + `GpuGlass.cpp` 实现双尺度模糊透镜层次（中心柔化保可读、四周厚边折射带保留轻模糊壁纸纹理与棱镜色散，形变运动期自动退单尺度守住 120Hz 帧预算）；`GlassShader.cpp`/`GpuGlass.cpp`/`PanelContainer.cpp` 接入量化随动边缘镜面光向（`lightShiftDeg`，静态 0° 确定性）。
+- **文件夹 UI 与微交互抛光**：`FolderWindow` 新增收敛即停表的轻量微交互通道（悬停渐入 `hoverAlpha`、按压 `0.94×` 轻缩与松手阻尼弹簧回弹、随指针微偏光向，静置与收起 0% CPU）；`ExpandedItems.cpp` 实现按压视觉缩放格内裁剪、分页点在 `expandProgress ∈ (0.72, 1.0]` 平滑淡入与活动微胶囊；`ResourceCache.cpp` + `CollapsedPreview.cpp` 落地收起态 3×3 异形图标非透明视觉包围盒归一化（上限 `1.35×`）与轻盈半透明 `9+` 胶囊；`FrameDispatch.cpp`/`CollapsedPreview.cpp` 柔化自适应字影。
+- **设置弹窗与气泡磨砂玻璃统一**：`SettingsWindow.cpp` 升级为舒展 26 DIP 圆角半透明磨砂玻璃渐变、顶部光泽带、方向镜面亮边与柔和微投影控件；`BubbleAndText.cpp` 同步为半透明磨砂玻璃气泡与方向高光边。新增 9 条回归断言（`test-render` 237→244、`test-settings` 104→106），设计见 [2026-12-29-apple-native-glass-ui-design.md](superpowers/specs/2026-12-29-apple-native-glass-ui-design.md)。
 
 ### 2.2 2026-12-25 复核前已解决的历史项（简表留档）
 

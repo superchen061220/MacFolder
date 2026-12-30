@@ -1,0 +1,26 @@
+=== MacFolder gate run: tag=apple-native-full at 2026-12-29 15:11:04 ===
+exe = C:\Users\19155\Desktop\MacFolder\build\bin\MacFolder.exe
+exe sha256 = AE6BB42AE470F47E50F884C5AC51A5BAB7F2B2575609BB3235B24EB0AFAEE937
+
+--- test-widget: exit=0 checks=339 fail=0 非自证FAIL行=0 [OK]
+--- test-render: exit=0 checks=244 fail=0 非自证FAIL行=0 [OK]
+--- test-layout: exit=0 checks=89 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop: exit=0 checks=81 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-undo: exit=0 checks=62 fail=0 非自证FAIL行=0 [OK]
+--- test-config: exit=0 checks=79 fail=0 非自证FAIL行=0 [OK]
+--- test-app: exit=0 checks=78 fail=0 非自证FAIL行=0 [OK]
+--- test-crash: exit=0 checks=21 fail=0 非自证FAIL行=0 [OK]
+--- test-crashdump: exit=0 checks=6 fail=0 非自证FAIL行=0 [OK]
+--- test-settings: exit=0 checks=106 fail=0 非自证FAIL行=0 [OK]
+--- test-material: exit=0 checks=39 fail=0 非自证FAIL行=0 [OK]
+--- test-capture: exit=0 checks=34 fail=0 非自证FAIL行=0 [OK]
+--- b5-test-drop-break: exit=2 checks=80 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（磁盘条目数 = 实际+1）  负向用例
+--- b5-test-undo-break: exit=2 checks=61 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [破坏] 故意错的期望值（undoDepth == 99）  depth=1
+--- probe-glass-snapshot: exit=0 checks=4 fail=0 非自证FAIL行=0 [OK]
+--- probe-glass-snapshot-break: exit=2 checks=4 fail=1 非自证FAIL行=1 [RED-AS-EXPECTED(门禁 0 通过)]
+    FAIL [GS-03] 棋盘边缘色散 |Δ(R−B)| > 8  合成=0 真实桌面=43（真实桌面值只作诊断，不作判据）
+
+总计 checks=1182（13 支正例）
+=== RESULT: ALL GREEN ===
