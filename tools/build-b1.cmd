@@ -51,19 +51,40 @@ if "%BUILD_DIR%"=="" set BUILD_DIR=build-slim
 set EXE=%BUILD_DIR%\bin\MacFolder.exe
 echo [env] mode: %BUILD_DIR% (%CONFIG%) %MF_CMAKE_ARGS%
 
-set VSROOT=C:\Program Files\Microsoft Visual Studio\18\Community
-set CMAKE=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe
-set VCVARS=%VSROOT%\VC\Auxiliary\Build\vcvars64.bat
-set NINJA=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe
+if not defined VSWHERE set VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe
+if not defined VSROOT if exist "%VSWHERE%" (
+  for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSROOT=%%i
+)
+if not defined VSROOT set VSROOT=C:\Program Files\Microsoft Visual Studio\18\Community
 
+set VCVARS=%VSROOT%\VC\Auxiliary\Build\vcvars64.bat
+set CMAKE=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe
 if not exist "%CMAKE%" (
-  echo [FAIL] cmake not found: %CMAKE%
-  exit /b 3
+  set CMAKE=
+  for /f "delims=" %%i in ('where cmake.exe 2^>nul') do if not defined CMAKE set CMAKE=%%i
 )
+set NINJA=%VSROOT%\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe
 if not exist "%NINJA%" (
-  echo [FAIL] ninja not found: %NINJA%
-  exit /b 3
+  set NINJA=
+  for /f "delims=" %%i in ('where ninja.exe 2^>nul') do if not defined NINJA set NINJA=%%i
 )
+
+if not defined CMAKE goto :no_cmake
+if not exist "%CMAKE%" goto :no_cmake
+if not defined NINJA goto :no_ninja
+if not exist "%NINJA%" goto :no_ninja
+goto :tools_found
+
+:no_cmake
+echo [FAIL] cmake not found ^(VSROOT=%VSROOT%^)
+exit /b 3
+
+:no_ninja
+echo [FAIL] ninja not found ^(VSROOT=%VSROOT%^)
+exit /b 3
+
+:tools_found
+for %%I in ("%NINJA%") do set NINJA_DIR=%%~dpI
 
 REM ---- stage 1: vcvars (skippable) -----------------------------------------------
 REM   goto is used instead of an if/else block on purpose: %errorlevel% inside a
@@ -71,6 +92,10 @@ REM   parenthesised block is expanded at parse time.
 if "%MF_SKIP_VCVARS%"=="1" (
   echo [env] vcvars skipped ^(MF_SKIP_VCVARS=1^) -- using the caller's INCLUDE/LIB/PATH
   goto :env_check
+)
+if not exist "%VCVARS%" (
+  echo [env] vcvars64.bat not found: %VCVARS% -- falling back to vswhere probe
+  goto :fallback_env
 )
 call "%VCVARS%" >nul 2>&1
 set VC_RC=%errorlevel%
@@ -130,12 +155,13 @@ echo [env] probe: MSVC=%MSVC%
 echo [env] probe: SDK=%SDKROOT%\Include\%SDKVER%
 set INCLUDE=%MSVC%\include;%SDKROOT%\Include\%SDKVER%\ucrt;%SDKROOT%\Include\%SDKVER%\um;%SDKROOT%\Include\%SDKVER%\shared;%SDKROOT%\Include\%SDKVER%\winrt
 set LIB=%MSVC%\lib\x64;%SDKROOT%\Lib\%SDKVER%\ucrt\x64;%SDKROOT%\Lib\%SDKVER%\um\x64
-set PATH=%MSVC%\bin\Hostx64\x64;%SDKROOT%\bin\%SDKVER%\x64;%NINJA%;%PATH%
+set PATH=%MSVC%\bin\Hostx64\x64;%SDKROOT%\bin\%SDKVER%\x64;%NINJA_DIR%;%PATH%
 call :smoke_test
 if not "%SMOKE_RC%"=="0" goto :toolchain_dead
 echo [env] probe OK
 
 :env_ok
+set PATH=%NINJA_DIR%;%PATH%
 echo [0/3] toolchain ready
 
 echo [1/3] configure
