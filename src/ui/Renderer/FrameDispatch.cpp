@@ -104,8 +104,9 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
   //   这里改成**只画一趟**：容器仍由面板几何独家提供（铺满窗口，KI-124），
   //   内容按"微预览位 → 面板格位"**逐条目插值**（同一张图标位图 ⇒ 图标真的"飞"到网格位）。
   // 固定画布上，从第一帧起使用同一套标签定位与淡出曲线。
-  // p=0 仍保留静态端点，避免在 0~2% 先清空标签、再突然显示。
-  if (p > 0.02 || (p > 0.0 && in.viewportF.valid())) {
+  // 展开起点 p=0（pc=0）仍保留静态收起端点；收起起点 p=0（morphReversed=true，pc=1）必须走单趟
+  // 并带入 morphT=pc=1，不能落进 morphT=0 的旧 panelPass，否则收起首帧会瞬间闪成缩小后的收起块再跳回。
+  if (in.morphReversed || p > 0.02 || (p > 0.0 && in.viewportF.valid())) {
     RenderInput s = in;
     s.collapsed = false;
     s.expandProgress = 1.0;              // 不在 RenderPass 里再施加旧的缩放/淡变
@@ -165,6 +166,7 @@ bool Renderer::Render(const RenderInput& in, RenderSurface* surface) {
     s.collapsed = false;
     s.expandProgress = 1.0;
     s.morphFillFrom = in.layout.panel;   // 面板矩形 → 当前窗口 ⇒ 内容随窗口缩放
+    s.morphT = pc;
     return s;
   };
 
@@ -191,20 +193,32 @@ using namespace drawing;
 // 调色板颜色（0–1 分量）→ D2D 颜色；`a` 单独给 = 各调用点的透明度梯度（失效 0.60 / nameAlpha）
 D2D1_COLOR_F Renderer::PaintPass::PaletteColor(const theme::Rgba& c, float a) { return RgbaF(c.r, c.g, c.b, a); }
 
-// 名称与空态共用 1 DIP 偏移，投影跟随动效和失效条目的透明度。
+// 名称与空态共用柔化自适应字影，深色档高可读四向轻描边 + 微下落影，浅色档柔和浅白提亮光晕。
 void Renderer::PaintPass::DrawContentText(IDWriteTextLayout* layout, float x, float y,
                            const theme::Rgba& ink, float opacity) {
-  const float shadow = 0.44f * opacity;
 #ifdef MF_WITH_PROBES
   if (!in.omitTextShadowForTest)
 #endif
   {
-    brush->SetColor(in.contentDark ? Rgba(0, 0, 0, shadow) : Rgba(255, 255, 255, shadow));
-    // 单侧投影会漏掉反方向的笔画。四向短描边同时照顾亮、暗壁纸。
-    const float offset = 0.75f * scale;
-    for (const auto point : {D2D1::Point2F(x - offset, y), D2D1::Point2F(x + offset, y),
-                             D2D1::Point2F(x, y - offset), D2D1::Point2F(x, y + offset)})
-      rt->DrawTextLayout(point, layout, brush.Get());
+    if (in.contentDark) {
+      const float halo = 0.36f * opacity;
+      const float offset = 0.70f * scale;
+      brush->SetColor(Rgba(0, 0, 0, halo));
+      for (const auto point : {D2D1::Point2F(x - offset, y), D2D1::Point2F(x + offset, y),
+                               D2D1::Point2F(x, y - offset), D2D1::Point2F(x, y + offset)}) {
+        rt->DrawTextLayout(point, layout, brush.Get());
+      }
+      brush->SetColor(Rgba(0, 0, 0, 0.28f * opacity));
+      rt->DrawTextLayout(D2D1::Point2F(x, y + 0.95f * scale), layout, brush.Get());
+    } else {
+      const float halo = 0.34f * opacity;
+      const float offset = 0.65f * scale;
+      brush->SetColor(Rgba(255, 255, 255, halo));
+      for (const auto point : {D2D1::Point2F(x - offset, y), D2D1::Point2F(x + offset, y),
+                               D2D1::Point2F(x, y - offset), D2D1::Point2F(x, y + offset)}) {
+        rt->DrawTextLayout(point, layout, brush.Get());
+      }
+    }
   }
 #ifdef MF_WITH_PROBES
   using Ink = RenderInput::InkProbe;

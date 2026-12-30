@@ -245,6 +245,18 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (bubble_) bubble_->Hide();
         return 0;
       }
+      if (wp == kMicroAnimTimerId) {
+        StepMicroAnim();
+        return 0;
+      }
+      if (wp == kDropHoverExpandTimerId) {
+        FireDropHoverExpand();
+        return 0;
+      }
+      if (wp == kDragEdgePageTimerId) {
+        FireDragEdgePage();
+        return 0;
+      }
       break;
 
     case WM_KEYDOWN:
@@ -307,6 +319,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       if (drag_.active) {
         drag_.active = false;
         drag_.moved = false;
+        drag_.panelDrag = false;
         Log::Info(L"FolderWindow: WM_CANCELMODE → 取消拖动");
       }
       // B5：内部排序同样要退出（否则插入线会一直亮着，下一次按下从旧位置开始）
@@ -337,7 +350,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       //   可能远小于 WHEEL_DELTA，按幅度判会"滚了没反应"。
       if (!expanded_) return 0;
       if (anim_.running() &&
-          (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+          (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse ||
+           anim_.kind() == AnimKind::Resize)) {
         return 0;
       }
       const int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -362,6 +376,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         MaybePrewarmBackdrop(true);
         drag_.active = true;
         drag_.moved = false;
+        drag_.panelDrag = false;
         drag_.startScreen = pt;
         // X-01（2026-12-21）：位移基准必须是**锚点 lastPos_**，不能取 rect() 左上角。
         //   收起态窗口 = 内容包围盒 + 外投影边距（产品开 10 DIP），而内容包围盒（正方形）
@@ -386,11 +401,19 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         Log::Info(L"FolderWindow: 按下图标块 → 进入拖动候选（阈值 " +
                   std::to_wstring(drag_.threshold) + L"px）");
       } else if (part == HitPart::Cell) {
+        // 满员防误触：按住 Alt 或落点在格子外缘空白玻璃缝隙时，直接进入大窗口拖动而非误启动条目
+        if (GetKeyState(VK_MENU) < 0 || !IsPointInCellContent(cell, pt)) {
+          if (BeginPanelDrag(pt, false)) return 0;
+        }
         focusedCell_ = cell;
         lastActivated_ = cell;
-        // B7b-2：按压反馈（按下期间该格画 pressFill；松手/取消由 ClearHoverAndPress 清）
+        // B7b-2 / 2026-12-29：按压反馈 + 轻柔微缩手感（松手后弹簧回弹）
         pressIndex_ = cell;
+        pressAnimIndex_ = cell;
+        pressScaleVel_ = 0.0f;
         hoverIndex_ = cell;
+        hoverAlpha_ = 1.0f;
+        EnsureMicroAnim();
         // ---- B5：条目格按下 = 内部排序的拖动候选（设计-v6 §7.9：不走 OLE，更跟手）----
         //   为什么不用图标块那条 drag_：那条是"搬窗口"，语义完全不同，共用会把两件事混起来。
         BeginInternalDrag(cell, &pt);
@@ -456,7 +479,30 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
           }
         }
         if (pendingLaunchCell_ < 0) {
-          Log::Info(L"FolderWindow: 单击面板空白（无动作）");
+          // 多页分页圆点点击优先（在固定模式拖动之前拦截，避免点圆点被当作拖动）
+          if (expanded_ && layout_.dotsVisible && layout_.pageCount > 1 &&
+              !(anim_.running() &&
+                (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse ||
+                 anim_.kind() == AnimKind::Resize))) {
+            const int dotCount = (std::min)(layout_.dotCount, 20);
+            const int dotRadiusPx = (int)std::lround(layout_.dotRadiusDip * ((double)dpi_ / 96.0));
+            const int hitR = (std::max)(DipToPx(8, dpi_), dotRadiusPx + DipToPx(4, dpi_));
+            const int hitR2 = hitR * hitR;
+            for (int i = 0; i < dotCount; ++i) {
+              const int ddx = pt.x - layout_.dotCenters[i].x;
+              const int ddy = pt.y - layout_.dotCenters[i].y;
+              if (ddx * ddx + ddy * ddy <= hitR2) {
+                if (SetPage(i)) {
+                  Log::Info(L"FolderWindow: 单击分页圆点 → 第 " + std::to_wstring(i + 1) + L" 页");
+                }
+                return 0;
+              }
+            }
+          }
+          // 缩放模式与固定模式均允许从展开大面板空白区拖动移动大窗口（松手未拖动则保持展开、不收起）
+          if (!BeginPanelDrag(pt, false)) {
+            Log::Info(L"FolderWindow: 单击面板空白（无动作）");
+          }
         }
       } else {
         // ---- 2026-10-15 回归修复（用户上报「又出现了以前点击其他地方无法收起的 bug」）----
@@ -477,7 +523,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         //   内部 = 整个面板矩形（圆角不参与，四角也算内部）；外部 = 面板矩形之外。
         //   走到这个分支的一定是外部点（内部点会先命中 Cell / Panel 并 return），
         //   所以这里**无条件收起**，不再做"圆角外 / 窗内留白"之类的细分。
-        if (expanded_) {
+        if (expanded_ && !fixedMode_) {
           Log::Info(std::wstring(L"FolderWindow: 面板外部点击 → 收起 [pt=(") +
                     std::to_wstring(pt.x) + L"," + std::to_wstring(pt.y) + L")]");
           SetExpanded(false);
@@ -486,12 +532,38 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
+    case WM_MBUTTONDOWN: {
+      // 满员防误触快捷方式：展开面板任意位置（包括图标上）按下中键均可直接拖动大窗口
+      if (expanded_) {
+        POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ClientToScreen(hwnd_, &pt);
+        const HitPart part = HitTestPart(pt);
+        if (part == HitPart::Cell || part == HitPart::Panel) {
+          BeginPanelDrag(pt, true);
+        }
+      }
+      return 0;
+    }
+
+    case WM_MBUTTONUP: {
+      if (drag_.active && drag_.middleButton) {
+        FinishPanelDrag();
+      }
+      return 0;
+    }
+
     case WM_MOUSELEAVE:
-      // B7b-2：鼠标离开窗口 ⇒ 悬停高光必须消失（没有这条，高光会粘在最后一个格子上）
+      // B7b-2：鼠标离开窗口 ⇒ 悬停高光必须消失，随动光向平滑归零
       trackingLeave_ = false;
-      if (!drag_.active && !idrag_.active && hoverIndex_ >= 0) {
+      if (!drag_.active && !idrag_.active) {
+        const bool hadHover = (hoverIndex_ >= 0);
         hoverIndex_ = -1;
-        RelayoutAndRedraw();
+        hoverAlpha_ = 0.0f;
+        lightShiftTarget_ = 0.0f;
+        if (std::fabs(lightShiftDeg_) > 0.1f) {
+          EnsureMicroAnim();
+        }
+        if (hadHover) RelayoutAndRedraw();
       }
       return 0;
 
@@ -522,6 +594,28 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       //   再交给 RelayoutAndRedraw() 走 LayoutEngine 避让（面板不越界、必要时翻转方向）
       // ⚠ B4i 决策 D-b：拖动中**保持自由跟手，不吸附**（与 Explorer 手感一致，且避免抖动）。
       //   吸附只发生在松手时（见 WM_LBUTTONUP）—— 所以这里仍用 Clamp，**不是** SnapThenClamp。
+      if (drag_.panelDrag) {
+        const int pw = drag_.startPanel.right - drag_.startPanel.left;
+        const int ph = drag_.startPanel.bottom - drag_.startPanel.top;
+        const int wantL = drag_.startPanel.left + dx;
+        const int wantT = drag_.startPanel.top + dy;
+        const RECT work = mf::WorkAreaForPoint(POINT{wantL + pw / 2, wantT + ph / 2});
+        const int maxL = (work.right - pw > work.left) ? (work.right - pw) : work.left;
+        const int maxT = (work.bottom - ph > work.top) ? (work.bottom - ph) : work.top;
+        const int cl = std::clamp(wantL, (int)work.left, maxL);
+        const int ct = std::clamp(wantT, (int)work.top, maxT);
+        const POINT tgt{
+            (int)std::lround((double)cl + (double)pw / 2.0 - drag_.anchorCenterOffX),
+            (int)std::lround((double)ct + (double)ph / 2.0 - drag_.anchorCenterOffY),
+        };
+        if (tgt.x != lastPos_.x || tgt.y != lastPos_.y || !hasLastPos_) {
+          lastPos_ = tgt;
+          hasLastPos_ = true;
+          RelayoutAndRedraw(true);
+          FollowBackdrop();
+        }
+        return 0;
+      }
       // B4j：夹取边界按真实格口边长（CollapsedPx）。
       const int iconPx = CollapsedPx();
       const RECT work = mf::WorkAreaForPoint(POINT{drag_.startWin.x + dx, drag_.startWin.y + dy});
@@ -538,9 +632,11 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONUP: {
-      // B7b-2：松手即撤按压反馈（先撤再走各条语义，避免"提交排序"那条路径提前 return）
+      // B7b-2 / 2026-12-29：松手即撤按压态并触发弹簧回弹至 1.0×
       if (pressIndex_ >= 0) {
+        pressAnimIndex_ = pressIndex_;
         pressIndex_ = -1;
+        EnsureMicroAnim();
         RelayoutAndRedraw();
       }
       // ---- 2026-10-28（KI-231①）：动画期排队的点击 —— 松手点必须仍落在同一页同一项 ----
@@ -581,6 +677,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
           idrag_.fromItemId = 0;
           idrag_.hasItemId = false;
           SetDropHighlight(-1);
+          SyncCapture();
           // 按下与抬起必须落在**同一项**（用户拖到别处或期间模型变化都不算原项点击）
           int cell = -1;
           const HitPart part = HitTestPart(pt, &cell);
@@ -597,10 +694,16 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         CommitInternalDrag(pt);
         return 0;
       }
-      if (drag_.active) {
+      if (drag_.active && !drag_.middleButton) {
+        if (drag_.panelDrag) {
+          FinishPanelDrag();
+          return 0;
+        }
         const bool wasDrag = drag_.moved;
         drag_.active = false;
         drag_.moved = false;
+        drag_.panelDrag = false;
+        drag_.middleButton = false;
         // 拖动结束后**不能**无条件 ReleaseCapture：展开态若正在用捕获兜底，
         //   释放掉就再也收不到"点到窗外"了。交给 SyncCapture 统一判断。
         SyncCapture();
@@ -630,6 +733,7 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
           Log::Info(L"KI-229: 拖动结束 → 背板作废 " +
                     std::to_wstring(backdropDrops_ - dragStatDrops0_) + L" 次 / 断流 " +
                     std::to_wstring(backdropMissFrames_ - dragStatMiss0_) + L" 帧");
+          if (positionCommitted_) positionCommitted_();
         } else {
           // 没过阈值 = 点击 → 才触发展开/收起（否则"想点一下"会把挂件搬走）
           Log::Info(L"FolderWindow: 单击图标块 → 切换展开态");
@@ -650,11 +754,13 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
       if (drag_.active) {
         drag_.active = false;
         drag_.moved = false;
+        drag_.panelDrag = false;
+        drag_.middleButton = false;
         Log::Info(L"FolderWindow: 鼠标捕获被夺走 → 取消拖动");
       }
       // B5：内部排序同样要退出（否则插入线会一直亮着，下一次按下就会从"旧位置"开始）
       if (idrag_.active) CancelInternalDrag();
-      if (expanded_ && wasHeld) {
+      if (expanded_ && wasHeld && !fixedMode_) {
         Log::Info(L"FolderWindow: 面板外点击（捕获转移）→ 收起");
         SetExpanded(false);
       }
@@ -667,6 +773,8 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY:
       show_ = false;
+      StopMicroAnim();
+      CancelDragTimers();
       KillTimer(hwnd_, kAnimTimerId);
       // B5：窗口没了必须撤销 OLE 拖放注册（否则 RevokeDragDrop 要等 hwnd 销毁后才由系统清理，
       //   期间若有拖放落到这个 hwnd 会调用到已析构的宿主）
@@ -679,6 +787,52 @@ LRESULT FolderWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
   // 保留投递失败时的兜底。正常完成由 kReadyMessage 主动唤醒窗口。
   PumpDropCompletions();
   return DefWindowProcW(hwnd_, msg, wp, lp);
+}
+
+bool FolderWindow::BeginPanelDrag(POINT ptScreen, bool middleButton) {
+  if (!expanded_) return false;
+  if (anim_.running() &&
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse ||
+       anim_.kind() == AnimKind::Resize)) {
+    return false;
+  }
+  drag_.active = true;
+  drag_.moved = false;
+  drag_.panelDrag = true;
+  drag_.middleButton = middleButton;
+  drag_.startScreen = ptScreen;
+  drag_.startWin = hasLastPos_ ? lastPos_ : POINT{rect().left, rect().top};
+  drag_.startPanel = layout_.panel;
+  const double bcx = (layout_.collapsedIconRect.left + layout_.collapsedIconRect.right) / 2.0;
+  const double bcy = (layout_.collapsedIconRect.top + layout_.collapsedIconRect.bottom) / 2.0;
+  drag_.anchorCenterOffX = bcx - (double)drag_.startWin.x;
+  drag_.anchorCenterOffY = bcy - (double)drag_.startWin.y;
+  const int sysDrag = (std::max)((int)GetSystemMetrics(SM_CXDRAG),
+                                 (int)GetSystemMetrics(SM_CYDRAG));
+  const int dipDrag = DipToPx(6, dpi_);
+  drag_.threshold = (std::max)(sysDrag, dipDrag);
+  dragStatDrops0_ = backdropDrops_;
+  dragStatMiss0_ = backdropMissFrames_;
+  SyncCapture();
+  Log::Info(std::wstring(L"FolderWindow: 展开大面板进入拖动候选（") +
+            (fixedMode_ ? L"固定模式" : L"缩放模式") +
+            (middleButton ? L"/中键" : L"") + L"，阈值 " +
+            std::to_wstring(drag_.threshold) + L"px）");
+  return true;
+}
+
+void FolderWindow::FinishPanelDrag() {
+  const bool wasDrag = drag_.moved;
+  drag_.active = false;
+  drag_.moved = false;
+  drag_.panelDrag = false;
+  drag_.middleButton = false;
+  SyncCapture();
+  if (wasDrag) {
+    Log::Info(L"FolderWindow: 展开大面板拖动结束 → (" + std::to_wstring(lastPos_.x) +
+              L"," + std::to_wstring(lastPos_.y) + L")");
+    if (positionCommitted_) positionCommitted_();
+  }
 }
 
 }  // namespace mf

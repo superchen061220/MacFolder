@@ -225,6 +225,8 @@ bool CropBlurBackdrop(const DesktopBackdropResult& full, const RECT& cropScreen,
   if (!out) return false;
   out->bgra.clear();
   out->w = out->h = 0;
+  out->sharpBgra.clear();
+  out->sharpW = out->sharpH = 0;
   out->screenRect = RECT{};
   if (full.w <= 0 || full.h <= 0 || full.bgra.size() < (size_t)full.w * (size_t)full.h * 4) {
     if (err) *err = L"全屏原图无效";
@@ -271,8 +273,29 @@ bool CropBlurBackdrop(const DesktopBackdropResult& full, const RECT& cropScreen,
   }
 
   // 模糊：σ(DIP) → px → box blur 半径（BlurBox3 三趟 ≈ 高斯，与 B7a-2 同一实现）
-  const int radius = (int)std::lround(std::max(0.0f, sigmaDip) * (float)dpi / 96.0f * s);
+  // 双尺度透镜：边缘折射带使用轻度模糊层（保留壁纸纹理与厚边棱镜光泽），中心使用主模糊层
+  const float sigmaClamped = std::max(0.0f, sigmaDip);
+  const int radius = (int)std::lround(sigmaClamped * (float)dpi / 96.0f * s);
   if (radius > 0) {
+    const float sharpSigmaDip = std::clamp(sigmaClamped * 0.14f, 0.55f, 1.35f);
+    const int sharpRadius = (int)std::lround(sharpSigmaDip * (float)dpi / 96.0f * s);
+    if (sharpRadius > 0 && sharpRadius < radius) {
+      BlurBox3(crop.data(), cw, ch, cw * 4, sharpRadius, &out->sharpBgra);
+      if (out->sharpBgra.size() >= (size_t)cw * (size_t)ch * 4) {
+        if (saturate != 1.0f) Saturate(out->sharpBgra.data(), cw, ch, cw * 4, saturate);
+        out->sharpW = cw;
+        out->sharpH = ch;
+      } else {
+        out->sharpBgra.clear();
+      }
+    } else {
+      // 96 DPI 半分辨率下 sharpRadius 可能归零：直接复用未再模糊的降采样裁剪层作边缘锐层
+      out->sharpBgra = crop;
+      if (saturate != 1.0f) Saturate(out->sharpBgra.data(), cw, ch, cw * 4, saturate);
+      out->sharpW = cw;
+      out->sharpH = ch;
+    }
+
     BlurBox3(crop.data(), cw, ch, cw * 4, radius, &out->bgra);   // void：失败靠下面的空判
     if (out->bgra.size() < (size_t)cw * (size_t)ch * 4) {
       if (err) *err = L"BlurBox3 输出为空";

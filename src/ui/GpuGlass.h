@@ -71,6 +71,12 @@ struct GpuGlassParams {
   // 几何：玻璃在屏幕上的矩形 / 背板纹理覆盖的屏幕矩形（决定采样 UV）
   RECT glassScreen{};
   RECT backdropScreen{};
+  // 可选：双尺度透镜边缘轻模糊层（CPU 探针/回读路径）；nullptr = 单纹理退化
+  const uint8_t* sharpBackdrop = nullptr;
+  int sharpW = 0;
+  int sharpH = 0;
+  int sharpStride = 0;
+  float lensSharpMix = 0.86f;
 };
 
 // 从 Theme 令牌生成 GPU 参数（**唯一换算点**，别在别处重算）

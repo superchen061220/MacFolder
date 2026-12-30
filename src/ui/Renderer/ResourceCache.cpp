@@ -84,9 +84,37 @@ ComPtr<ID2D1Bitmap> Renderer::Impl::GetIconCached(ID2D1RenderTarget* renderTarge
     iconFailRetryAt[path] = nowTick + 3000;
     return nullptr;
   }
+  // 2026-12-29：解码时一次性扫描有效非透明像素包围盒（供收起态 3×3 图标视觉尺寸归一化）
+  D2D1_RECT_F normBounds = D2D1::RectF(0.0f, 0.0f, 1.0f, 1.0f);
+  UINT bw = 0, bh = 0;
+  if (src && SUCCEEDED(src->GetSize(&bw, &bh)) && bw >= 4 && bh >= 4 && bw <= 512 && bh <= 512) {
+    std::vector<uint8_t> pixels((size_t)bw * (size_t)bh * 4u, 0);
+    if (SUCCEEDED(src->CopyPixels(nullptr, bw * 4u, (UINT)pixels.size(), pixels.data()))) {
+      UINT minX = bw, minY = bh, maxX = 0, maxY = 0;
+      for (UINT y = 0; y < bh; ++y) {
+        const uint8_t* row = pixels.data() + (size_t)y * (size_t)bw * 4u;
+        for (UINT x = 0; x < bw; ++x) {
+          if (row[x * 4u + 3u] > 16u) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX > minX + 1u && maxY > minY + 1u) {
+        normBounds = D2D1::RectF((float)minX / (float)bw, (float)minY / (float)bh,
+                                 (float)(maxX + 1u) / (float)bw, (float)(maxY + 1u) / (float)bh);
+      }
+    }
+  }
   // 2026-11-01（KI-282）：上限守卫（理由见 kMaxIconCacheEntries 的注释）
-  if (iconCache.size() >= kMaxIconCacheEntries) iconCache.clear();
+  if (iconCache.size() >= kMaxIconCacheEntries) {
+    iconCache.clear();
+    iconBoundsCache.clear();
+  }
   iconCache.emplace(path, b);
+  iconBoundsCache[path] = normBounds;
   // 成功 ⇒ 清掉冷却记录（图标被重新生成的情况）
   iconFailRetryAt.erase(path);
   return b;
@@ -167,6 +195,7 @@ IDWriteTextLayout* Renderer::CachedNameLayout(const std::wstring& text, int kind
 void Renderer::Shutdown() {
   if (impl_) {
     impl_->iconCache.clear();
+    impl_->iconBoundsCache.clear();
     impl_->iconFailRetryAt.clear();
     impl_->textLayoutCache.clear();
     impl_->rt.Reset();

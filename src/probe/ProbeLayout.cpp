@@ -756,6 +756,42 @@ int RunTestLayout(const std::wstring& outDir, bool injectBreak) {
     }
   }
 
+  // ================= ⑦b 自定义网格（2–8 列 × 1–6 行，上限 48 格） =================
+  Row(L"\n## ⑦b 自定义网格与 48 格上限");
+  {
+    LayoutInput in48;
+    in48.grid = GridSpec{8, 6};
+    in48.itemCount = 48;
+    in48.currentPage = 0;
+    in48.anchor = RECT{600, 400, 696, 496};
+    in48.workArea = RECT{0, 0, 1920, 1080};
+    in48.dpi = 96;
+    const LayoutResult r48 = LayoutEngine::Compute(in48);
+    const POINT c47{(r48.cells[47].left + r48.cells[47].right) / 2,
+                    (r48.cells[47].top + r48.cells[47].bottom) / 2};
+    Check(L"自定义 8×6 单页 48 格完整布局且末格可命中",
+          r48.ok && r48.perPage == 48 && r48.cellCount == 48 && r48.pageCount == 1 &&
+              LayoutEngine::CellIndexAtPoint(r48, c47, 48) == 47,
+          L"cells=" + std::to_wstring(r48.cellCount));
+
+    in48.itemCount = 49;
+    in48.currentPage = 1;
+    const LayoutResult r49 = LayoutEngine::Compute(in48);
+    Check(L"自定义 8×6 49 项分页为 2 页（末页 1 项）",
+          r49.ok && r49.pageCount == 2 && r49.page == 1 && r49.itemsOnPage == 1,
+          L"pages=" + std::to_wstring(r49.pageCount));
+
+    GridSpec g{};
+    const bool parseOk =
+        TryParseGridText(L"2x1", &g) && g.cols == 2 && g.rows == 1 &&
+        TryParseGridText(L"8X6", &g) && g.cols == 8 && g.rows == 6 &&
+        NormalizeGridText(L"6X3", false) == L"6x3" &&
+        !TryParseGridText(L"1x3", &g) && !TryParseGridText(L"9x3", &g) &&
+        !TryParseGridText(L"4x7", &g) && !TryParseGridText(L"04x3", &g) &&
+        NormalizeGridText(L"9x9", false) == L"3x3";
+    Check(L"自定义网格解析/归一化（接受 2..8×1..6，拒绝越界与畸形）", parseOk, L"2..8x1..6");
+  }
+
   // ================= ⑧ 负向自证（门禁 0） =================
   Row(L"\n## ⑧ 负向自证：断言函数必须能报红");
   {

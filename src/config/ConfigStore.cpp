@@ -4,6 +4,7 @@
 #include "common/Json.h"
 #include "common/Log.h"
 #include "common/Util.h"
+#include "ui/LayoutEngine.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -182,7 +183,23 @@ Settings ParseSettings(const mf::json::Value* obj) {
   s.backdropBlur = PickUnit(obj, "backdropBlur", s.backdropBlur);
   s.glassOpacity = PickUnit(obj, "glassOpacity", s.glassOpacity);
   s.veilStrength = PickUnit(obj, "veilStrength", s.veilStrength);
-  s.grid = PickEnum(obj, "grid", s.grid, {L"3x3", L"4x4", L"5x4"});
+  if (obj && obj->IsObject()) {
+    if (const auto* g = obj->Find("grid")) {
+      if (g->IsString()) {
+        const std::wstring raw = mf::json::ToWide(g->AsString());
+        GridSpec parsed{};
+        if (mf::TryParseGridText(raw, &parsed)) {
+          s.grid = mf::FormatGridText(parsed);
+        } else {
+          mf::Log::Warn(L"ConfigStore: settings.grid 非法 \"" + raw + L"\" → 回落 \"" + s.grid + L"\"");
+        }
+      } else {
+        mf::Log::Warn(L"ConfigStore: settings.grid 类型错误 " + DescribeJson(g) +
+                      L" → 回落 \"" + s.grid + L"\"");
+      }
+    }
+  }
+  s.windowMode = PickEnum(obj, "windowMode", s.windowMode, {L"zoom", L"fixed"});
   s.collapseAfterLaunch = PickBool(obj, "collapseAfterLaunch", s.collapseAfterLaunch);
   s.hotkey = PickHotkey(obj, s.hotkey);
   // 写而不读（F20 / F13 / F10 缓议预留）：能存能回读，但 B6 不消费。
@@ -209,6 +226,7 @@ mf::json::Value SettingsToJson(const Settings& s) {
   o["glassOpacity"] = mf::json::Value(s.glassOpacity);
   o["veilStrength"] = mf::json::Value(s.veilStrength);
   o["grid"] = mf::json::Value(mf::json::ToUtf8(s.grid));
+  o["windowMode"] = mf::json::Value(mf::json::ToUtf8(NormalizeWindowMode(s.windowMode, false)));
   o["collapseAfterLaunch"] = mf::json::Value(s.collapseAfterLaunch);
   o["hotkey"] = mf::json::Value(mf::json::ToUtf8(s.hotkey));
   o["coexistWarn"] = mf::json::Value(s.coexistWarn);
@@ -290,10 +308,32 @@ bool ParseFolder(const mf::json::Value& f, FolderConfig* out, bool v1) {
     }
   }
 
-  // appearance：v1 有 theme（要丢弃并记日志），v2 只剩 grid
+  // appearance：v1 有 theme（要丢弃并记日志），v2/v3 保留 grid 与可选 windowMode 覆盖
   if (const auto* ap = f.Find("appearance"); ap && ap->IsObject()) {
-    if (const auto* g = ap->Find("grid"); g && g->IsString())
-      out->grid = mf::json::ToWide(g->AsString());
+    if (const auto* g = ap->Find("grid")) {
+      if (g->IsString()) {
+        const std::wstring raw = mf::json::ToWide(g->AsString());
+        out->grid = mf::NormalizeGridText(raw, true);
+        if (!raw.empty() && out->grid.empty()) {
+          mf::Log::Warn(L"ConfigStore: appearance.grid 非法 \"" + raw + L"\" → 回落跟随全局");
+        }
+      } else {
+        mf::Log::Warn(L"ConfigStore: appearance.grid 类型错误 " + DescribeJson(g) +
+                      L" → 回落跟随全局");
+      }
+    }
+    if (const auto* wm = ap->Find("windowMode")) {
+      if (wm->IsString()) {
+        const std::wstring raw = mf::json::ToWide(wm->AsString());
+        out->windowMode = NormalizeWindowMode(raw, true);
+        if (!raw.empty() && out->windowMode.empty()) {
+          mf::Log::Warn(L"ConfigStore: appearance.windowMode 非法 \"" + raw + L"\" → 回落跟随全局");
+        }
+      } else {
+        mf::Log::Warn(L"ConfigStore: appearance.windowMode 类型错误 " + DescribeJson(wm) +
+                      L" → 回落跟随全局");
+      }
+    }
     // D60：`appearance.expand` 已删除 —— 旧配置里出现时忽略并记日志
     if (const auto* ex = ap->Find("expand")) {
       mf::Log::Warn(L"ConfigStore: appearance.expand 已按 D60 删除，忽略该字段（原值 " +
@@ -301,9 +341,31 @@ bool ParseFolder(const mf::json::Value& f, FolderConfig* out, bool v1) {
     }
   }
   (void)v1;   // theme 的提升要"取第一个文件夹"，在 FirstV1Theme() 里统一做（见 Load）
-  // 宽容：老文件/手写文件把 grid 直接放在文件夹层（B5 之前的样例里出现过）
+  // 宽容：老文件/手写文件把 grid / windowMode 直接放在文件夹层
   if (out->grid.empty()) {
-    if (const auto* g = f.Find("grid"); g && g->IsString()) out->grid = mf::json::ToWide(g->AsString());
+    if (const auto* g = f.Find("grid")) {
+      if (g->IsString()) {
+        const std::wstring raw = mf::json::ToWide(g->AsString());
+        out->grid = mf::NormalizeGridText(raw, true);
+        if (!raw.empty() && out->grid.empty()) {
+          mf::Log::Warn(L"ConfigStore: folders[].grid 非法 \"" + raw + L"\" → 回落跟随全局");
+        }
+      }
+    }
+  }
+  if (out->windowMode.empty()) {
+    if (const auto* wm = f.Find("windowMode")) {
+      if (wm->IsString()) {
+        const std::wstring raw = mf::json::ToWide(wm->AsString());
+        out->windowMode = NormalizeWindowMode(raw, true);
+        if (!raw.empty() && out->windowMode.empty()) {
+          mf::Log::Warn(L"ConfigStore: folders[].windowMode 非法 \"" + raw + L"\" → 回落跟随全局");
+        }
+      } else {
+        mf::Log::Warn(L"ConfigStore: folders[].windowMode 类型错误 " + DescribeJson(wm) +
+                      L" → 回落跟随全局");
+      }
+    }
   }
   // D60：文件夹层的 expand 同样已删除
   if (const auto* ex = f.Find("expand")) {
@@ -402,8 +464,36 @@ FolderConfig* FindFolderById(AppConfig& app, const std::wstring& id) {
   return nullptr;
 }
 
+std::wstring NormalizeWindowMode(const std::wstring& value, bool allowEmpty) {
+  if (value == L"zoom" || value == L"fixed") return value;
+  if (allowEmpty) return L"";
+  return L"zoom";
+}
+
+std::wstring EffectiveWindowMode(const Settings& settings, const FolderConfig& folder) {
+  const std::wstring over = NormalizeWindowMode(folder.windowMode, true);
+  if (!over.empty()) return over;
+  return NormalizeWindowMode(settings.windowMode, false);
+}
+
+bool IsFixedWindowMode(const Settings& settings, const FolderConfig& folder) {
+  return EffectiveWindowMode(settings, folder) == L"fixed";
+}
+
 void NormalizeAppConfig(AppConfig* app) {
   if (!app) return;
+  const std::wstring normGlobalGrid = mf::NormalizeGridText(app->settings.grid, false);
+  if (app->settings.grid != normGlobalGrid) {
+    mf::Log::Warn(L"ConfigStore: settings.grid 非法 \"" + app->settings.grid +
+                  L"\" → 归正为 \"" + normGlobalGrid + L"\"");
+    app->settings.grid = normGlobalGrid;
+  }
+  const std::wstring normGlobalMode = NormalizeWindowMode(app->settings.windowMode, false);
+  if (app->settings.windowMode != normGlobalMode) {
+    mf::Log::Warn(L"ConfigStore: settings.windowMode 非法 \"" + app->settings.windowMode +
+                  L"\" → 归正为 \"" + normGlobalMode + L"\"");
+    app->settings.windowMode = normGlobalMode;
+  }
   if (app->folders.empty()) {
     // 首次运行 / "空 folders" 对抗输入都收敛到这一条：补一个默认文件夹。
     //   为什么要补而不是报错：用户删光 folders 后程序仍要能启动（不能黑屏），
@@ -433,6 +523,18 @@ void NormalizeAppConfig(AppConfig* app) {
     if (f.name.empty()) {
       f.name = (i == 0) ? L"程序文件夹" : L"新建文件夹 " + std::to_wstring(i + 1);
       mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] 缺 name → 补 " + f.name);
+    }
+    const std::wstring normFolderGrid = mf::NormalizeGridText(f.grid, true);
+    if (f.grid != normFolderGrid) {
+      mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] grid 非法 \"" +
+                    f.grid + L"\" → 回落跟随全局");
+      f.grid = normFolderGrid;
+    }
+    const std::wstring normFolderMode = NormalizeWindowMode(f.windowMode, true);
+    if (f.windowMode != normFolderMode) {
+      mf::Log::Warn(L"ConfigStore: folders[" + std::to_wstring(i) + L"] windowMode 非法 \"" +
+                    f.windowMode + L"\" → 回落跟随全局");
+      f.windowMode = normFolderMode;
     }
     for (size_t j = 0; j < i; ++j) {
       if (app->folders[j].id == f.id) {
@@ -731,6 +833,8 @@ std::string ConfigToJsonText(const AppConfig& cfg) {
 
     mf::json::Object appearance;
     if (!f.grid.empty()) appearance["grid"] = mf::json::Value(mf::json::ToUtf8(f.grid));
+    const std::wstring normMode = NormalizeWindowMode(f.windowMode, true);
+    if (!normMode.empty()) appearance["windowMode"] = mf::json::Value(mf::json::ToUtf8(normMode));
 
     mf::json::Object source;
     source["mode"] = mf::json::Value(mf::json::ToUtf8(f.sourceMode));

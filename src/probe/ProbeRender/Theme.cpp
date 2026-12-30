@@ -315,6 +315,152 @@ void Cases::GlassControls() {
     gate.Check(L"晶莹玻璃真透：展开态 glassOpacity=0.68 中心保持半透明（120 < A < 220）",
                okMidAlpha && midA > 120 && midA < 220,
                L"alpha=" + std::to_wstring(midA));
+
+    // 2026-12-29 苹果原生光影：动态随动光向（lightShiftDeg）与双尺度透镜模糊
+    RenderInput shiftZeroA = base, shiftZeroB = base, shiftPos = base;
+    shiftZeroA.lightShiftDeg = 0.0f;
+    shiftZeroB.lightShiftDeg = 0.0f;
+    shiftPos.lightShiftDeg = 22.0f;
+    RenderSurface sZ0, sZ1, sPos;
+    const bool okShift = renderer.Render(shiftZeroA, &sZ0) &&
+                         renderer.Render(shiftZeroB, &sZ1) &&
+                         renderer.Render(shiftPos, &sPos);
+    const long long dZero = okShift ? pixelDiff(sZ0, sZ1) : -1;
+    const long long dShift = okShift ? pixelDiff(sZ0, sPos) : -1;
+    gate.Check(L"随动光向：lightShiftDeg=0 确定性且 +22° 改变镜面高光分布（≥200px）",
+               okShift && dZero == 0 && dShift >= 200,
+               L"dZero=" + std::to_wstring(dZero) + L" dShift=" + std::to_wstring(dShift));
+
+    // 双尺度透镜：中心使用平滑灰背板，sharpBgra 注入高频黑白条纹 ⇒ 边缘带对比度应明显抬升而中心保持柔和
+    std::vector<uint8_t> flatBlur((size_t)BW * (size_t)BH * 4, 0);
+    std::vector<uint8_t> crispStripe((size_t)BW * (size_t)BH * 4, 0);
+    for (int y = 0; y < BH; ++y) {
+      for (int x = 0; x < BW; ++x) {
+        const size_t i = ((size_t)y * (size_t)BW + (size_t)x) * 4;
+        flatBlur[i + 0] = flatBlur[i + 1] = flatBlur[i + 2] = 140;
+        flatBlur[i + 3] = 255;
+        const uint8_t sv = (((x / 4) + (y / 4)) & 1) ? 235 : 45;
+        crispStripe[i + 0] = crispStripe[i + 1] = crispStripe[i + 2] = sv;
+        crispStripe[i + 3] = 255;
+      }
+    }
+    PlateSpec dualSpec;
+    dualSpec.w = 240;
+    dualSpec.h = 240;
+    dualSpec.panelScreen = MakeRect(0, 0, 240, 240);
+    dualSpec.radiusPx = 30.0f;
+    dualSpec.scale = 1.0f;
+    dualSpec.look = theme::LookForStrengthAndBlur(0.6f, 0.6f);
+    dualSpec.opacity = 1.0f;
+
+    BackdropView bdSingle;
+    bdSingle.bgra = flatBlur.data();
+    bdSingle.w = BW;
+    bdSingle.h = BH;
+    bdSingle.stride = BW * 4;
+    bdSingle.screenRect = MakeRect(0, 0, BW, BH);
+
+    BackdropView bdDual = bdSingle;
+    bdDual.sharpBgra = crispStripe.data();
+    bdDual.sharpW = BW;
+    bdDual.sharpH = BH;
+    bdDual.sharpStride = BW * 4;
+
+    std::vector<uint8_t> pxSingle, pxDual;
+    const bool okDual = ComposeGlass(bdSingle, dualSpec, &pxSingle) &&
+                        ComposeGlass(bdDual, dualSpec, &pxDual);
+    int edgeMaxDiff = 0;
+    int centerMaxDiff = 0;
+    if (okDual) {
+      // 边缘折射带（距左缘 6px）应体现 sharpBgra 纹理，面板中心（120,120 附近）应保持 0 差
+      for (int y = 60; y < 180; ++y) {
+        const size_t ie = ((size_t)y * (size_t)dualSpec.w + 6u) * 4u;
+        edgeMaxDiff = std::max(edgeMaxDiff, std::abs((int)pxDual[ie + 1] - (int)pxSingle[ie + 1]));
+      }
+      for (int y = 105; y < 135; ++y) {
+        for (int x = 105; x < 135; ++x) {
+          const size_t ic = ((size_t)y * (size_t)dualSpec.w + (size_t)x) * 4u;
+          centerMaxDiff = std::max(centerMaxDiff, std::abs((int)pxDual[ic + 1] - (int)pxSingle[ic + 1]));
+        }
+      }
+    }
+    gate.Check(L"双尺度透镜：边缘带保留 sharpBgra 纹理（diff≥12）且中心完全柔化隔离（diff≤1）",
+               okDual && edgeMaxDiff >= 12 && centerMaxDiff <= 1,
+               L"edgeDiff=" + std::to_wstring(edgeMaxDiff) + L" centerDiff=" + std::to_wstring(centerMaxDiff));
+
+    // ---- 2026-12-29 Apple Liquid Glass 观感保真回归（消重影 / 斜对角聚光 / 角部色散）----
+    const int bevelX = (lay.panel.left - lay.widget.left) + 4;
+    const int bevelA = okMidAlpha ? sMid.AlphaAt(bevelX, cy) : -1;
+    gate.Check(L"液态玻璃消重影：glassOpacity=0.68 时边缘折射带高密封（A ≥ 225）且中心保半透",
+               okMidAlpha && bevelA >= 225 && midA > 120 && midA < 220,
+               L"bevelA=" + std::to_wstring(bevelA) + L" centerA=" + std::to_wstring(midA));
+
+    // glassOpacity=0 时轮廓内必须保留 ≥1/255 命中 alpha，防止分层窗空白区鼠标穿透导致大窗口无法拖动
+    RenderInput oZero = base;
+    oZero.glassOpacity = 0.0f;
+    RenderSurface sZero;
+    const bool okZero = renderer.Render(oZero, &sZero);
+    const int zeroCenterA = okZero ? sZero.AlphaAt(cx, cy) : -1;
+    const int zeroBevelA = okZero ? sZero.AlphaAt(bevelX, cy) : -1;
+    gate.Check(L"零不透明度防穿透：glassOpacity=0 时中心保底命中（1≤A≤5）且边缘折射可见（A≥140）",
+               okZero && zeroCenterA >= 1 && zeroCenterA <= 5 && zeroBevelA >= 140,
+               L"centerA=" + std::to_wstring(zeroCenterA) + L" bevelA=" + std::to_wstring(zeroBevelA));
+
+    PlateSpec rimSpec;
+    rimSpec.w = 240;
+    rimSpec.h = 240;
+    rimSpec.panelScreen = MakeRect(0, 0, 240, 240);
+    rimSpec.radiusPx = 30.0f;
+    rimSpec.scale = 1.0f;
+    rimSpec.look = theme::DefaultLook();
+    constexpr float kDiag = 0.70710678f;
+    const float rimTL = RimAlphaAt(rimSpec, -kDiag, -kDiag, 0.8f);
+    const float rimBR = RimAlphaAt(rimSpec, kDiag, kDiag, 0.8f);
+    const float rimTR = RimAlphaAt(rimSpec, kDiag, -kDiag, 0.8f);
+    const float rimTopMid = RimAlphaAt(rimSpec, 0.0f, -1.0f, 0.8f);
+    gate.Check(L"液态玻璃斜对角聚光：左上主角与右下反光角镜面均明显高于非迎光对角及直边中点",
+               rimTL > rimTR + 0.30f && rimBR > rimTR + 0.15f && rimTL > rimTopMid + 0.15f,
+               L"TL=" + std::to_wstring((int)(rimTL * 100.0f)) + L"% BR=" +
+                   std::to_wstring((int)(rimBR * 100.0f)) + L"% TR=" +
+                   std::to_wstring((int)(rimTR * 100.0f)) + L"% topMid=" +
+                   std::to_wstring((int)(rimTopMid * 100.0f)) + L"%");
+
+    BackdropView bdChecker;
+    bdChecker.bgra = crispStripe.data();
+    bdChecker.w = BW;
+    bdChecker.h = BH;
+    bdChecker.stride = BW * 4;
+    bdChecker.screenRect = MakeRect(0, 0, BW, BH);
+    PlateSpec chromaOn = dualSpec;
+    PlateSpec chromaOff = dualSpec;
+    chromaOff.look.lens.chroma = 0.0f;
+    std::vector<uint8_t> pxCOn, pxCOff;
+    const bool okChroma = ComposeGlass(bdChecker, chromaOn, &pxCOn) &&
+                          ComposeGlass(bdChecker, chromaOff, &pxCOff);
+    int cornerSplit = 0;
+    int innerStraightSplit = 0;
+    if (okChroma) {
+      auto rbDelta = [&](int x, int y) -> int {
+        const size_t i = ((size_t)y * (size_t)dualSpec.w + (size_t)x) * 4u;
+        const int onRB = (int)pxCOn[i + 2] - (int)pxCOn[i + 0];
+        const int offRB = (int)pxCOff[i + 2] - (int)pxCOff[i + 0];
+        return std::abs(onRB - offRB);
+      };
+      for (int y = 7; y <= 24; ++y) {
+        for (int x = 7; x <= 24; ++x) {
+          cornerSplit = std::max(cornerSplit, rbDelta(x, y));
+        }
+      }
+      for (int y = 90; y <= 150; ++y) {
+        for (int x = 16; x <= 21; ++x) {
+          innerStraightSplit = std::max(innerStraightSplit, rbDelta(x, y));
+        }
+      }
+    }
+    gate.Check(L"液态玻璃角部色散：高曲率圆角边带色散强于直边内侧（Δ>8）",
+               okChroma && cornerSplit > innerStraightSplit + 8,
+               L"corner=" + std::to_wstring(cornerSplit) + L" innerStraight=" +
+                   std::to_wstring(innerStraightSplit));
   }
 }
 }  // namespace mf::probe::render

@@ -19,6 +19,8 @@
 #include <strsafe.h>
 
 #include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "b5/DropCopyService.h"
 #include "b5/ItemStorage.h"
@@ -28,6 +30,7 @@
 #include "common/Log.h"
 #include "common/Util.h"
 #include "ui/FolderWindow.h"
+#include "ui/FolderWindow/Internal.h"
 
 namespace mf {
 
@@ -65,10 +68,64 @@ class FolderDropBridge final : public b5::DropHost {
     return w_->AcceptDropFiles(paths, idx);
   }
   void OnDropHighlight(int index) override { w_->SetDropHighlight(index); }
+  void OnDropHover(POINT pt, const b5::DropTargetInfo& info, bool accepted) override {
+    w_->OnDropHover(pt, info, accepted);
+  }
+  void OnDropLeave() override { w_->OnDropLeave(); }
+  bool OnInternalTransfer(const std::wstring& sourcePath, bool ownedCopy, int idx,
+                          bool* crossVolumeFallbackCopy) override {
+    return w_->AcceptInternalTransfer(sourcePath, ownedCopy, idx, crossVolumeFallbackCopy);
+  }
 
  private:
   FolderWindow* w_ = nullptr;
 };
+
+std::wstring NormalizePathKey(const std::wstring& path) {
+  if (path.empty()) return {};
+  std::wstring s = path;
+  for (auto& ch : s) {
+    if (ch == L'/') ch = L'\\';
+  }
+  while (s.size() > 3 && s.back() == L'\\') s.pop_back();
+  CharLowerBuffW(s.data(), (DWORD)s.size());
+  return s;
+}
+
+bool FilesHaveIdenticalContent(const std::wstring& a, const std::wstring& b) {
+  constexpr LONGLONG kMaxCompareBytes = 16LL * 1024 * 1024;
+  HANDLE ha = CreateFileW(a.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (ha == INVALID_HANDLE_VALUE) return false;
+  HANDLE hb = CreateFileW(b.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (hb == INVALID_HANDLE_VALUE) {
+    CloseHandle(ha);
+    return false;
+  }
+  LARGE_INTEGER sa{}, sb{};
+  bool same = false;
+  if (GetFileSizeEx(ha, &sa) && GetFileSizeEx(hb, &sb) &&
+      sa.QuadPart == sb.QuadPart && sa.QuadPart >= 0 && sa.QuadPart <= kMaxCompareBytes) {
+    std::vector<BYTE> ba(8192), bb(8192);
+    same = true;
+    LONGLONG remain = sa.QuadPart;
+    while (remain > 0) {
+      const DWORD chunk = (DWORD)(remain > 8192 ? 8192 : remain);
+      DWORD ra = 0, rb = 0;
+      if (!ReadFile(ha, ba.data(), chunk, &ra, nullptr) ||
+          !ReadFile(hb, bb.data(), chunk, &rb, nullptr) ||
+          ra != chunk || rb != chunk || std::memcmp(ba.data(), bb.data(), chunk) != 0) {
+        same = false;
+        break;
+      }
+      remain -= chunk;
+    }
+  }
+  CloseHandle(hb);
+  CloseHandle(ha);
+  return same;
+}
 
 // 2026-10-25（P1 修复）：桥改成 FolderWindow 成员（dropBridge_），不再有进程级单例。
 //   旧实现 g_bridgeForWindow 在第二个文件夹注册时被覆盖，销毁任意窗口又会 delete
@@ -158,17 +215,24 @@ std::wstring FolderWindow::DefaultOwnedRoot(const std::wstring& folderId) {
 // ===========================================================================
 // 拖入（S3）
 // ===========================================================================
-b5::DropTargetInfo FolderWindow::QueryDropTargetInfo(POINT ptScreen, bool) const {
+b5::DropTargetInfo FolderWindow::QueryDropTargetInfo(POINT ptScreen, bool rightHalf) const {
   b5::DropTargetInfo info{};
-  info.itemCount = (int)model_.size();
+  info.itemCount = (expanded_ && layout_.itemsOnPage > 0) ? layout_.itemsOnPage : (int)model_.size();
   int cell = -1;
   const HitPart part = HitTestPart(ptScreen, &cell);
   if (part == HitPart::IconTile) {
     info.isIconTile = true;
+    info.itemCount = (int)model_.size();
     return info;
   }
   if (part == HitPart::Cell) {
     info.cell = cell;
+    info.rightHalf = rightHalf;
+    if (cell >= 0 && cell < layout_.cellCount) {
+      const RECT& cr = layout_.cells[(size_t)cell];
+      // 严格 > 格子中线才归右半区，保证格子正中心归左（兼容既有居中落点断言）
+      info.rightHalf = (ptScreen.x > cr.left + (cr.right - cr.left) / 2);
+    }
     return info;
   }
   // ⚠ 展开态必须**同时**接受面板空白：否则拖到两个格子之间的缝里就被判 NONE，
@@ -191,8 +255,176 @@ void FolderWindow::SetDropHighlight(int index) {
   if (hwnd_ && expanded_ && !anim_.running()) RelayoutAndRedraw();
 }
 
+void FolderWindow::CancelDragTimers() {
+  if (hwnd_) {
+    if (dropHoverExpandArmed_) KillTimer(hwnd_, folder_detail::kDropHoverExpandTimerId);
+    if (dragEdgePageDir_ != 0) KillTimer(hwnd_, folder_detail::kDragEdgePageTimerId);
+  }
+  dropHoverExpandArmed_ = false;
+  dragEdgePageDir_ = 0;
+}
+
+void FolderWindow::UpdateDragEdgePaging(POINT ptScreen, bool active) {
+  if (!hwnd_ || !active || !expanded_ || layout_.pageCount <= 1 || anim_.running()) {
+    if (hwnd_ && dragEdgePageDir_ != 0) KillTimer(hwnd_, folder_detail::kDragEdgePageTimerId);
+    dragEdgePageDir_ = 0;
+    return;
+  }
+  int dir = 0;
+  if (PtInRect(&layout_.panel, ptScreen)) {
+    const int edgePx = MulDiv(24, (int)dpi_, 96);
+    if (ptScreen.x <= layout_.panel.left + edgePx && currentPage_ > 0) {
+      dir = -1;
+    } else if (ptScreen.x >= layout_.panel.right - edgePx && currentPage_ + 1 < layout_.pageCount) {
+      dir = 1;
+    }
+  }
+  if (dir == 0) {
+    if (dragEdgePageDir_ != 0) {
+      KillTimer(hwnd_, folder_detail::kDragEdgePageTimerId);
+      dragEdgePageDir_ = 0;
+    }
+    return;
+  }
+  if (dir != dragEdgePageDir_) {
+    dragEdgePageDir_ = dir;
+    SetTimer(hwnd_, folder_detail::kDragEdgePageTimerId, folder_detail::kDragEdgePageMs, nullptr);
+  }
+}
+
+void FolderWindow::OnDropHover(POINT ptScreen, const b5::DropTargetInfo& info, bool accepted) {
+  // #6 折叠态悬停自动展开：合法拖入悬停在图标块上 500ms 自动展开
+  if (hwnd_ && !expanded_ && accepted && info.isIconTile) {
+    if (!dropHoverExpandArmed_) {
+      dropHoverExpandArmed_ = true;
+      SetTimer(hwnd_, folder_detail::kDropHoverExpandTimerId,
+               folder_detail::kDropHoverExpandMs, nullptr);
+    }
+  } else if (dropHoverExpandArmed_) {
+    if (hwnd_) KillTimer(hwnd_, folder_detail::kDropHoverExpandTimerId);
+    dropHoverExpandArmed_ = false;
+  }
+  // #7 展开态边缘自动翻页
+  UpdateDragEdgePaging(ptScreen, expanded_ && accepted);
+}
+
+void FolderWindow::OnDropLeave() {
+  CancelDragTimers();
+  if (autoExpandedByDrop_ && expanded_ && !fixedMode_) {
+    autoExpandedByDrop_ = false;
+    Log::Info(L"B5 拖入悬停离开 → 自动收起折叠态");
+    SetExpanded(false);
+  } else {
+    autoExpandedByDrop_ = false;
+  }
+}
+
+void FolderWindow::FireDropHoverExpand() {
+  if (hwnd_) KillTimer(hwnd_, folder_detail::kDropHoverExpandTimerId);
+  dropHoverExpandArmed_ = false;
+  if (!expanded_ && !anim_.running()) {
+    autoExpandedByDrop_ = true;
+    Log::Info(L"B5 折叠态拖入悬停到期 → 自动展开");
+    SetExpanded(true);
+  }
+}
+
+void FolderWindow::FireDragEdgePage() {
+  if (hwnd_) KillTimer(hwnd_, folder_detail::kDragEdgePageTimerId);
+  const int dir = dragEdgePageDir_;
+  dragEdgePageDir_ = 0;
+  if (!expanded_ || dir == 0 || layout_.pageCount <= 1) return;
+  const int next = currentPage_ + dir;
+  if (next >= 0 && next < layout_.pageCount) {
+    SetPage(next);
+  }
+}
+
+void FolderWindow::ReclaimEvictedOwnedFiles(const std::vector<std::wstring>& incomingPaths) {
+  if (ownedRoot_.empty()) return;
+  auto isReferencedInModel = [&](const std::wstring& cand) {
+    const std::wstring key = NormalizePathKey(cand);
+    for (const auto& m : model_) {
+      if (NormalizePathKey(m.path) == key || NormalizePathKey(m.sourcePath) == key) return true;
+    }
+    return false;
+  };
+
+  // 1) 清理本会话拖出 MOVE 后遗留在 owned 目录的未引用旧托管文件
+  std::vector<std::wstring> keep;
+  for (const auto& oldPath : evictedOwnedPaths_) {
+    if (!b5::IsUnderRoot(oldPath, ownedRoot_)) continue;
+    if (isReferencedInModel(oldPath)) continue;
+    if (GetFileAttributesW(oldPath.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+    bool identicalToIncoming = false;
+    for (const auto& inc : incomingPaths) {
+      if (FilesHaveIdenticalContent(inc, oldPath)) {
+        identicalToIncoming = true;
+        break;
+      }
+    }
+    if (identicalToIncoming && DeleteFileW(oldPath.c_str())) {
+      Log::Info(L"B5 拖入回收同内容拖出残留: " + oldPath);
+      continue;
+    }
+    if (backups_) {
+      const std::wstring bak = backups_->Backup(oldPath);
+      if (!bak.empty()) {
+        Log::Info(L"B5 拖入归档拖出残留: " + oldPath + L" → " + bak);
+        continue;
+      }
+    }
+    if (DeleteFileW(oldPath.c_str())) {
+      Log::Info(L"B5 拖入清理拖出残留: " + oldPath);
+      continue;
+    }
+    keep.push_back(oldPath);
+  }
+  evictedOwnedPaths_ = std::move(keep);
+
+  // 2) 跨重启场景：若 owned 目录中已存在与本次拖入文件完全同内容的未引用同名残留，回收释放原文件名
+  const bool hasSep = ownedRoot_.back() == L'\\' || ownedRoot_.back() == L'/';
+  const std::wstring dir = hasSep ? ownedRoot_ : (ownedRoot_ + L"\\");
+  for (const auto& inc : incomingPaths) {
+    const std::wstring base = mf::FileNameOf(inc);
+    if (base.empty()) continue;
+    const std::wstring cand = dir + base;
+    if (NormalizePathKey(cand) == NormalizePathKey(inc)) continue;
+    if (isReferencedInModel(cand)) continue;
+    const DWORD attr = GetFileAttributesW(cand.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+    if (FilesHaveIdenticalContent(inc, cand)) {
+      if (DeleteFileW(cand.c_str())) {
+        Log::Info(L"B5 拖入回收未引用同内容旧副本，释放原文件名: " + cand);
+      }
+    }
+  }
+}
+
 bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int insertionIndex) {
+  CancelDragTimers();
+  autoExpandedByDrop_ = false;
   if (paths.empty() || !copies_) return false;
+  ReclaimEvictedOwnedFiles(paths);
+
+  // #3 同源路径规范化去重表（检查现有非缺失条目及进行中的占位项）
+  std::unordered_map<std::wstring, int> existingPaths;
+  existingPaths.reserve(model_.size() * 2 + 4);
+  for (size_t i = 0; i < model_.size(); ++i) {
+    const auto& m = model_[i];
+    if (!m.missing) {
+      const auto k1 = NormalizePathKey(m.path);
+      if (!k1.empty()) existingPaths.try_emplace(k1, (int)i);
+      const auto k2 = NormalizePathKey(m.sourcePath);
+      if (!k2.empty()) existingPaths.try_emplace(k2, (int)i);
+    } else if (m.placeholderId != 0) {
+      const auto kp = NormalizePathKey(m.sourcePath);
+      if (!kp.empty()) existingPaths.try_emplace(kp, (int)i);
+    }
+  }
+  std::unordered_set<std::wstring> batchSeen;
+  int firstDupIdx = -1;
+
   std::vector<std::wstring> accepted;
   accepted.reserve(paths.size());
   for (const auto& p : paths) {
@@ -212,10 +444,30 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
       Log::Warn(L"B5 拖入：不支持的对象，已忽略: " + p);
       continue;
     }
+    const std::wstring key = NormalizePathKey(p);
+    auto dupIt = existingPaths.find(key);
+    if (dupIt != existingPaths.end()) {
+      if (firstDupIdx < 0) firstDupIdx = dupIt->second;
+      Log::Info(L"B5 拖入：已存在同源条目，跳过重复加入: " + p);
+      continue;
+    }
+    if (!key.empty() && !batchSeen.insert(key).second) {
+      Log::Info(L"B5 拖入：同批次重复路径，已去重: " + p);
+      continue;
+    }
     accepted.push_back(p);
   }
   if (accepted.empty()) {
-    Log::Warn(L"B5 拖入：没有任何可接受的条目");
+    if (firstDupIdx >= 0) {
+      if (layout_.perPage > 0) {
+        const int targetPage = firstDupIdx / layout_.perPage;
+        if (expanded_) SetPage(targetPage);
+        else currentPage_ = targetPage;
+      }
+      ShowFeedback(L"该条目已在文件夹中", rect(), kFeedbackHoldOkMs);
+    } else {
+      Log::Warn(L"B5 拖入：没有任何可接受的条目");
+    }
     return false;
   }
 
@@ -275,6 +527,122 @@ bool FolderWindow::AcceptDropFiles(const std::vector<std::wstring>& paths, int i
   return true;
 }
 
+bool FolderWindow::AcceptInternalTransfer(const std::wstring& sourcePath, bool ownedCopy,
+                                          int insertionIndex, bool* crossVolumeFallbackCopy) {
+  CancelDragTimers();
+  autoExpandedByDrop_ = false;
+  if (crossVolumeFallbackCopy) *crossVolumeFallbackCopy = false;
+  if (sourcePath.empty()) return false;
+  const DWORD attr = GetFileAttributesW(sourcePath.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES) {
+    Log::Warn(L"B5 跨文件夹转移：源文件不存在: " + sourcePath);
+    return false;
+  }
+
+  const int perPage = (int)layout_.perPage;
+  const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
+  int at = (insertionIndex < 0) ? (int)model_.size() : pageBase + insertionIndex;
+  if (at > (int)model_.size()) at = (int)model_.size();
+  if (at < 0) at = (int)model_.size();
+
+  if (!ownedCopy) {
+    // 非托管引用（如 .exe）：若目标文件夹已有同源引用，直接定位并返回 true 让源端移除完成合并
+    const std::wstring key = NormalizePathKey(sourcePath);
+    for (size_t i = 0; i < model_.size(); ++i) {
+      if (!model_[i].missing &&
+          (NormalizePathKey(model_[i].path) == key || NormalizePathKey(model_[i].sourcePath) == key)) {
+        if (layout_.perPage > 0) {
+          const int tp = (int)i / layout_.perPage;
+          if (expanded_) SetPage(tp);
+          else currentPage_ = tp;
+        }
+        Log::Info(L"B5 跨文件夹转移：目标已有同源引用，合并并移除源条目: " + sourcePath);
+        return true;
+      }
+    }
+    b5::Item item;
+    item.path = sourcePath;
+    item.sourcePath = sourcePath;
+    item.ownedCopy = false;
+    item.missing = false;
+    item.itemId = nextItemId_++;
+    auto previous = model_;
+    model_.insert(model_.begin() + at, std::move(item));
+    if (!ApplyModelAndPersist(L"跨文件夹转入引用", &previous)) return false;
+    if (layout_.perPage > 0) {
+      const int tp = at / layout_.perPage;
+      if (expanded_) SetPage(tp);
+      else currentPage_ = tp;
+    }
+    return true;
+  }
+
+  if (ownedRoot_.empty()) return false;
+  SHCreateDirectoryExW(nullptr, ownedRoot_.c_str(), nullptr);
+  std::vector<std::wstring> taken;
+  taken.reserve(model_.size() + 8);
+  for (const auto& m : model_) {
+    if (!m.path.empty()) taken.push_back(m.path);
+  }
+  std::wstring destPath;
+  bool movedFile = false;
+  bool fallbackCopy = false;
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    const std::wstring cand = b5::PlanOwnedCopyPath(ownedRoot_, sourcePath, taken);
+    if (cand.empty()) return false;
+    // 同卷无覆盖移动（绝不传 MOVEFILE_REPLACE_EXISTING）
+    if (MoveFileExW(sourcePath.c_str(), cand.c_str(), 0)) {
+      destPath = cand;
+      movedFile = true;
+      break;
+    }
+    const DWORD err = GetLastError();
+    if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) {
+      taken.push_back(cand);
+      continue;
+    }
+    // 跨卷或移动失败时回退无覆盖复制
+    if (CopyFileW(sourcePath.c_str(), cand.c_str(), TRUE)) {
+      destPath = cand;
+      fallbackCopy = true;
+      break;
+    }
+    const DWORD copyErr = GetLastError();
+    if (copyErr == ERROR_FILE_EXISTS || copyErr == ERROR_ALREADY_EXISTS) {
+      taken.push_back(cand);
+      continue;
+    }
+    Log::Error(L"B5 跨文件夹转移：移动/复制托管文件失败: " + sourcePath);
+    return false;
+  }
+  if (destPath.empty()) return false;
+
+  b5::Item item;
+  item.path = destPath;
+  item.sourcePath = destPath;
+  item.ownedCopy = true;
+  item.missing = false;
+  item.itemId = nextItemId_++;
+  auto previous = model_;
+  model_.insert(model_.begin() + at, std::move(item));
+  if (!ApplyModelAndPersist(L"跨文件夹转入", &previous)) {
+    if (movedFile) {
+      MoveFileExW(destPath.c_str(), sourcePath.c_str(), 0);
+    } else if (fallbackCopy) {
+      DeleteFileW(destPath.c_str());
+    }
+    return false;
+  }
+  if (crossVolumeFallbackCopy) *crossVolumeFallbackCopy = fallbackCopy;
+  if (layout_.perPage > 0) {
+    const int tp = at / layout_.perPage;
+    if (expanded_) SetPage(tp);
+    else currentPage_ = tp;
+  }
+  Log::Info(L"B5 跨文件夹转入成功: " + destPath);
+  return true;
+}
+
 size_t FolderWindow::UnfinishedDrops() const {
   return std::count_if(model_.begin(), model_.end(), [](const auto& it) { return it.placeholderId != 0; });
 }
@@ -287,6 +655,7 @@ void FolderWindow::FinishDropCopies(ULONGLONG deadline) {
     Log::Warn(L"B5 退出取消未完成的导入，保留源文件");
     RebuildRenderItemsFromModel();
   }
+  ReclaimEvictedOwnedFiles();
 }
 
 void FolderWindow::PumpDropCompletions() {
@@ -389,7 +758,7 @@ bool FolderWindow::LaunchCell(int cell, bool admin) {
 int FolderWindow::InsertionIndexForPoint(POINT ptScreen) const {
   b5::DropTargetInfo info = QueryDropTargetInfo(ptScreen, false);
   if (!b5::AcceptsDrop(info)) return -1;
-  return b5::InsertionIndexFor(info, false);
+  return b5::InsertionIndexFor(info, info.rightHalf);
 }
 
 // ---- 重命名 / 移除引用（菜单动作的真正实现；每条都落盘 + 记撤销）----
@@ -599,6 +968,11 @@ bool FolderWindow::StartDragOutByIndex(int idx, int reportCell) {
     return false;
   }
   const b5::Item it = model_[(size_t)idx];
+  // #2 拦截复制中占位项或已失效条目外拖
+  if (it.placeholderId != 0 || it.missing) {
+    Log::Info(L"B5 拖出：占位或已失效条目不可拖出: " + it.path);
+    return false;
+  }
   // ⚠ 设计-v6 §7.9.1 第 3 条：非 owned 条目（如 System32 里的程序）**只允许复制**，
   //   绝不能把系统文件从原处搬走。
   const DWORD allowed = b5::InitialEffectForDragOut(it.ownedCopy);
@@ -606,13 +980,31 @@ bool FolderWindow::StartDragOutByIndex(int idx, int reportCell) {
 
   DWORD raw = DROPEFFECT_NONE;
   b5::DropEffect eff = b5::DropEffect::None;
+  b5::DragOutContext ctx;
+  ctx.sourceHwnd = hwnd_;
+  ctx.sourceItemId = it.itemId;
+  ctx.ownedCopy = it.ownedCopy;
+  ctx.itemPath = it.path;
 #ifdef MF_WITH_PROBES
   if (dragOutRunnerForTest_) {
     eff = dragOutRunnerForTest_({it.path}, allowed, &raw);
   } else
 #endif
   {
-    eff = b5::DoDragOut(hwnd_, {it.path}, allowed, &raw);
+    eff = b5::DoDragOut(hwnd_, {it.path}, allowed, &raw, &ctx);
+  }
+
+  // #5 同进程跨 MacFolder 转移：目标窗口已原子落盘接管，源窗口直接移除并落盘
+  if (ctx.transferredInProcess) {
+    const int current = FindItemId(it.itemId);
+    if (current < 0) return false;
+    model_.erase(model_.begin() + current);
+    const bool saved = ApplyModelAndPersist(L"跨文件夹转出 → 源条目同步移除");
+    if (ctx.crossVolumeFallbackCopy && it.ownedCopy && b5::IsUnderRoot(it.path, ownedRoot_)) {
+      DeleteFileW(it.path.c_str());
+    }
+    if (dragOutFinished_) dragOutFinished_(reportCell, b5::DropEffect::Move);
+    return saved;
   }
 
   if (eff == b5::DropEffect::None) {
@@ -624,6 +1016,9 @@ bool FolderWindow::StartDragOutByIndex(int idx, int reportCell) {
   if (b5::ShouldRemoveItemAfterDragOut(eff)) {
     const int current = FindItemId(it.itemId);
     if (current < 0) return false;
+    if (it.ownedCopy && b5::IsUnderRoot(it.path, ownedRoot_)) {
+      evictedOwnedPaths_.push_back(it.path);
+    }
     b5::DragOutRecord rec;
     rec.itemPath = it.path;
     rec.ownedCopyPath = it.ownedCopy ? it.path : std::wstring();
@@ -681,12 +1076,15 @@ bool FolderWindow::BeginInternalDrag(int cell, const POINT* startScreen) {
   } else {
     GetCursorPos(&idrag_.start);   // 读光标不是注入输入（附录 C 禁的是 SendInput 一类）
   }
+  idrag_.cursorScreen = idrag_.start;
+  if (hwnd_) SyncCapture();
   Log::Info(L"B5 内部拖动候选：条目 #" + std::to_wstring(idx));
   return true;
 }
 
 void FolderWindow::UpdateInternalDrag(POINT ptScreen) {
   if (!idrag_.active) return;
+  idrag_.cursorScreen = ptScreen;
   if (!idrag_.moved) {
     if (std::abs(ptScreen.x - idrag_.start.x) <= idrag_.threshold &&
         std::abs(ptScreen.y - idrag_.start.y) <= idrag_.threshold) {
@@ -695,8 +1093,14 @@ void FolderWindow::UpdateInternalDrag(POINT ptScreen) {
     idrag_.moved = true;
     Log::Info(L"B5 内部拖动开始");
   }
+  UpdateDragEdgePaging(ptScreen, true);
+  const int prevDrop = dropIndex_;
   const int ins = InsertionIndexForPoint(ptScreen);
   if (ins >= 0) SetDropHighlight(ins);
+  // 若插入位未变但指针在移动，仍需重绘以平滑更新半透明跟随图标
+  if (hwnd_ && expanded_ && !anim_.running() && dropIndex_ == prevDrop) {
+    RelayoutAndRedraw();
+  }
 }
 
 bool FolderWindow::HandoffInternalDragToDragOut(POINT ptScreen) {
@@ -709,16 +1113,22 @@ bool FolderWindow::HandoffInternalDragToDragOut(POINT ptScreen) {
   if (PtInRect(&layout_.panel, ptScreen)) return false;
 
   const int currentIdx = idrag_.hasItemId ? FindItemId(idrag_.fromItemId) : idrag_.from;
+  CancelDragTimers();
   idrag_.active = false;
   idrag_.moved = false;
   idrag_.from = -1;
   idrag_.fromItemId = 0;
   idrag_.hasItemId = false;
+  const bool hadDrop = (dropIndex_ >= 0);
   SetDropHighlight(-1);
   if (pressIndex_ >= 0) {
     pressIndex_ = -1;
     RelayoutAndRedraw();
+  } else if (!hadDrop && hwnd_ && expanded_ && !anim_.running()) {
+    RelayoutAndRedraw();
   }
+  // 释放内部拖动捕获，再进入 OLE DoDragDrop 模态拖放循环
+  if (hwnd_) SyncCapture();
   if (currentIdx >= 0 && (size_t)currentIdx < model_.size()) {
     const int perPage = (int)layout_.perPage;
     const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
@@ -730,17 +1140,25 @@ bool FolderWindow::HandoffInternalDragToDragOut(POINT ptScreen) {
 
 void FolderWindow::CancelInternalDrag() {
   if (!idrag_.active) return;
+  const bool wasMoved = idrag_.moved;
+  CancelDragTimers();
   idrag_.active = false;
   idrag_.moved = false;
   idrag_.from = -1;
   idrag_.fromItemId = 0;
   idrag_.hasItemId = false;
+  const bool hadDrop = (dropIndex_ >= 0);
   SetDropHighlight(-1);
+  if (wasMoved && !hadDrop && hwnd_ && expanded_ && !anim_.running()) {
+    RelayoutAndRedraw();
+  }
+  if (hwnd_) SyncCapture();
   Log::Info(L"B5 内部拖动取消");
 }
 
 bool FolderWindow::CommitInternalDrag(POINT ptScreen) {
   if (!idrag_.active) return false;
+  CancelDragTimers();
   int from = idrag_.from;
   const uint64_t fromItemId = idrag_.fromItemId;
   const bool hasItemId = idrag_.hasItemId;
@@ -751,16 +1169,20 @@ bool FolderWindow::CommitInternalDrag(POINT ptScreen) {
   idrag_.from = -1;
   idrag_.fromItemId = 0;
   idrag_.hasItemId = false;
+  const bool hadDrop = (dropIndex_ >= 0);
   SetDropHighlight(-1);
+  if (hwnd_) SyncCapture();
 
   // 没过阈值 = 点击，不是拖动（与挂件本体拖动同一口径）
   if (!moved || from < 0 || to < 0) {
+    if (moved && !hadDrop && hwnd_ && expanded_ && !anim_.running()) RelayoutAndRedraw();
     Log::Info(L"B5 内部拖动：未移动（按点击处理）");
     return false;
   }
   if (hasItemId) {
     from = FindItemId(fromItemId);
     if (from < 0) {
+      if (!hadDrop && hwnd_ && expanded_ && !anim_.running()) RelayoutAndRedraw();
       Log::Info(L"B5 内部拖动：原条目已不存在，取消重排");
       return false;
     }
@@ -772,6 +1194,7 @@ bool FolderWindow::CommitInternalDrag(POINT ptScreen) {
   const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
   const int toGlobal = pageBase + to;
   if (toGlobal == from || toGlobal == from + 1) {
+    if (!hadDrop && hwnd_ && expanded_ && !anim_.running()) RelayoutAndRedraw();
     Log::Info(L"B5 内部拖动：落点即原位，无需改动");
     return false;
   }
@@ -1027,11 +1450,18 @@ void FolderWindow::simulateDragOutCopyForTest(int cell, const std::wstring& dest
 //   避免"同一个 id 在两个菜单里含义不同"这类静默误判。
 // ===========================================================================
 const std::vector<std::wstring>& FolderWindow::PanelMenuLabels() {
-  // 项与项序 = 设计-v6 §3 冻结清单（"排序方式"在真实菜单里是子菜单，这里记顶层文案）
+  // 顶层 8 项，顺序即菜单顺序（"排序方式"在真实菜单里是子菜单，这里记顶层文案）
   static const std::vector<std::wstring> kLabels = {
-      L"展开/收起", L"新建程序文件夹", L"重命名", L"排序方式", L"打开数据文件夹", L"设置", L"退出",
+      L"展开/收起", L"切换为固定模式", L"新建程序文件夹", L"重命名", L"排序方式",
+      L"打开数据文件夹", L"设置", L"退出",
   };
   return kLabels;
+}
+
+std::vector<std::wstring> FolderWindow::PanelMenuLabelsForState() const {
+  auto labels = PanelMenuLabels();
+  labels[1] = fixedMode_ ? L"切换为缩放模式" : L"切换为固定模式";
+  return labels;
 }
 
 int FolderWindow::ShowPanelMenu() {
@@ -1053,20 +1483,22 @@ int FolderWindow::ShowPanelMenu() {
     AppendMenuW(sort, MF_STRING, kPanelMenuSortByAdded, L"按添加顺序");
   }
 
-  const auto& labels = PanelMenuLabels();
-  AppendMenuW(menu, MF_STRING, kPanelMenuToggle, labels[0].c_str());
-  AppendMenuW(menu, MF_STRING, kPanelMenuNewFolder, labels[1].c_str());
-  AppendMenuW(menu, MF_STRING, kPanelMenuRenameFolder, labels[2].c_str());
+  const auto labels = PanelMenuLabelsForState();
+  AppendMenuW(menu, fixedMode_ ? (MF_STRING | MF_GRAYED) : MF_STRING, kPanelMenuToggle,
+              labels[0].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuToggleFixedMode, labels[1].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuNewFolder, labels[2].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuRenameFolder, labels[3].c_str());
   if (sort) {
-    AppendMenuW(menu, MF_POPUP, (UINT_PTR)sort, labels[3].c_str());
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)sort, labels[4].c_str());
   } else {
-    AppendMenuW(menu, MF_STRING, kPanelMenuSortByName, labels[3].c_str());
+    AppendMenuW(menu, MF_STRING, kPanelMenuSortByName, labels[4].c_str());
   }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kPanelMenuOpenData, labels[4].c_str());
-  AppendMenuW(menu, MF_STRING, kPanelMenuSettings, labels[5].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuOpenData, labels[5].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuSettings, labels[6].c_str());
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  AppendMenuW(menu, MF_STRING, kPanelMenuExit, labels[6].c_str());
+  AppendMenuW(menu, MF_STRING, kPanelMenuExit, labels[7].c_str());
 
   POINT pt{};
   GetCursorPos(&pt);
@@ -1120,6 +1552,7 @@ bool FolderWindow::InvokePanelMenuItem(int id) {
       return SortModel(true);
     case kPanelMenuSortByAdded:
       return SortModel(false);
+    case kPanelMenuToggleFixedMode:
     case kPanelMenuNewFolder:
     case kPanelMenuRenameFolder:
     case kPanelMenuOpenData:

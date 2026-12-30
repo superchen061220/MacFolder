@@ -15,11 +15,37 @@
 
 namespace mf {
 
+bool IsValidGrid(GridSpec g) {
+  return g.cols >= kMinGridCols && g.cols <= kMaxGridCols &&
+         g.rows >= kMinGridRows && g.rows <= kMaxGridRows;
+}
+
+std::wstring FormatGridText(GridSpec g) {
+  return std::to_wstring(g.cols) + L"x" + std::to_wstring(g.rows);
+}
+
+bool TryParseGridText(const std::wstring& text, GridSpec* out) {
+  // 严格格式："<cols>x<rows>"（支持小写 x / 大写 X；单数字且无前导零或多余字符）
+  if (text.size() != 3) return false;
+  const wchar_t sep = text[1];
+  if (sep != L'x' && sep != L'X') return false;
+  if (text[0] < L'0' || text[0] > L'9' || text[2] < L'0' || text[2] > L'9') return false;
+  const GridSpec g{(int)(text[0] - L'0'), (int)(text[2] - L'0')};
+  if (!IsValidGrid(g)) return false;
+  if (out) *out = g;
+  return true;
+}
+
+std::wstring NormalizeGridText(const std::wstring& text, bool allowEmpty) {
+  if (text.empty()) return allowEmpty ? L"" : L"3x3";
+  GridSpec g{};
+  if (TryParseGridText(text, &g)) return FormatGridText(g);
+  return allowEmpty ? L"" : L"3x3";
+}
+
 GridSpec GridFromText(const std::wstring& text, GridSpec fallback) {
-  // 只认冻结的三种容量（D2）：3x3 / 4x4 / 5x4
-  if (text == L"3x3") return GridSpec{3, 3};
-  if (text == L"4x4") return GridSpec{4, 4};
-  if (text == L"5x4") return GridSpec{5, 4};
+  GridSpec parsed{};
+  if (TryParseGridText(text, &parsed)) return parsed;
   if (!text.empty()) {
     Log::Warn(L"LayoutEngine: 网格容量 \"" + text + L"\" 非法 → 回落 " +
               std::to_wstring(fallback.cols) + L"x" + std::to_wstring(fallback.rows));
@@ -258,7 +284,7 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   out.empty = (in.itemCount <= 0);
   int cols = out.empty ? kEmptyCols : in.grid.cols;
   int rows = out.empty ? kEmptyRows : in.grid.rows;
-  if (cols <= 0 || rows <= 0 || cols > 20 / rows) {
+  if (cols <= 0 || rows <= 0 || cols > kMaxCellsPerPage / rows) {
     out.ok = false;
     return out;   // 非法网格：调用方应回落到 3×3（不猜）
   }
@@ -364,8 +390,8 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   const double pitch = (tileStepSq > 0) ? (double)tileStepSq : fallbackPitch;
   const double cellSide = (tileStepSq > 0) ? (double)tileStepSq : fallbackTile;
   // 滑到未满的末页时，离场页仍需要完整格位。命中数量只算当前页实际条目。
-  out.cellCount = std::min(out.itemsOnPage, 20);
-  for (int i = 0; i < cols * rows; ++i) {
+  out.cellCount = std::min(out.itemsOnPage, kMaxCellsPerPage);
+  for (int i = 0; i < cols * rows && i < kMaxCellsPerPage; ++i) {
     int c = i % cols, r = i / cols;
     RECT cell{};
     cell.left = (LONG)std::floor(panel.l + cellMarginPx + c * pitch + 0.5);
@@ -385,9 +411,10 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
   //     （既不碰格子也不溢出面板）。M ≥ 7 时仍是规格里的 6px 直径。
   out.dotsVisible = (out.pageCount > 1);
   if (out.dotsVisible) {
+    const int shownDots = std::min(out.pageCount, 20);
     const double ds = Scale((double)kDotsSizeDip, in.dpi);
     const double dg = Scale((double)kDotsGapDip, in.dpi);
-    const double totalW = out.pageCount * ds + (out.pageCount - 1) * dg;
+    const double totalW = shownDots * ds + (shownDots - 1) * dg;
     const double cx0 = (panel.l + panel.r) / 2.0 - totalW / 2.0 + ds / 2.0;
     const double bottomMargin = (double)out.cellMarginYPx;
     const double cy = panel.b - bottomMargin / 2.0;
@@ -396,8 +423,8 @@ LayoutResult LayoutEngine::Compute(const LayoutInput& in) {
     const double maxRpx = (bottomMargin - 1.0) / (2.0 * kActiveDotScale);
     if (rpx > maxRpx) rpx = (maxRpx > 0.5 ? maxRpx : 0.5);
     out.dotRadiusDip = rpx * 96.0 / (double)(in.dpi ? in.dpi : 96);
-    out.dotCount = out.pageCount;
-    for (int i = 0; i < out.pageCount && i < 20; ++i) {
+    out.dotCount = shownDots;
+    for (int i = 0; i < shownDots; ++i) {
       out.dotCenters[i].x = (LONG)std::floor(cx0 + i * (ds + dg) + 0.5);
       out.dotCenters[i].y = (LONG)std::floor(cy + 0.5);
     }

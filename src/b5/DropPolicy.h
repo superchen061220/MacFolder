@@ -23,6 +23,7 @@ struct DropTargetInfo {
   bool isIconTile = false; // 落在收起态图标块上（也可接受：拖到图标 = 加入）
   int cell = -1;           // 落在第几个条目格上（≥0 ⇒ 插入到该位置）
   int itemCount = 0;       // 当前条目数（用于把 cell 换成插入缝隙）
+  bool rightHalf = false;  // 光标落在 cell 的右半区（严格大于中线）
 };
 
 // 目标窗格能不能接：面板 / 图标块 / 条目格，其余一律不接（HTCLIENT 之外或空处）。

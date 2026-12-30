@@ -25,8 +25,13 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.pageItemOffset = (size_t)layout_.page * layout_.perPage;
   in.label = label_;             // B4k：收起态标签
   const bool paging = anim_.running() && anim_.kind() == AnimKind::Page;
-  in.expandProgress = paging ? 1.0 : expandProgress;
+  const bool resizing = anim_.running() && anim_.kind() == AnimKind::Resize;
+  in.expandProgress = (paging || resizing) ? 1.0 : expandProgress;
   if (paging) in.pagePosition = PagePosition(expandProgress);
+  if (resizing) {
+    in.resizeAnim = true;
+    in.resizeProgress = expandProgress;
+  }
   // 2026-10-22：直接对齐样板（Avenra 位移 + specular 镜面层 + 样板 CSS 边线/内阴影）。
   in.glassStyle = RenderInput::GlassStyle::Sample;
   // D74：产品不读屏后 GPU 玻璃层没有背板可用；内容层必须自己画玻璃体，
@@ -43,22 +48,48 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
   in.shadowMarginPx = ShadowMarginPx();     // B7b-4a：外投影（0 = 关闭，旧契约）
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
+  in.hoverAlpha = (expanded_ && hoverIndex_ >= 0) ? (microAnimActive_ ? hoverAlpha_ : 1.0f) : 1.0f;
   in.pressIndex = expanded_ ? pressIndex_ : -1;
+  in.pressAnimIndex = expanded_ ? pressAnimIndex_ : -1;
+  in.pressScale = expanded_ ? pressScale_ : 1.0f;
+  in.lightShiftDeg = expanded_ ? lightShiftDeg_ : 0.0f;
   // 2026-10-28（P1-3）：拖入插入位（唯一消费方在 Renderer 的条目循环之后）
   in.dropIndex = expanded_ ? dropIndex_ : -1;
+  if (expanded_ && idrag_.active && idrag_.moved && !anim_.running()) {
+    const int srcIdx = idrag_.hasItemId ? FindItemId(idrag_.fromItemId) : idrag_.from;
+    if (srcIdx >= 0 && (size_t)srcIdx < renderItems_.size()) {
+      POINT cc = idrag_.cursorScreen;
+      if (hwnd_) ScreenToClient(hwnd_, &cc);
+      const int perPage = (int)layout_.perPage;
+      const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
+      const int rel = srcIdx - pageBase;
+      in.internalDrag.active = true;
+      in.internalDrag.sourceItemIdx = (size_t)srcIdx;
+      in.internalDrag.sourceCell = (rel >= 0 && rel < layout_.itemsOnPage) ? rel : -1;
+      in.internalDrag.cursorClient = cc;
+    }
+  }
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
   //   ⚠ 两处赋值点（RenderToSurface / UpdateLayeredContent）必须同步删，否则探针与产品分叉。
   // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
+  std::shared_ptr<std::vector<uint8_t>> backdropSharpKeep;
   RECT backdropRect{};
+  int backdropW = 0, backdropH = 0;
+  int backdropSharpW = 0, backdropSharpH = 0;
   uint64_t backdropSeq = 0;
   // KI-230：桌面快照独立于旧抓屏服务。按缓存自身的有效性决定是否采样。
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
+    backdropSharpKeep = backdropSharpCur_;
     backdropRect = backdropRect_;
+    backdropW = backdropW_;
+    backdropH = backdropH_;
+    backdropSharpW = backdropSharpW_;
+    backdropSharpH = backdropSharpH_;
     backdropSeq = backdropSeq_;
   }
   // iOS 26（2026-10-22）：把序号交给渲染器 —— 玻璃贴图按它精确失效，
@@ -68,17 +99,31 @@ bool FolderWindow::RenderToSurface(double expandProgress, RenderSurface* surface
     in.backdrop.bgra = backdropKeep->data();
     // ⚠ 用**缓冲区**尺寸（不是 screenRect 的宽高）：宿主快照降过半分辨率
     //   （A4），两者不再相等；用错会让 stride 偏大一倍 ⇒ 越界读。
-    in.backdrop.w = (backdropW_ > 0) ? backdropW_ : (backdropRect.right - backdropRect.left);
-    in.backdrop.h = (backdropH_ > 0) ? backdropH_ : (backdropRect.bottom - backdropRect.top);
+    in.backdrop.w = (backdropW > 0) ? backdropW : (backdropRect.right - backdropRect.left);
+    in.backdrop.h = (backdropH > 0) ? backdropH : (backdropRect.bottom - backdropRect.top);
     in.backdrop.stride = in.backdrop.w * 4;
     in.backdrop.screenRect = backdropRect;
+    if (backdropSharpKeep && !backdropSharpKeep->empty() &&
+        backdropSharpW > 0 && backdropSharpH > 0 &&
+        backdropSharpKeep->size() >= (size_t)backdropSharpW * (size_t)backdropSharpH * 4) {
+      in.backdrop.sharpBgra = backdropSharpKeep->data();
+      in.backdrop.sharpW = backdropSharpW;
+      in.backdrop.sharpH = backdropSharpH;
+      in.backdrop.sharpStride = backdropSharpW * 4;
+    }
   }
   // 上面 morphScale 仅供探针出"三模型"对照帧；产品默认 Contain
   // ---- 2026-10-15：与 UpdateLayeredContent **同一条路径** ----
   // 定序截图必须走与产品相同的"窗口生长"逻辑，否则探针出的图是旧行为，
   //   与用户实际看到的不一致 —— 这正是本项目反复出现的"夹具与被测对象分叉"
   //   （KI-088/KI-102 同族）。growAnimForTest_ 让探针在动画器未运行时也能走这条路。
-  if (growAnimForTest_ || (anim_.running() && !paging)) {
+  if (resizing) {
+    const RECT canvas = AnimCanvas();
+    if (canvas.right > canvas.left && canvas.bottom > canvas.top) {
+      in.viewportOverride = InflateByShadow(canvas);
+      in.viewportF = AnimatedFloatRect(expandProgress);
+    }
+  } else if (growAnimForTest_ || (anim_.running() && !paging)) {
     const RECT r = AnimatedWidgetRect(expandProgress);
     if (r.right > r.left && r.bottom > r.top) {
       // B7b-4a：与产品路径同款（含外投影边距；margin=0 时逐值不变）
@@ -119,9 +164,12 @@ void FolderWindow::RenderGpuGlassFrame() {
   //     这正是 FolderWindow.h 里那条"用 screenRect 算 w/stride ⇒ 越界读 ⇒ 启动即 SEGV"
   //     的教训在 GPU 分支被重犯；现在尺寸与缓冲在**同一个锁**里取出，保证同源。
   std::vector<uint8_t> bytes;
+  std::vector<uint8_t> sharpBytes;
   RECT bdRect{};
   int bw = 0;
   int bh = 0;
+  int sw = 0;
+  int sh = 0;
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
     if (backdropCur_ && backdropRect_.right > backdropRect_.left) {
@@ -129,6 +177,12 @@ void FolderWindow::RenderGpuGlassFrame() {
       bdRect = backdropRect_;
       bw = (backdropW_ > 0) ? backdropW_ : (bdRect.right - bdRect.left);
       bh = (backdropH_ > 0) ? backdropH_ : (bdRect.bottom - bdRect.top);
+      if (backdropSharpCur_ && backdropSharpW_ > 0 && backdropSharpH_ > 0 &&
+          backdropSharpCur_->size() >= (size_t)backdropSharpW_ * (size_t)backdropSharpH_ * 4) {
+        sharpBytes = *backdropSharpCur_;
+        sw = backdropSharpW_;
+        sh = backdropSharpH_;
+      }
     }
   }
   if (bytes.empty() || bw <= 0 || bh <= 0) return;   // 无背板帧：玻璃暂缺（首帧短暂）
@@ -177,12 +231,20 @@ void FolderWindow::RenderGpuGlassFrame() {
   spec.radiusPx = radiusPx;
   spec.scale = scale;
   spec.look = theme::LookForStrengthAndBlur((float)glassStrength_, (float)backdropBlur_);
+  spec.lightShiftDeg = expanded_ ? lightShiftDeg_ : 0.0f;
   GpuGlassParams p = ParamsFromLook(spec, glassRect, bdRect);
   // 透明度口径：全部由设置面板滑块驱动（G4；默认 0.68 / 0.5 = 用户迭代出的起点）。
-  //   baseAlpha = 玻璃体不透明度（越低越透，rim 公式下边缘仍加深）；veil = 白纱权重系数。
+  //   baseAlpha = 玻璃体不透明度（越低越透，rim/bevel 公式下边缘密封消重影）；veil = 白纱权重系数。
   p.baseAlpha = (float)glassOpacity_;
   p.tintTopA *= (float)veilStrength_;
   p.tintBottomA *= (float)veilStrength_;
+  if (!sharpBytes.empty() && sw > 0 && sh > 0) {
+    p.sharpBackdrop = sharpBytes.data();
+    p.sharpW = sw;
+    p.sharpH = sh;
+    p.sharpStride = sw * 4;
+    p.lensSharpMix = 0.86f;
+  }
   std::vector<uint8_t> glassBgra;
   std::wstring err;
   if (!gpu_.RenderToCpu(p, bytes.data(), bw, bh, (int)bw * 4, &glassBgra, &err)) {
@@ -234,8 +296,13 @@ void FolderWindow::UpdateLayeredContent(double progress, const POINT* destinatio
   in.pageItemOffset = (size_t)layout_.page * layout_.perPage;
   in.label = label_;             // B4k：收起态标签
   const bool paging = anim_.running() && anim_.kind() == AnimKind::Page;
-  in.expandProgress = paging ? 1.0 : progress;
+  const bool resizing = anim_.running() && anim_.kind() == AnimKind::Resize;
+  in.expandProgress = (paging || resizing) ? 1.0 : progress;
   if (paging) in.pagePosition = PagePosition(anim_.progress());
+  if (resizing) {
+    in.resizeAnim = true;
+    in.resizeProgress = progress;
+  }
   in.glassStyle = RenderInput::GlassStyle::Sample;
   // ---- G4：DComp 模式内容层不画玻璃体（GPU 玻璃层提供）；morph 期间仍用 CPU 玻璃 ----
   const bool morphingNow = anim_.running() &&
@@ -254,22 +321,48 @@ void FolderWindow::UpdateLayeredContent(double progress, const POINT* destinatio
   in.shadowMarginPx = ShadowMarginPx();     // B7b-4a：外投影（0 = 关闭，旧契约）
   // B7b-2：悬停/按压（收起态不做条目级反馈 ⇒ 恒 -1）
   in.hoverIndex = expanded_ ? hoverIndex_ : -1;
+  in.hoverAlpha = (expanded_ && hoverIndex_ >= 0) ? (microAnimActive_ ? hoverAlpha_ : 1.0f) : 1.0f;
   in.pressIndex = expanded_ ? pressIndex_ : -1;
+  in.pressAnimIndex = expanded_ ? pressAnimIndex_ : -1;
+  in.pressScale = expanded_ ? pressScale_ : 1.0f;
+  in.lightShiftDeg = expanded_ ? lightShiftDeg_ : 0.0f;
   // 2026-10-28（P1-3）：拖入插入位（唯一消费方在 Renderer 的条目循环之后）
   in.dropIndex = expanded_ ? dropIndex_ : -1;
+  if (expanded_ && idrag_.active && idrag_.moved && !anim_.running()) {
+    const int srcIdx = idrag_.hasItemId ? FindItemId(idrag_.fromItemId) : idrag_.from;
+    if (srcIdx >= 0 && (size_t)srcIdx < renderItems_.size()) {
+      POINT cc = idrag_.cursorScreen;
+      if (hwnd_) ScreenToClient(hwnd_, &cc);
+      const int perPage = (int)layout_.perPage;
+      const int pageBase = (perPage > 0) ? currentPage_ * perPage : 0;
+      const int rel = srcIdx - pageBase;
+      in.internalDrag.active = true;
+      in.internalDrag.sourceItemIdx = (size_t)srcIdx;
+      in.internalDrag.sourceCell = (rel >= 0 && rel < layout_.itemsOnPage) ? rel : -1;
+      in.internalDrag.cursorClient = cc;
+    }
+  }
   in.morphScale = morphScaleForTest_;
   // ⚠ KI-177（D56）：`in.morphSingleContent = morphSingleContentForTest_;` **已删除** ——
   //   两趟复合路径删除后该开关恒为真、不再有任何作用（详见 Renderer.h 的同名说明）。
   //   ⚠ 两处赋值点（RenderToSurface / UpdateLayeredContent）必须同步删，否则探针与产品分叉。
   // ---- B7a-2：背板（展开/动画期；不给就走保底材质）----
   std::shared_ptr<std::vector<uint8_t>> backdropKeep;
+  std::shared_ptr<std::vector<uint8_t>> backdropSharpKeep;
   RECT backdropRect{};
+  int backdropW = 0, backdropH = 0;
+  int backdropSharpW = 0, backdropSharpH = 0;
   uint64_t backdropSeq = 0;
   // KI-230：桌面快照独立于旧抓屏服务。按缓存自身的有效性决定是否采样。
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
     backdropKeep = backdropCur_;
+    backdropSharpKeep = backdropSharpCur_;
     backdropRect = backdropRect_;
+    backdropW = backdropW_;
+    backdropH = backdropH_;
+    backdropSharpW = backdropSharpW_;
+    backdropSharpH = backdropSharpH_;
     backdropSeq = backdropSeq_;
   }
   // iOS 26（2026-10-22）：把序号交给渲染器 —— 玻璃贴图按它精确失效，
@@ -279,10 +372,18 @@ void FolderWindow::UpdateLayeredContent(double progress, const POINT* destinatio
     in.backdrop.bgra = backdropKeep->data();
     // ⚠ 用**缓冲区**尺寸（不是 screenRect 的宽高）：宿主快照降过半分辨率
     //   （A4），两者不再相等；用错会让 stride 偏大一倍 ⇒ 越界读。
-    in.backdrop.w = (backdropW_ > 0) ? backdropW_ : (backdropRect.right - backdropRect.left);
-    in.backdrop.h = (backdropH_ > 0) ? backdropH_ : (backdropRect.bottom - backdropRect.top);
+    in.backdrop.w = (backdropW > 0) ? backdropW : (backdropRect.right - backdropRect.left);
+    in.backdrop.h = (backdropH > 0) ? backdropH : (backdropRect.bottom - backdropRect.top);
     in.backdrop.stride = in.backdrop.w * 4;
     in.backdrop.screenRect = backdropRect;
+    if (backdropSharpKeep && !backdropSharpKeep->empty() &&
+        backdropSharpW > 0 && backdropSharpH > 0 &&
+        backdropSharpKeep->size() >= (size_t)backdropSharpW * (size_t)backdropSharpH * 4) {
+      in.backdrop.sharpBgra = backdropSharpKeep->data();
+      in.backdrop.sharpW = backdropSharpW;
+      in.backdrop.sharpH = backdropSharpH;
+      in.backdrop.sharpStride = backdropSharpW * 4;
+    }
   }
   // ---- KI-229：背板"断流"计数（防回归判据，见头文件 backdropMissFrames_）----
   //   "上一帧有背板、这一帧没有" = 用户看到的一次闪动；冷启动一直没有不算。
@@ -297,7 +398,13 @@ void FolderWindow::UpdateLayeredContent(double progress, const POINT* destinatio
   // ---- 2026-11-03（KI-290）：画布 = **两端并集**（整段动画不变），内容按 `viewportF` 动 ----
   //   这是本轮"减复杂度"的核心：动画期位图/RT/DIB/ULW 表面尺寸**恒定** ⇒ 不再每帧重建。
   //   内容几何仍逐帧变（`AnimatedFloatRect`），窗口边界对用户不可见（alpha=0 透明区）。
-  if (anim_.running() &&
+  if (resizing) {
+    const RECT canvas = AnimCanvas();
+    if (canvas.right > canvas.left && canvas.bottom > canvas.top) {
+      in.viewportOverride = InflateByShadow(canvas);
+      in.viewportF = AnimatedFloatRect(progress);
+    }
+  } else if (anim_.running() &&
       (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
     const RECT canvas = AnimCanvas();
     if (canvas.right > canvas.left && canvas.bottom > canvas.top) {

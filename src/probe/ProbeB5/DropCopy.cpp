@@ -1,6 +1,8 @@
 #include "probe/ProbeB5/Fixture.h"
 #include "b5/OleDrop.h"
 #include "common/Util.h"
+#include "ui/FolderWindow/Internal.h"
+#include <shlobj.h>
 #include <wrl/client.h>
 
 namespace mf::probe::b5tests {
@@ -496,6 +498,265 @@ void Cases::Isolation() {
         gate.Check(L"B13-04 拖动期间翻至下一页后移出面板仍按稳定 ID 发起外拖",
                    crossDragCalls == 1 && crossPath == fa,
                    L"calls=" + std::to_wstring(crossDragCalls) + L" path=" + LeafName(crossPath));
+      }
+
+      // ⑥ 拖放优化回归（#1 防自拖 / #2 拦截占位缺失 / #3 去重 / #4 目录后缀 / #5 跨窗转移 / #6 悬停展开 / #7 rightHalf / #10 effect 回读）
+      {
+        // #4 目录后缀 .exe 不得误判为可执行文件
+        const bool dirExeSafe =
+            b5::DecideIngest(L"C:\\tmp\\folder.exe", true, false) == b5::IngestAction::AskFolder &&
+            b5::DecideIngest(L"C:\\tmp\\app.exe", false, false) == b5::IngestAction::AddExeEntry &&
+            b5::DecideIngest(L"C:\\tmp\\link-to-dir.lnk", true, false) == b5::IngestAction::CopyIntoOwned;
+        gate.Check(L"OPT-#4 目录带 .exe 后缀按目录处理，不误判为可执行条目", dirExeSafe);
+
+        // #7 rightHalf：格子左半区与正中心归左，右半区归 cell+1
+        fw.SetPage(0);
+        while (fw.animating()) { fw.TickAnimation(); Sleep(1); }
+        fw.RelayoutAndRedraw();
+        const RECT c1 = fw.layout().cells[1];
+        const b5::DropTargetInfo leftInfo = fw.QueryDropTargetInfo(POINT{c1.left + 4, c1.top + 4}, false);
+        const b5::DropTargetInfo midInfo = fw.QueryDropTargetInfo(
+            POINT{c1.left + (c1.right - c1.left) / 2, c1.top + 4}, false);
+        const b5::DropTargetInfo rightInfo = fw.QueryDropTargetInfo(POINT{c1.right - 4, c1.top + 4}, false);
+        gate.Check(L"OPT-#7 rightHalf：左半区与中线插入格前，右半区插入格后",
+                   leftInfo.cell == 1 && !leftInfo.rightHalf &&
+                   b5::InsertionIndexFor(leftInfo, leftInfo.rightHalf) == 1 &&
+                   midInfo.cell == 1 && !midInfo.rightHalf &&
+                   b5::InsertionIndexFor(midInfo, midInfo.rightHalf) == 1 &&
+                   rightInfo.cell == 1 && rightInfo.rightHalf &&
+                   b5::InsertionIndexFor(rightInfo, rightInfo.rightHalf) == 2);
+
+        // #2 缺失条目与占位条目禁止发起外拖
+        int blockedCalls = 0;
+        fw.SetDragOutRunnerForTest([&](const std::vector<std::wstring>&, DWORD, DWORD* rawOut) {
+          ++blockedCalls;
+          if (rawOut) *rawOut = DROPEFFECT_NONE;
+          return b5::DropEffect::None;
+        });
+        b5::Item missIt;
+        missIt.path = sandbox + L"\\src\\opt-missing.txt";
+        missIt.sourcePath = missIt.path;
+        missIt.ownedCopy = true;
+        missIt.missing = true;
+        b5::Item phIt;
+        phIt.path = fa;
+        phIt.sourcePath = fa;
+        phIt.ownedCopy = true;
+        phIt.missing = true;
+        phIt.placeholderId = 9999;
+        fw.SetModel({missIt, phIt}, root);
+        const bool dragMissing = fw.StartDragOut(0);
+        const bool dragPh = fw.StartDragOut(1);
+        fw.SetDragOutRunnerForTest({});
+        gate.Check(L"OPT-#2 缺失条目与复制中占位条目均禁止外拖",
+                   !dragMissing && !dragPh && blockedCalls == 0);
+
+        // #3 同源路径重复拖入（同批重复 + 已有条目重复）均去重
+        const std::wstring dupExe = MakeFile(sandbox + L"\\src\\opt-dedup.exe", "MZ");
+        fw.SetModel({}, root);
+        const bool firstBatch = fw.AcceptDropFiles({dupExe, dupExe}, 0);
+        const double td = NowMs();
+        while (fw.pendingDropCopies() == 0 && NowMs() - td < 3000) Sleep(10);
+        fw.PumpDropCompletions();
+        const size_t afterFirst = fw.model().size();
+        const bool secondDup = fw.AcceptDropFiles({dupExe}, 0);
+        gate.Check(L"OPT-#3 同源路径重复拖入自动去重（同批与跨批均不重复添加）",
+                   firstBatch && afterFirst == 1 && !secondDup && fw.model().size() == 1);
+
+        // #1 防自拖：从本窗口发起拖出再拖回本窗口必须返回 NONE 且不新增条目
+        std::wstring regErr;
+        const bool regSelf = fw.RegisterDropTarget(&regErr);
+        Microsoft::WRL::ComPtr<b5::FileDataObject> selfObj;
+        selfObj.Attach(new b5::FileDataObject({dupExe}, b5::kDragOutAllowedDefault));
+        b5::DragOutContext selfCtx;
+        selfCtx.sourceHwnd = fw.hwnd();
+        selfCtx.ownedCopy = false;
+        selfCtx.itemPath = dupExe;
+        selfCtx.dataObj = selfObj.Get();
+        DWORD selfEff = DROPEFFECT_COPY;
+        bool selfAccepted = true;
+        {
+          b5::ActiveDragOutScope scope(&selfCtx);
+          const POINT pPanel{fw.layout().panel.left + 20, fw.layout().panel.top + 20};
+          selfAccepted = fw.dropTarget()->SimulateDrop(selfObj.Get(), pPanel, &selfEff,
+                                                       b5::kDragOutAllowedDefault);
+        }
+        gate.Check(L"OPT-#1 防自拖：本窗口拖出回落自身返回 NONE 且不重复加入",
+                   regSelf && !selfAccepted && selfEff == DROPEFFECT_NONE && fw.model().size() == 1);
+
+        // #5 跨 MacFolder 窗口转移：默认 MOVE 零拷贝移入目标；按 Ctrl 为 COPY 双边保留
+        {
+          ConfigStore sDst;
+          sDst.path = sandbox + L"\\opt-dst.json";
+          sDst.EnsurePrimaryFolder();
+          const std::wstring dstRoot = sandbox + L"\\opt-dst-owned";
+          CreateDirectoryW(dstRoot.c_str(), nullptr);
+          FolderWindow fwDst;
+          const bool okDst = fwDst.Create(hInst, 620, 220);
+          bool moveOk = false, copyOk = false;
+          if (okDst) {
+            fwDst.SetModel({}, dstRoot);
+            fwDst.SetPersistHook([&sDst] { return &sDst.EnsurePrimaryFolder(); },
+                                 [&sDst] { return sDst.SaveAtomic(); });
+            fwDst.SetExpanded(true);
+            while (fwDst.animating()) { fwDst.TickAnimation(); Sleep(1); }
+            fwDst.RelayoutAndRedraw();
+            std::wstring errDst;
+            fwDst.RegisterDropTarget(&errDst);
+            const POINT dstPt{fwDst.layout().panel.left + 24, fwDst.layout().panel.top + 24};
+
+            // 5a: 默认 MOVE（无 Ctrl）
+            const std::wstring srcOwned1 = MakeFile(root + L"\\xfer-move.lnk", "MOVE-DATA");
+            Microsoft::WRL::ComPtr<b5::FileDataObject> objMove;
+            objMove.Attach(new b5::FileDataObject({srcOwned1}, b5::kDragOutAllowedDefault));
+            b5::DragOutContext ctxMove;
+            ctxMove.sourceHwnd = fw.hwnd();
+            ctxMove.ownedCopy = true;
+            ctxMove.itemPath = srcOwned1;
+            ctxMove.dataObj = objMove.Get();
+            DWORD effMove = DROPEFFECT_NONE;
+            {
+              b5::ActiveDragOutScope scope(&ctxMove);
+              fwDst.dropTarget()->SimulateDrop(objMove.Get(), dstPt, &effMove,
+                                               b5::kDragOutAllowedDefault, 0);
+            }
+            moveOk = effMove == DROPEFFECT_MOVE && ctxMove.transferredInProcess &&
+                     !Exists(srcOwned1) && fwDst.model().size() == 1 &&
+                     b5::IsUnderRoot(fwDst.model()[0].path, dstRoot) &&
+                     Exists(fwDst.model()[0].path);
+
+            // 5b: 按住 Ctrl → COPY（目标复制，源保留）
+            const std::wstring srcOwned2 = MakeFile(root + L"\\xfer-copy.lnk", "COPY-DATA");
+            Microsoft::WRL::ComPtr<b5::FileDataObject> objCopy;
+            objCopy.Attach(new b5::FileDataObject({srcOwned2}, b5::kDragOutAllowedDefault));
+            b5::DragOutContext ctxCopy;
+            ctxCopy.sourceHwnd = fw.hwnd();
+            ctxCopy.ownedCopy = true;
+            ctxCopy.itemPath = srcOwned2;
+            ctxCopy.dataObj = objCopy.Get();
+            DWORD effCopy = DROPEFFECT_NONE;
+            {
+              b5::ActiveDragOutScope scope(&ctxCopy);
+              fwDst.dropTarget()->SimulateDrop(objCopy.Get(), dstPt, &effCopy,
+                                               b5::kDragOutAllowedDefault, MK_CONTROL);
+            }
+            const double tWait = NowMs();
+            while (fwDst.pendingDropCopies() == 0 && NowMs() - tWait < 3000) Sleep(10);
+            fwDst.PumpDropCompletions();
+            copyOk = effCopy == DROPEFFECT_COPY && !ctxCopy.transferredInProcess &&
+                     Exists(srcOwned2) && fwDst.model().size() == 2;
+            fwDst.UnregisterDropTarget();
+          }
+          gate.Check(L"OPT-#5 跨 MacFolder 转移：默认 MOVE 搬移文件，按 Ctrl 退回 COPY 保留源件",
+                     okDst && moveOk && copyOk,
+                     L"move=" + std::to_wstring((int)moveOk) + L" copy=" + std::to_wstring((int)copyOk));
+        }
+
+        // #6 折叠态拖入悬停 500ms 自动展开，真实 DragLeave 后自动收起
+        {
+          fw.SetExpanded(false);
+          while (fw.animating()) { fw.TickAnimation(); Sleep(1); }
+          fw.RelayoutAndRedraw();
+          const RECT tile = fw.layout().icon;
+          const POINTL tilePt{tile.left + (tile.right - tile.left) / 2,
+                              tile.top + (tile.bottom - tile.top) / 2};
+          const std::wstring hoverFile = MakeFile(sandbox + L"\\src\\opt-hover.lnk", "H");
+          Microsoft::WRL::ComPtr<b5::FileDataObject> hoverObj;
+          hoverObj.Attach(new b5::FileDataObject({hoverFile}, DROPEFFECT_COPY));
+          DWORD effEnter = DROPEFFECT_COPY;
+          fw.dropTarget()->DragEnter(hoverObj.Get(), 0, tilePt, &effEnter);
+          SendMessageW(fw.hwnd(), WM_TIMER, folder_detail::kDropHoverExpandTimerId, 0);
+          const bool expandedOnHover = fw.expanded();
+          while (fw.animating()) { fw.TickAnimation(); Sleep(1); }
+          fw.dropTarget()->DragLeave();
+          const bool collapsedOnLeave = !fw.expanded();
+          while (fw.animating()) { fw.TickAnimation(); Sleep(1); }
+          gate.Check(L"OPT-#6 折叠态拖入悬停自动展开，DragLeave 未放下自动收起",
+                     effEnter == DROPEFFECT_COPY && expandedOnHover && collapsedOnLeave);
+        }
+
+        // #10 FileDataObject::SetData 捕获 CFSTR_PERFORMEDDROPEFFECT / LOGICALPERFORMEDDROPEFFECT
+        {
+          Microsoft::WRL::ComPtr<b5::FileDataObject> effObj;
+          effObj.Attach(new b5::FileDataObject({dupExe}, b5::kDragOutAllowedDefault));
+          auto writeDword = [&](const wchar_t* fmtName, DWORD val) -> bool {
+            FORMATETC fe{};
+            fe.cfFormat = (CLIPFORMAT)RegisterClipboardFormatW(fmtName);
+            fe.dwAspect = DVASPECT_CONTENT;
+            fe.lindex = -1;
+            fe.tymed = TYMED_HGLOBAL;
+            HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+            if (!g) return false;
+            auto* p = (DWORD*)GlobalLock(g);
+            if (!p) { GlobalFree(g); return false; }
+            *p = val;
+            GlobalUnlock(g);
+            STGMEDIUM sm{};
+            sm.tymed = TYMED_HGLOBAL;
+            sm.hGlobal = g;
+            return SUCCEEDED(effObj->SetData(&fe, &sm, TRUE));
+          };
+          const bool w1 = writeDword(CFSTR_PERFORMEDDROPEFFECT, DROPEFFECT_COPY);
+          const bool w2 = writeDword(CFSTR_LOGICALPERFORMEDDROPEFFECT, DROPEFFECT_MOVE);
+          DWORD perf = 0, logical = 0;
+          const bool r1 = effObj->ReadPerformedDropEffect(&perf);
+          const bool r2 = effObj->ReadLogicalPerformedDropEffect(&logical);
+          const b5::DropEffect resOwned = b5::ResolveDragOutEffect(
+              DROPEFFECT_COPY, r2, logical, r1, perf, b5::kDragOutAllowedDefault);
+          const b5::DropEffect resRef = b5::ResolveDragOutEffect(
+              DROPEFFECT_COPY, r2, logical, r1, perf, DROPEFFECT_COPY);
+          gate.Check(L"OPT-#10 SetData 捕获并优先解析 LogicalPerformedDropEffect 且受允许掩码约束",
+                     w1 && w2 && r1 && r2 && perf == DROPEFFECT_COPY && logical == DROPEFFECT_MOVE &&
+                     resOwned == b5::DropEffect::Move && resRef == b5::DropEffect::Copy);
+        }
+
+        // OPT-反复拖进拖出不累积 1-/2- 标号，且真实内容冲突时显示名不泄露内部编号
+        {
+          const std::wstring repeatSrc = MakeFile(sandbox + L"\\src\\repeat-icon.url", "[InternetShortcut]\r\nURL=https://a\r\n");
+          const std::wstring cleanOwned = root + L"\\repeat-icon.url";
+          fw.SetModel({}, root);
+          bool allClean = true;
+          for (int round = 0; round < 3; ++round) {
+            const bool acc = fw.AcceptDropFiles({repeatSrc}, 0);
+            const double tw = NowMs();
+            while (fw.pendingDropCopies() == 0 && NowMs() - tw < 3000) Sleep(10);
+            fw.PumpDropCompletions();
+            if (!acc || fw.model().size() != 1 ||
+                _wcsicmp(fw.model()[0].path.c_str(), cleanOwned.c_str()) != 0 ||
+                b5::DisplayNameFor(fw.model()[0]) != L"repeat-icon") {
+              allClean = false;
+              break;
+            }
+            // 模拟资源管理器未删源托管文件的 MOVE 拖出（例如桌面已有同名文件时点跳过/非优化移动）
+            fw.SetDragOutRunnerForTest([](const std::vector<std::wstring>&, DWORD, DWORD* rawOut) {
+              if (rawOut) *rawOut = DROPEFFECT_MOVE;
+              return b5::DropEffect::Move;
+            });
+            const bool movedOut = fw.StartDragOut(0);
+            fw.SetDragOutRunnerForTest({});
+            if (!movedOut || !fw.model().empty() || !Exists(cleanOwned)) {
+              allClean = false;
+              break;
+            }
+          }
+          gate.Check(L"OPT-反复拖进拖出 3 轮均复用原文件名且不产生 1-/2- 标号", allClean);
+
+          // 真实不同内容冲突：不覆盖磁盘旧文件，但新条目显示名保留原名（不显示 1-clash）
+          const std::wstring diffExisting = MakeFile(root + L"\\clash-name.lnk", "OTHER-CONTENT");
+          const std::wstring diffSrc = MakeFile(sandbox + L"\\src\\clash-name.lnk", "NEW-CONTENT");
+          fw.SetModel({}, root);
+          const bool accClash = fw.AcceptDropFiles({diffSrc}, 0);
+          const double tw2 = NowMs();
+          while (fw.pendingDropCopies() == 0 && NowMs() - tw2 < 3000) Sleep(10);
+          fw.PumpDropCompletions();
+          gate.Check(L"OPT-真实不同内容重名时保留磁盘旧文件且面板显示名不带 1- 前缀",
+                     accClash && fw.model().size() == 1 &&
+                     ReadContent(diffExisting) == "OTHER-CONTENT" &&
+                     _wcsicmp(fw.model()[0].path.c_str(), (root + L"\\1-clash-name.lnk").c_str()) == 0 &&
+                     b5::DisplayNameFor(fw.model()[0]) == L"clash-name");
+        }
+
+        fw.UnregisterDropTarget();
       }
     } else {
       gate.Check(L"B13-04/05 夹具窗口创建成功", false, L"Create 返回 false");

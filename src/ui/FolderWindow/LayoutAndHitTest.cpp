@@ -52,7 +52,7 @@ RECT FolderWindow::InflateByShadow(RECT r) const {
 RECT FolderWindow::AnimCanvas() const {
   if (!anim_.running()) return RECT{};
   const AnimKind k = anim_.kind();
-  if (k != AnimKind::Expand && k != AnimKind::Collapse) return RECT{};
+  if (k != AnimKind::Expand && k != AnimKind::Collapse && k != AnimKind::Resize) return RECT{};
   RECT from{}, to{};
   WidgetEndpoints(&from, &to);
   if (from.right <= from.left || from.bottom <= from.top) return RECT{};
@@ -200,8 +200,21 @@ void FolderWindow::RelayoutAndRedraw(bool skipContentIfUnchanged) {
   //   这里与 TickAnimation 走**同一个函数** AnimatedWidgetRect()，两端一致。
   RECT winRect{layout_.widget.left, layout_.widget.top, layout_.widget.left + bw,
                layout_.widget.top + bh};
+  if (anim_.running() && anim_.kind() == AnimKind::Resize) {
+    resizeToRect_ = (layout_.panel.right > layout_.panel.left &&
+                     layout_.panel.bottom > layout_.panel.top)
+                        ? layout_.panel
+                        : layout_.widget;
+    if (resizeFromRect_.left == resizeToRect_.left &&
+        resizeFromRect_.top == resizeToRect_.top &&
+        resizeFromRect_.right == resizeToRect_.right &&
+        resizeFromRect_.bottom == resizeToRect_.bottom) {
+      anim_.Stop();
+    }
+  }
   if (anim_.running() &&
-      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse ||
+       anim_.kind() == AnimKind::Resize)) {
     // ---- KI-290：动画期窗口 = 固定画布（两端并集）----
     //   与 TickAnimation 走**同一个函数**（AnimCanvas），两端一致；这里负责"Start 那一帧就把
     //   画布铺开"，之后整段动画 TickAnimation 的幂等守卫不会再有动作。
@@ -276,6 +289,23 @@ void FolderWindow::BuildHitTable() {
   }
 }
 
+bool FolderWindow::IsPointInCellContent(int cell, POINT ptScreen) const {
+  if (cell < 0 || cell >= layout_.cellCount || cell >= layout_.itemsOnPage) return false;
+  const RECT& cr = layout_.cells[(size_t)cell];
+  const int w = cr.right - cr.left;
+  const int h = cr.bottom - cr.top;
+  if (w <= 0 || h <= 0) return false;
+  // 留出图标四周视觉空白缝隙供大窗口拖动，防止满员网格内拖动误触启动条目：
+  // 85px 格内左右各让出 ~10px（列间形成 ~20px 拖拽通道，面板左右边距扩至 ~20px），
+  // 上下让出 4–5px（面板顶边/行间更宽容），中心图标与名称仍完全可点。
+  const int insetX = std::clamp(w / 8, DipToPx(6, dpi_), DipToPx(10, dpi_));
+  const int insetTop = std::clamp(h / 16, DipToPx(4, dpi_), DipToPx(6, dpi_));
+  const int insetBottom = std::clamp(h / 20, DipToPx(3, dpi_), DipToPx(5, dpi_));
+  RECT inner{cr.left + insetX, cr.top + insetTop, cr.right - insetX, cr.bottom - insetBottom};
+  if (inner.right <= inner.left || inner.bottom <= inner.top) inner = cr;
+  return PtInRect(&inner, ptScreen) != FALSE;
+}
+
 // ---- KI-187：展开态的"内部/外部"判据 ----
 //
 // 用户口径（2026-10-18，两次纠正后定稿）：
@@ -332,7 +362,8 @@ FolderWindow::HitPart FolderWindow::HitTestPart(POINT ptScreen, int* cellIndex) 
   //   只是"又点了一下文件夹"。收起方向同理（窗口还大、块已小，命中会落到块外）。
   //   ⇒ 生长期间只认"当前玻璃"：里面一律算内部（不收起、也不启动任何条目），
   //     外面算外部（展开态 → 收起）。条目/拖动从**动画结束后**才开始，语义最稳。
-  if (anim_.running() && (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+  if (anim_.running() && (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse ||
+                          anim_.kind() == AnimKind::Resize)) {
     RECT g = AnimatedWidgetRect(anim_.progress());
     if (g.right <= g.left || g.bottom <= g.top) g = rect();   // 异常兜底：退回窗口矩形
     return PtInRect(&g, ptScreen) ? HitPart::Panel : HitPart::None;

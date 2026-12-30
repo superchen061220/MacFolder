@@ -29,8 +29,14 @@ inline constexpr UINT_PTR kProcessPollTimerId = 0x4D49;   // 'MI'
 //   "用户立刻点开"（探针就是立刻展开）的动画并行 ⇒ 展开帧数 24 → 17~19（实测）。
 //   延后 350ms：真实用户点不了这么快，探针也不会再撞上。
 inline constexpr UINT_PTR kPrewarmTimerId = 0x4D4A;   // 'MJ'
+inline constexpr UINT_PTR kMicroAnimTimerId = 0x4D4B; // 'MK'（悬停渐入/按压回弹/随动高光微动画，收敛即停表）
+inline constexpr UINT_PTR kDropHoverExpandTimerId = 0x4D4D; // 折叠态拖入悬停自动展开
+inline constexpr UINT_PTR kDragEdgePageTimerId = 0x4D4E;    // 拖拽贴近面板左右缘自动翻页
 inline constexpr UINT kPrewarmDelayMs = 350;
 inline constexpr UINT kProcessPollMs = 2000;
+inline constexpr UINT kMicroAnimMs = 16;
+inline constexpr UINT kDropHoverExpandMs = 500;
+inline constexpr UINT kDragEdgePageMs = 450;
 // ---- B7b-3b/3c（2026-10-28）：气泡的两个一次性定时器 ----
 //   id 定义在头文件（与 kNameTipDelayMs 一起）：`--test-widget` 要**投递同一条 WM_TIMER**
 //   走真实分支（探针里的悬停是合成的，等真定时器的 600ms 会先被 WM_MOUSELEAVE 清掉 hover）。

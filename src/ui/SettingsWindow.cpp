@@ -38,9 +38,11 @@ constexpr float kHintDip = 10.5f;
 constexpr float kValueDip = 12.0f;
 
 // 控件几何（DIP）
-constexpr float kSegW = 168.0f;    // 3 段 × 56
-constexpr float kSegOptionW = 56.0f;
+constexpr float kSegW = 168.0f;    // 2/3/4 段均分
 constexpr float kSegH = 24.0f;
+constexpr float kStepperGap = 8.0f;
+constexpr float kStepperCapW = (kSegW - kStepperGap) / 2.0f;  // 80 DIP × 2
+constexpr float kStepperBtnW = 22.0f;
 constexpr float kToggleW = 40.0f;
 constexpr float kToggleH = 23.0f;
 constexpr float kSliderW = 150.0f;
@@ -127,26 +129,28 @@ const std::vector<std::wstring>& SettingsWindow::RowLabels() {
       L"玻璃不透明度", // 3  G4
       L"白纱",         // 4  G4
       L"默认网格容量", // 5 行为
-      L"启动后收起",   // 6
-      L"全局热键",     // 7
-      L"开机自启",     // 8
-      L"同类工具共存提示",  // 9
-      L"数据目录",     // 10 数据
-      L"便携模式",     // 11
+      L"自定义网格",   // 6
+      L"窗口模式",     // 7
+      L"启动后收起",   // 8
+      L"全局热键",     // 9
+      L"开机自启",     // 10
+      L"同类工具共存提示",  // 11
+      L"数据目录",     // 12 数据
+      L"便携模式",     // 13
   };
   return k;
 }
 
 const std::vector<int>& SettingsWindow::RowGroups() {
-  static const std::vector<int> k = {0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2};
+  static const std::vector<int> k = {0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2};
   return k;
 }
 
 const std::vector<SettingsWindow::Kind>& SettingsWindow::RowKinds() {
   static const std::vector<Kind> k = {
       Kind::Segment, Kind::Slider, Kind::Slider, Kind::Slider, Kind::Slider,
-      Kind::Segment, Kind::Toggle, Kind::Hotkey, Kind::Toggle, Kind::Toggle,
-      Kind::ReadOnly, Kind::Toggle,
+      Kind::Segment, Kind::Stepper, Kind::Segment, Kind::Toggle, Kind::Hotkey, Kind::Toggle,
+      Kind::Toggle, Kind::ReadOnly, Kind::Toggle,
   };
   return k;
 }
@@ -173,7 +177,9 @@ std::wstring SettingsWindow::RowHints(int row) {
     case kRowVeil: return L"顶部白纱强度，0 = 无白雾";
     case kRowCoexist: return L"写而不读 · F20 缓议";
     case kRowPortable: return L"写而不读 · F13 缓议";
-    case kRowGrid: return L"仅作新建文件夹的默认值";
+    case kRowGrid: return L"预设或自定义列×行，修改后平滑缩放";
+    case kRowCustomGrid: return L"自由调节列数（2–8）与行数（1–6）";
+    case kRowWindowMode: return L"缩放（小图标展开）或固定大窗口常驻桌面";
     // C-1（2026-12-10）：修前无 `case kRowCollapse` ⇒ 落到 `default` 返回空串，
     //   「启动后收起」是唯一有行为语义却无提示的开关行。
     case kRowCollapse: return L"启动后自动收起为桌面块，不留在屏幕上";
@@ -246,6 +252,10 @@ bool SettingsWindow::Create(HINSTANCE hInst, Deps deps) {
   if (deps_.store) {
     committed_ = deps_.store->cfg.settings;
     hasCommitted_ = true;
+    const std::wstring& g = deps_.store->cfg.settings.grid;
+    const bool isPreset = (g == L"3x3" || g == L"4x4" || g == L"5x4");
+    customGridEditing_ = !isPreset;
+    if (!isPreset) customGrid_ = GridFromText(g, GridSpec{4, 3});
   }
 
   HRESULT hr = impl_->d2d.Acquire();
@@ -331,10 +341,19 @@ void SettingsWindow::ShowAt(const RECT& anchor, const RECT& work, UINT dpi) {
   dpi_ = dpi ? dpi : 96;
   impl_->ReleaseText();   // DPI 变了，字号要按新 dpi 重建
   EndSliderDrag();        // 2026-11-01：上次隐藏时若有残留的拖动/捕获，这里兜底清掉
+  EndWindowDrag();
   // X-05：面板每次打开都重新对齐快照（面板关闭期间磁盘/内存可能被别处改动）。
   if (deps_.store) {
     committed_ = deps_.store->cfg.settings;
     hasCommitted_ = true;
+    const std::wstring& g = deps_.store->cfg.settings.grid;
+    const bool isPreset = (g == L"3x3" || g == L"4x4" || g == L"5x4");
+    if (!isPreset) {
+      customGridEditing_ = true;
+      customGrid_ = GridFromText(g, GridSpec{4, 3});
+    } else if (!customGridEditing_) {
+      customGridEditing_ = false;
+    }
   }
   Layout();
   const RECT r = ComputeWindowRect(anchor, widthPx_, heightPx_, work);
@@ -367,6 +386,7 @@ void SettingsWindow::Hide() {
   //   `WM_LBUTTONUP` 不再送回本窗口 ⇒ `EndSliderDrag()` 永不执行 ⇒ `draggingRow_` 永久 ≥0。
   //   下次打开面板时 `WM_MOUSEMOVE` 只看 `draggingRow_ >= 0`，鼠标一划过那行就改写设置并落盘。
   EndSliderDrag();
+  EndWindowDrag();
   CancelPaintRetry();
   ShowWindow(hwnd_, SW_HIDE);
   visible_ = false;
@@ -387,12 +407,33 @@ SettingField FieldForRow(int row) {
     case SettingsWindow::kRowOpacity: return SettingField::GlassOpacity;
     case SettingsWindow::kRowVeil: return SettingField::VeilStrength;
     case SettingsWindow::kRowGrid: return SettingField::Grid;
+    case SettingsWindow::kRowCustomGrid: return SettingField::Grid;
+    case SettingsWindow::kRowWindowMode: return SettingField::WindowMode;
     case SettingsWindow::kRowCollapse: return SettingField::CollapseAfterLaunch;
     case SettingsWindow::kRowAutostart: return SettingField::Autostart;
     case SettingsWindow::kRowCoexist: return SettingField::CoexistWarn;
     case SettingsWindow::kRowPortable: return SettingField::Portable;
     default: return SettingField::None;
   }
+}
+
+int SegmentCountForRow(int row) {
+  if (row == SettingsWindow::kRowWindowMode) return 2;
+  if (row == SettingsWindow::kRowGrid) return 4;
+  return 3;
+}
+
+const wchar_t* SegmentLabelForRow(int row, int idx) {
+  if (row == SettingsWindow::kRowTheme) {
+    static const wchar_t* kThemeLabels[] = {L"深色", L"浅色", L"跟随系统"};
+    return kThemeLabels[std::clamp(idx, 0, 2)];
+  }
+  if (row == SettingsWindow::kRowWindowMode) {
+    static const wchar_t* kModeLabels[] = {L"缩放", L"固定"};
+    return kModeLabels[std::clamp(idx, 0, 1)];
+  }
+  static const wchar_t* kGridLabels[] = {L"3×3", L"4×4", L"5×4", L"自定义"};
+  return kGridLabels[std::clamp(idx, 0, 3)];
 }
 }  // namespace
 
@@ -414,10 +455,18 @@ int SettingsWindow::ValueOf(int row) const {
     case kRowVeil:
       return (int)lround(std::clamp(s.veilStrength, 0.0, 1.0) * 100.0);
     case kRowGrid: {
+      if (customGridEditing_) return 3;
       if (s.grid == L"3x3") return 0;
       if (s.grid == L"4x4") return 1;
-      return 2;   // 5x4
+      if (s.grid == L"5x4") return 2;
+      return 3;   // 自定义
     }
+    case kRowCustomGrid: {
+      const GridSpec g = GridFromText(s.grid);
+      return g.cols * 10 + g.rows;
+    }
+    case kRowWindowMode:
+      return (NormalizeWindowMode(s.windowMode, false) == L"fixed") ? 1 : 0;
     case kRowCollapse: return s.collapseAfterLaunch ? 1 : 0;
     case kRowAutostart: return s.autostart ? 1 : 0;
     case kRowCoexist: return s.coexistWarn ? 1 : 0;
@@ -441,6 +490,7 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
     EndSliderDrag();
   }
   Settings& s = deps_.store->cfg.settings;
+  const bool prevCustomEditing = customGridEditing_;
   bool changed = false;
 
   switch (row) {
@@ -491,9 +541,35 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
     }
     case kRowGrid: {
       static const wchar_t* kGrids[] = {L"3x3", L"4x4", L"5x4"};
-      const int i = std::clamp(value, 0, 2);
-      if (s.grid != kGrids[i]) {
-        s.grid = kGrids[i];
+      const int i = std::clamp(value, 0, 3);
+      if (i < 3) {
+        const bool wasCustom = customGridEditing_;
+        customGridEditing_ = false;
+        if (s.grid != kGrids[i]) {
+          s.grid = kGrids[i];
+          changed = true;
+        } else if (wasCustom) {
+          Paint();
+        }
+      } else {
+        const bool wasCustom = customGridEditing_;
+        customGridEditing_ = true;
+        if (!IsValidGrid(customGrid_)) customGrid_ = GridSpec{4, 3};
+        const std::wstring customText = FormatGridText(customGrid_);
+        if (s.grid != customText) {
+          s.grid = customText;
+          changed = true;
+        } else if (!wasCustom) {
+          Paint();
+        }
+      }
+      break;
+    }
+    case kRowWindowMode: {
+      static const wchar_t* kModes[] = {L"zoom", L"fixed"};
+      const int i = std::clamp(value, 0, 1);
+      if (s.windowMode != kModes[i]) {
+        s.windowMode = kModes[i];
         changed = true;
       }
       break;
@@ -537,10 +613,14 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
         else Log::Info(L"SettingsWindow: " + field + L" 拖动结束 → 提交一次落盘");
         // X-05：落盘失败 ⇒ 回滚内存值并重绘（不再让失败值继续存活）。
         if (!CommitOrRollback(fn)) {
+          customGridEditing_ = prevCustomEditing;
           Paint();
           return false;
         }
       }
+    } else if (changed && deps_.onPreview) {
+      const auto fn = FieldForRow(row);
+      if (fn != SettingField::None) deps_.onPreview(fn);
     }
     Paint();
   }
@@ -552,6 +632,36 @@ bool SettingsWindow::SetValue(int row, int value, bool commit, bool force) {
 //   而热键/自启等外部副作用被跳过 ⇒ "面板显示"与"实际状态"不一致；更糟的是之后任意一次
 //   落盘成功（移动挂件、改条目、退出保存）都会把这个失败值一并写进磁盘，与提示里的
 //   "重启后恢复原值"正好相反。
+bool SettingsWindow::StepCustomGrid(int dCols, int dRows, bool commit) {
+  if (!deps_.store) return false;
+  if (draggingRow_ >= 0) EndSliderDrag();
+  Settings& s = deps_.store->cfg.settings;
+  const GridSpec cur = GridFromText(s.grid);
+  const GridSpec next{
+      std::clamp(cur.cols + dCols, kMinGridCols, kMaxGridCols),
+      std::clamp(cur.rows + dRows, kMinGridRows, kMaxGridRows),
+  };
+  if (next.cols == cur.cols && next.rows == cur.rows) return false;
+
+  const GridSpec prevCustom = customGrid_;
+  const bool prevEditing = customGridEditing_;
+  customGrid_ = next;
+  customGridEditing_ = true;
+  s.grid = FormatGridText(next);
+  ++changedCount_;
+  if (commit) {
+    Log::Info(L"SettingsWindow: 自定义网格 → " + s.grid + L" → 通知落盘");
+    if (!CommitOrRollback(SettingField::Grid)) {
+      customGrid_ = prevCustom;
+      customGridEditing_ = prevEditing;
+      Paint();
+      return false;
+    }
+  }
+  Paint();
+  return true;
+}
+
 bool SettingsWindow::CommitOrRollback(SettingField field) {
   if (!deps_.store) return false;
   if (!hasCommitted_) {
@@ -570,6 +680,7 @@ bool SettingsWindow::CommitOrRollback(SettingField field) {
   // 失败 ⇒ 内存值回滚（面板读的就是这份 cfg.settings，回滚后重绘即与磁盘一致）
   const Settings failed = deps_.store->cfg.settings;
   deps_.store->cfg.settings = committed_;
+  if (deps_.onPreview) deps_.onPreview(field);
   Log::Warn(L"SettingsWindow: " + std::wstring(SettingFieldName(field)) +
             L" 落盘失败 → 内存值已回滚到上次成功落盘的状态");
   // 逐字段记下被丢弃的值，便于排查（不打印整份 settings，避免噪声）
@@ -640,10 +751,12 @@ void SettingsWindow::ActivateRow(int row, int subX, bool commit) {
     case Kind::Segment: {
       const int segLeft = right - (int)(kSegW * s);
       // ---- 2026-11-01 修复：只有点在**分段控件内**才改值 ----
-      //   修前无下界：点在这一行左侧的标签/提示文字上，`(subX-segLeft)/kSegOptionW`
+      //   修前无下界：点在这一行左侧的标签/提示文字上，`(subX-segLeft)/optionW`
       //   得负数，clamp 成 0 ⇒ 主题被静默改成「深色」并落盘（绘制区与命中区不一致）。
       if (subX < segLeft) break;
-      const int idx = std::clamp((int)((subX - segLeft) / (kSegOptionW * s)), 0, 2);
+      const int count = SegmentCountForRow(row);
+      const float optW = (kSegW / (float)count) * s;
+      const int idx = std::clamp((int)((subX - segLeft) / optW), 0, count - 1);
       SetSegmentIndex(row, idx, commit);
       break;
     }
@@ -681,6 +794,24 @@ void SettingsWindow::ActivateRow(int row, int subX, bool commit) {
       if (subX >= btnLeft && deps_.onOpenDataDir) deps_.onOpenDataDir();
       break;
     }
+    case Kind::Stepper: {
+      const int ctrlLeft = right - (int)(kSegW * s);
+      if (subX < ctrlLeft) break;
+      const float capW = kStepperCapW * s;
+      const float btnW = kStepperBtnW * s;
+      const float gap = kStepperGap * s;
+      const float rel = (float)(subX - ctrlLeft);
+      if (rel < btnW) {
+        StepCustomGrid(-1, 0, commit);
+      } else if (rel >= capW - btnW && rel < capW) {
+        StepCustomGrid(+1, 0, commit);
+      } else if (rel >= capW + gap && rel < capW + gap + btnW) {
+        StepCustomGrid(0, -1, commit);
+      } else if (rel >= capW + gap + capW - btnW && rel <= kSegW * s) {
+        StepCustomGrid(0, +1, commit);
+      }
+      break;
+    }
     case Kind::Button:
       break;
   }
@@ -707,6 +838,68 @@ bool SettingsWindow::CommitRecordedHotkey(const std::wstring& text) {
     return false;
   }
   return true;
+}
+
+bool SettingsWindow::IsInteractiveControlPoint(int row, int xClient) const {
+  if (row < 0 || row >= (int)rowRects_.size()) return false;
+  const int right = rowRects_[(size_t)row].right;
+  const float s = ScaleOf(dpi_);
+  switch (RowKinds()[(size_t)row]) {
+    case Kind::Segment:
+    case Kind::Stepper: return xClient >= right - (int)(kSegW * s);
+    case Kind::Toggle: return xClient >= right - (int)(kToggleW * s);
+    case Kind::Slider: return xClient >= right - (int)(kSliderW * s);
+    case Kind::Hotkey:
+    case Kind::ReadOnly: return xClient >= right - (int)(kBtnW * s);
+    case Kind::Button: return false;
+  }
+  return false;
+}
+
+void SettingsWindow::BeginWindowDrag(POINT ptScreen) {
+  if (!hwnd_) return;
+  EndSliderDrag();
+  RECT wr{};
+  if (!GetWindowRect(hwnd_, &wr)) return;
+  winDragging_ = true;
+  winDragMoved_ = false;
+  winDragStartScreen_ = ptScreen;
+  winDragStartPos_ = POINT{wr.left, wr.top};
+  SetCapture(hwnd_);
+}
+
+void SettingsWindow::UpdateWindowDrag(POINT ptScreen) {
+  if (!winDragging_ || !hwnd_) return;
+  const int dx = ptScreen.x - winDragStartScreen_.x;
+  const int dy = ptScreen.y - winDragStartScreen_.y;
+  if (!winDragMoved_) {
+    if (std::abs(dx) <= 3 && std::abs(dy) <= 3) return;
+    winDragMoved_ = true;
+  }
+  int nx = winDragStartPos_.x + dx;
+  int ny = winDragStartPos_.y + dy;
+  HMONITOR mon = MonitorFromPoint(ptScreen, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (mon && GetMonitorInfoW(mon, &mi)) {
+    const RECT& work = mi.rcWork;
+    const int minVisibleX = (std::min)(widthPx_, (int)(80.0f * ScaleOf(dpi_)));
+    const int minVisibleY = (std::min)(heightPx_, (int)(48.0f * ScaleOf(dpi_)));
+    const int minX = (int)work.left - widthPx_ + minVisibleX;
+    const int maxX = (int)work.right - minVisibleX;
+    const int minY = (int)work.top;
+    const int maxY = (work.bottom - minVisibleY > work.top) ? (int)(work.bottom - minVisibleY) : (int)work.top;
+    nx = std::clamp(nx, minX, (std::max)(minX, maxX));
+    ny = std::clamp(ny, minY, (std::max)(minY, maxY));
+  }
+  SetWindowPos(hwnd_, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void SettingsWindow::EndWindowDrag() {
+  if (!winDragging_) return;
+  winDragging_ = false;
+  winDragMoved_ = false;
+  if (hwnd_ && GetCapture() == hwnd_) ReleaseCapture();
 }
 
 bool SettingsWindow::IsSliderTrackX(int row, int xClient) const {
@@ -782,13 +975,42 @@ bool SettingsWindow::HandleKeyDown(UINT vk) {
       if (k == Kind::Toggle) {
         SetValue(focusRow_, ValueOf(focusRow_) ? 0 : 1);
       } else if (k == Kind::Segment) {
-        SetValue(focusRow_, (ValueOf(focusRow_) + 1) % 3);
+        const int count = SegmentCountForRow(focusRow_);
+        SetValue(focusRow_, (ValueOf(focusRow_) + 1) % count);
+      } else if (k == Kind::Stepper) {
+        const GridSpec cur = deps_.store ? GridFromText(deps_.store->cfg.settings.grid) : GridSpec{3, 3};
+        const int nextCols = (cur.cols >= kMaxGridCols) ? kMinGridCols : (cur.cols + 1);
+        StepCustomGrid(nextCols - cur.cols, 0);
       } else if (k == Kind::Hotkey) {
         recording_ = true;
         Paint();
       }
       return true;
     }
+    case VK_LEFT:
+      if (RowKinds()[(size_t)focusRow_] == Kind::Stepper) {
+        StepCustomGrid(-1, 0);
+        return true;
+      }
+      break;
+    case VK_RIGHT:
+      if (RowKinds()[(size_t)focusRow_] == Kind::Stepper) {
+        StepCustomGrid(+1, 0);
+        return true;
+      }
+      break;
+    case VK_UP:
+      if (RowKinds()[(size_t)focusRow_] == Kind::Stepper) {
+        StepCustomGrid(0, +1);
+        return true;
+      }
+      break;
+    case VK_DOWN:
+      if (RowKinds()[(size_t)focusRow_] == Kind::Stepper) {
+        StepCustomGrid(0, -1);
+        return true;
+      }
+      break;
     default:
       break;
   }
@@ -881,25 +1103,95 @@ void SettingsWindow::Paint() {
   impl_->rt->Clear(D2D1::ColorF(0, 0.0f));
 
   const float s = ScaleOf(dpi_);
-  const D2D1_ROUNDED_RECT sheet =
-      D2D1::RoundedRect(D2D1::RectF(0.5f, 0.5f, widthPx_ - 0.5f, heightPx_ - 0.5f),
-                        kRadius * s, kRadius * s);
+  const D2D1_RECT_F sheetRect = D2D1::RectF(0.5f, 0.5f, widthPx_ - 0.5f, heightPx_ - 0.5f);
+  const D2D1_ROUNDED_RECT sheet = D2D1::RoundedRect(sheetRect, kRadius * s, kRadius * s);
   const auto& mode = deps_.store ? deps_.store->cfg.settings.theme : std::wstring(L"dark");
   const bool light = mode == L"light" || (mode == L"auto" && !SystemPrefersDarkApps());
   const auto ink = [light](float alpha) {
     return light ? D2D1::ColorF(0.06f, 0.07f, 0.10f, alpha) : D2D1::ColorF(1.f, 1.f, 1.f, alpha);
   };
-  const auto kSheet = light ? D2D1::ColorF(.96f, .97f, .99f, .98f) : D2D1::ColorF(.11f, .115f, .135f, .97f);
-  const auto kBorder = ink(.16f), kTitle = ink(.94f), kGroup = ink(.68f), kLabel = ink(.88f);
-  const auto kHint = ink(.65f), kSegTrack = ink(.10f), kSegSel = ink(.90f);
-  const auto kSegSelText = light ? D2D1::ColorF(1.f, 1.f, 1.f) : D2D1::ColorF(.07f, .07f, .08f);
-  const auto kTrack = ink(.18f), kBtn = ink(.13f), kDivider = ink(.10f);
-  const auto kAccent = light ? D2D1::ColorF(.01f, .33f, .76f) : D2D1::ColorF(.04f, .52f, 1.f);
-  const auto kKnob = D2D1::ColorF(1.f, 1.f, 1.f, .96f);
-  impl_->brush->SetColor(kSheet);
-  impl_->rt->FillRoundedRectangle(sheet, impl_->brush.Get());
-  impl_->brush->SetColor(kBorder);
-  impl_->rt->DrawRoundedRectangle(sheet, impl_->brush.Get(), 1.0f);
+  const auto kSheet =
+      light ? D2D1::ColorF(.95f, .965f, .99f, .87f) : D2D1::ColorF(.12f, .13f, .165f, .85f);
+  const auto kBorder = ink(.16f), kTitle = ink(.95f), kGroup = ink(.66f), kLabel = ink(.90f);
+  const auto kHint = ink(.64f), kSegTrack = ink(.09f);
+  const auto kSegSel = light ? D2D1::ColorF(1.f, 1.f, 1.f, .94f) : D2D1::ColorF(1.f, 1.f, 1.f, .92f);
+  const auto kSegSelText = light ? D2D1::ColorF(.05f, .06f, .09f, .96f) : D2D1::ColorF(.07f, .07f, .08f, 1.f);
+  const auto kTrack = ink(.16f), kBtn = ink(.11f), kDivider = ink(.07f);
+  const auto kAccent = light ? D2D1::ColorF(.00f, .44f, .92f, 1.f) : D2D1::ColorF(.04f, .52f, 1.f, 1.f);
+  const auto kKnob = D2D1::ColorF(1.f, 1.f, 1.f, .98f);
+
+  auto makeLinearBrush = [&](const D2D1_GRADIENT_STOP* stops, UINT32 count,
+                             D2D1_POINT_2F p0, D2D1_POINT_2F p1) -> ComPtr<ID2D1LinearGradientBrush> {
+    ComPtr<ID2D1GradientStopCollection> coll;
+    if (FAILED(impl_->rt->CreateGradientStopCollection(stops, count, coll.GetAddressOf())) || !coll) {
+      return nullptr;
+    }
+    ComPtr<ID2D1LinearGradientBrush> gb;
+    if (FAILED(impl_->rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(p0, p1),
+                                                    coll.Get(), gb.GetAddressOf()))) {
+      return nullptr;
+    }
+    return gb;
+  };
+
+  // 2026-12-29：苹果原生半透明磨砂玻璃面板（舒展 26 DIP 圆角 + 垂直柔和雾面渐变 + 顶部镜面光晕 + 方向亮边）
+  const D2D1_GRADIENT_STOP sheetStops[2] = {
+      {0.0f, light ? D2D1::ColorF(.975f, .985f, 1.00f, .89f)
+                   : D2D1::ColorF(.155f, .170f, .210f, .87f)},
+      {1.0f, light ? D2D1::ColorF(.915f, .940f, .980f, .85f)
+                   : D2D1::ColorF(.095f, .105f, .135f, .83f)},
+  };
+  ComPtr<ID2D1LinearGradientBrush> sheetGrad = makeLinearBrush(
+      sheetStops, 2, D2D1::Point2F(0.0f, sheetRect.top), D2D1::Point2F(0.0f, sheetRect.bottom));
+  if (sheetGrad) {
+    impl_->rt->FillRoundedRectangle(sheet, sheetGrad.Get());
+  } else {
+    impl_->brush->SetColor(kSheet);
+    impl_->rt->FillRoundedRectangle(sheet, impl_->brush.Get());
+  }
+
+  // 顶部柔和镜面光泽带（前 26% 高度平滑衰减）
+  const D2D1_GRADIENT_STOP sheenStops[2] = {
+      {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, light ? 0.22f : 0.085f)},
+      {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+  };
+  const float sheenH = (sheetRect.bottom - sheetRect.top) * 0.26f;
+  ComPtr<ID2D1LinearGradientBrush> sheenGrad = makeLinearBrush(
+      sheenStops, 2, D2D1::Point2F(0.0f, sheetRect.top),
+      D2D1::Point2F(0.0f, sheetRect.top + sheenH));
+  if (sheenGrad) {
+    impl_->rt->FillRoundedRectangle(sheet, sheenGrad.Get());
+  }
+
+  // 方向性镜面亮边（左上迎光清亮，右下柔和收敛）+ 极细内高光环
+  const D2D1_GRADIENT_STOP rimStops[2] = {
+      {0.0f, light ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f)
+                   : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.36f)},
+      {1.0f, light ? D2D1::ColorF(0.06f, 0.08f, 0.12f, 0.16f)
+                   : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f)},
+  };
+  ComPtr<ID2D1LinearGradientBrush> rimGrad = makeLinearBrush(
+      rimStops, 2, D2D1::Point2F(sheetRect.left, sheetRect.top),
+      D2D1::Point2F(sheetRect.right, sheetRect.bottom));
+  if (rimGrad) {
+    impl_->rt->DrawRoundedRectangle(sheet, rimGrad.Get(), 1.1f);
+  } else {
+    impl_->brush->SetColor(kBorder);
+    impl_->rt->DrawRoundedRectangle(sheet, impl_->brush.Get(), 1.0f);
+  }
+  const D2D1_ROUNDED_RECT innerSheet = D2D1::RoundedRect(
+      D2D1::RectF(1.75f, 1.75f, widthPx_ - 1.75f, heightPx_ - 1.75f),
+      std::max(1.0f, kRadius * s - 1.25f), std::max(1.0f, kRadius * s - 1.25f));
+  const D2D1_GRADIENT_STOP innerStops[2] = {
+      {0.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, light ? 0.42f : 0.11f)},
+      {1.0f, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.0f)},
+  };
+  ComPtr<ID2D1LinearGradientBrush> innerGrad = makeLinearBrush(
+      innerStops, 2, D2D1::Point2F(innerSheet.rect.left, innerSheet.rect.top),
+      D2D1::Point2F(innerSheet.rect.right, innerSheet.rect.bottom));
+  if (innerGrad) {
+    impl_->rt->DrawRoundedRectangle(innerSheet, innerGrad.Get(), 0.75f);
+  }
 
   auto ensure = [&]() {
     return impl_->EnsureFormat(&impl_->fTitle, kTitleDip, dpi_) &&
@@ -945,7 +1237,7 @@ void SettingsWindow::Paint() {
       impl_->brush->SetColor(kDivider);
       impl_->rt->DrawLine(D2D1::Point2F((float)groupRects_[g].left, (float)y),
                           D2D1::Point2F((float)groupRects_[g].right, (float)y),
-                          impl_->brush.Get(), 1.0f);
+                          impl_->brush.Get(), 0.75f);
     }
   }
 
@@ -991,27 +1283,30 @@ void SettingsWindow::Paint() {
                               (kSegH * s) / 2, (kSegH * s) / 2),
             impl_->brush.Get());
         const int sel = ValueOf(i);
-        for (int k = 0; k < 3; ++k) {
-          const int ol = left + (int)(k * kSegOptionW * s);
-          const int ow = (int)(kSegOptionW * s);
+        const int count = SegmentCountForRow(i);
+        const float optW = (kSegW / (float)count) * s;
+        for (int k = 0; k < count; ++k) {
+          const int ol = left + (int)(k * optW);
+          const int oright = (k + 1 == count) ? (left + (int)(kSegW * s)) : (left + (int)((k + 1) * optW));
+          const int ow = oright - ol;
           if (k == sel) {
-            impl_->brush->SetColor(kSegSel);
+            const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+                D2D1::RectF((float)ol + 2, (float)top + 2, (float)(ol + ow) - 2,
+                            (float)(top + (int)(kSegH * s)) - 2),
+                10 * s, 10 * s);
+            impl_->brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, light ? 0.10f : 0.22f));
             impl_->rt->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF((float)ol + 2, (float)top + 2,
-                                              (float)(ol + ow) - 2,
-                                              (float)(top + (int)(kSegH * s)) - 2),
-                                  10 * s, 10 * s),
+                D2D1::RoundedRect(D2D1::RectF(pill.rect.left, pill.rect.top + 1.0f * s,
+                                              pill.rect.right, pill.rect.bottom + 1.0f * s),
+                                  pill.radiusX, pill.radiusY),
                 impl_->brush.Get());
+            impl_->brush->SetColor(kSegSel);
+            impl_->rt->FillRoundedRectangle(pill, impl_->brush.Get());
+            impl_->brush->SetColor(D2D1::ColorF(1.f, 1.f, 1.f, light ? 0.65f : 0.28f));
+            impl_->rt->DrawRoundedRectangle(pill, impl_->brush.Get(), 0.75f);
           }
           RECT tr{ol, top, ol + ow, top + (int)(kSegH * s)};
-          std::wstring label;
-          if (i == kRowTheme) {
-            static const wchar_t* t[] = {L"深色", L"浅色", L"跟随系统"};
-            label = t[k];
-          } else {
-            static const wchar_t* t[] = {L"3×3", L"4×4", L"5×4"};
-            label = t[k];
-          }
+          const std::wstring label = SegmentLabelForRow(i, k);
           text(label, tr, (k == sel) ? impl_->fSegSel.Get() : impl_->fSeg.Get(),
                (k == sel) ? kSegSelText : kLabel);
         }
@@ -1030,6 +1325,9 @@ void SettingsWindow::Paint() {
             impl_->brush.Get());
         const float kr = 9.5f * s;
         const float kx = on ? (float)(left + (int)(kToggleW * s)) - kr - 2 : (float)left + kr + 2;
+        impl_->brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, light ? 0.16f : 0.28f));
+        impl_->rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, (float)cy + 1.0f * s), kr, kr),
+                               impl_->brush.Get());
         impl_->brush->SetColor(kKnob);
         impl_->rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(kx, (float)cy), kr, kr),
                                impl_->brush.Get());
@@ -1054,10 +1352,18 @@ void SettingsWindow::Paint() {
                               (kSliderH * s) / 2, (kSliderH * s) / 2),
             impl_->brush.Get());
         const float kr = 8.0f * s;
+        impl_->brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, light ? 0.18f : 0.30f));
+        impl_->rt->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F((float)left + fw, (float)cy + 1.0f * s), kr, kr),
+            impl_->brush.Get());
         impl_->brush->SetColor(kKnob);
         impl_->rt->FillEllipse(
             D2D1::Ellipse(D2D1::Point2F((float)left + fw, (float)cy), kr, kr),
             impl_->brush.Get());
+        impl_->brush->SetColor(D2D1::ColorF(0.f, 0.f, 0.f, 0.08f));
+        impl_->rt->DrawEllipse(
+            D2D1::Ellipse(D2D1::Point2F((float)left + fw, (float)cy), kr, kr),
+            impl_->brush.Get(), 0.75f);
         // 数值（0–100）
         RECT vr = rr;
         vr.right = left - (int)(8 * s);
@@ -1108,6 +1414,33 @@ void SettingsWindow::Paint() {
         text(L"打开目录",
              RECT{btnLeft, btnTop, btnLeft + (int)(kBtnW * s), btnTop + (int)(kBtnH * s)},
              impl_->fSeg.Get(), kLabel);
+        break;
+      }
+      case Kind::Stepper: {
+        const int ctrlLeft = right - (int)(kSegW * s);
+        const int top = cy - (int)(kSegH * s / 2);
+        const int hPx = (int)(kSegH * s);
+        const int capW = (int)(kStepperCapW * s);
+        const int btnW = (int)(kStepperBtnW * s);
+        const int cap2Left = ctrlLeft + (int)((kStepperCapW + kStepperGap) * s);
+        const GridSpec g = deps_.store ? GridFromText(deps_.store->cfg.settings.grid) : GridSpec{3, 3};
+        auto drawCap = [&](int x, int val, int minV, int maxV, const wchar_t* unit) {
+          const D2D1_ROUNDED_RECT track = D2D1::RoundedRect(
+              D2D1::RectF((float)x, (float)top, (float)(x + capW), (float)(top + hPx)),
+              (float)hPx * 0.5f, (float)hPx * 0.5f);
+          impl_->brush->SetColor(kSegTrack);
+          impl_->rt->FillRoundedRectangle(track, impl_->brush.Get());
+          impl_->brush->SetColor(D2D1::ColorF(1.f, 1.f, 1.f, light ? 0.55f : 0.16f));
+          impl_->rt->DrawRoundedRectangle(track, impl_->brush.Get(), 0.75f);
+          text(L"−", RECT{x, top, x + btnW, top + hPx}, impl_->fSegSel.Get(),
+               (val <= minV) ? kHint : kLabel);
+          text(std::to_wstring(val) + unit, RECT{x + btnW, top, x + capW - btnW, top + hPx},
+               impl_->fSegSel.Get(), kLabel);
+          text(L"+", RECT{x + capW - btnW, top, x + capW, top + hPx}, impl_->fSegSel.Get(),
+               (val >= maxV) ? kHint : kLabel);
+        };
+        drawCap(ctrlLeft, g.cols, kMinGridCols, kMaxGridCols, L"列");
+        drawCap(cap2Left, g.rows, kMinGridRows, kMaxGridRows, L"行");
         break;
       }
       case Kind::Button:
@@ -1180,6 +1513,20 @@ int SettingsWindow::cornerAlphaForTest() const {
   const uint8_t* px = reinterpret_cast<const uint8_t*>(impl_->bits);
   return (int)px[3];   // BGRA，第 4 字节 = alpha（(0,0) 在圆角外侧）
 }
+
+#ifdef MF_WITH_PROBES
+bool SettingsWindow::pixelBgraForTest(int x, int y, uint8_t out[4]) const {
+  if (!impl_ || !impl_->bits || !out) return false;
+  if (x < 0 || y < 0 || x >= impl_->bmpW || y >= impl_->bmpH) return false;
+  const uint8_t* px =
+      reinterpret_cast<const uint8_t*>(impl_->bits) + ((size_t)y * (size_t)impl_->bmpW + (size_t)x) * 4u;
+  out[0] = px[0];
+  out[1] = px[1];
+  out[2] = px[2];
+  out[3] = px[3];
+  return true;
+}
+#endif
 
 bool SettingsWindow::valueRightTrimmedForTest() const {
   // 指针相等 = "当前这块格式确实被设过 trimming"，不是复述某个自维护的布尔
@@ -1275,27 +1622,41 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
       int row = -1;
       if (self->HitRow(pt, &row)) {
         self->focusRow_ = row;
-        if (RowKinds()[(size_t)row] == Kind::Slider) {
-          self->BeginSliderDrag(row, pt.x);
-        } else {
-          self->ActivateRow(row, pt.x);
+        if (self->IsInteractiveControlPoint(row, pt.x)) {
+          if (RowKinds()[(size_t)row] == Kind::Slider) {
+            self->BeginSliderDrag(row, pt.x);
+          } else {
+            self->ActivateRow(row, pt.x);
+          }
+          self->Paint();
+          return 0;
         }
         self->Paint();
       }
+      POINT ptScreen = pt;
+      ClientToScreen(hwnd, &ptScreen);
+      self->BeginWindowDrag(ptScreen);
       return 0;
     }
     case WM_MOUSEMOVE:
       if (self->draggingRow_ >= 0) {
         self->ActivateRow(self->draggingRow_, GET_X_LPARAM(lp), /*commit=*/false);
+      } else if (self->winDragging_) {
+        POINT ptScreen{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ClientToScreen(hwnd, &ptScreen);
+        self->UpdateWindowDrag(ptScreen);
       }
       return 0;
     case WM_LBUTTONUP:
       self->EndSliderDrag();
+      self->EndWindowDrag();
       return 0;
     // 2026-11-01：捕获被系统/别的窗口抢走（Alt+Tab、点托盘、任务视图）时也要结束拖动，
     //   否则 `draggingRow_` 残留 ⇒ 下次打开面板鼠标划过即改值。
     case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
       self->EndSliderDrag();
+      self->EndWindowDrag();
       return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
@@ -1311,6 +1672,10 @@ LRESULT CALLBACK SettingsWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
       self->Layout();
       SetWindowPos(hwnd, nullptr, suggested ? suggested->left : 0, suggested ? suggested->top : 0,
                    self->widthPx_, self->heightPx_, SWP_NOZORDER | SWP_NOACTIVATE);
+      if (self->winDragging_ && suggested) {
+        self->winDragStartPos_ = POINT{suggested->left, suggested->top};
+        GetCursorPos(&self->winDragStartScreen_);
+      }
       self->Paint();
       return 0;
     }

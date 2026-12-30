@@ -21,12 +21,13 @@
 #include <vector>
 
 #include "config/ConfigStore.h"
+#include "ui/LayoutEngine.h"
 
 namespace mf {
 
 enum class SettingField {
   None, Theme, GlassStrength, BackdropBlur, GlassOpacity, VeilStrength,
-  Grid, CollapseAfterLaunch, Autostart, CoexistWarn, Portable, Hotkey
+  Grid, WindowMode, CollapseAfterLaunch, Autostart, CoexistWarn, Portable, Hotkey
 };
 
 inline const wchar_t* SettingFieldName(SettingField field) {
@@ -37,6 +38,7 @@ inline const wchar_t* SettingFieldName(SettingField field) {
     case SettingField::GlassOpacity: return L"glassOpacity";
     case SettingField::VeilStrength: return L"veilStrength";
     case SettingField::Grid: return L"grid";
+    case SettingField::WindowMode: return L"windowMode";
     case SettingField::CollapseAfterLaunch: return L"collapseAfterLaunch";
     case SettingField::Autostart: return L"autostart";
     case SettingField::CoexistWarn: return L"coexistWarn";
@@ -50,7 +52,7 @@ inline const wchar_t* SettingFieldName(SettingField field) {
 class SettingsWindow {
  public:
   // 行的种类（控件的**唯一**目录；测试按它逐行对照 UI-v8 §5.1 A 表）
-  enum class Kind { Segment, Slider, Toggle, Hotkey, ReadOnly, Button };
+  enum class Kind { Segment, Slider, Toggle, Hotkey, ReadOnly, Button, Stepper };
   enum RowId : int {
     kRowTheme = 0,
     kRowGlass,
@@ -59,6 +61,8 @@ class SettingsWindow {
     kRowOpacity,
     kRowVeil,
     kRowGrid,
+    kRowCustomGrid,
+    kRowWindowMode,
     kRowCollapse,
     kRowHotkey,
     kRowAutostart,
@@ -76,6 +80,8 @@ class SettingsWindow {
     //   **回滚**到上次成功落盘的快照并重绘 —— 失败的内存值不许继续存活，否则之后任意一次
     //   落盘成功（移动挂件、改条目、退出保存）都会把它一并写进磁盘，与"重启后恢复原值"相反。
     std::function<bool(SettingField what)> onChanged;
+    // 滑块拖动中的实时预览回调（不落盘、不计入落盘次数；松手提交仍走 onChanged）
+    std::function<void(SettingField what)> onPreview;
     // 「打开目录」按钮（数据组）—— 依赖倒置：窗口不认识 Shell。
     std::function<void()> onOpenDataDir;
   };
@@ -117,6 +123,8 @@ class SettingsWindow {
   // 2026-11-01（KI-284）：`commit=false` 只改内存 + 重绘（拖动中的预览），
   //   落盘/副作用由 `EndSliderDrag()` 统一提交一次；`force=true` 用于"值没变也要提交"。
   bool SetValue(int row, int value, bool commit = true, bool force = false);  // 越界收窄；返回是否真的改变
+  // 自定义网格步进（列 2–8 / 行 1–6），产品与夹具共用同一条路径。
+  bool StepCustomGrid(int dCols, int dRows, bool commit = true);
   // 热键：产品"录制"按钮与夹具共用同一条解析/落盘路径（解析失败返回 false，原值不变）
   bool SetHotkeyText(const std::wstring& text);
   bool CommitRecordedHotkey(const std::wstring& text);
@@ -155,6 +163,7 @@ class SettingsWindow {
   bool hasRenderTargetForTest() const;
   bool paintRetryScheduledForTest() const { return paintRetryScheduled_; }
   int paintCountForTest() const { return paintCount_; }
+  bool pixelBgraForTest(int x, int y, uint8_t out[4]) const;
 #endif
 
  private:
@@ -164,7 +173,11 @@ class SettingsWindow {
   void CancelPaintRetry();
   void UpdateLayered();
   bool HitRow(POINT ptClient, int* row) const;
+  bool IsInteractiveControlPoint(int row, int xClient) const;
   bool IsSliderTrackX(int row, int xClient) const;
+  void BeginWindowDrag(POINT ptScreen);
+  void UpdateWindowDrag(POINT ptScreen);
+  void EndWindowDrag();
   void ActivateRow(int row, int subX, bool commit = true);
   std::wstring SegmentText(int row) const;
   bool SetSegmentIndex(int row, int idx, bool commit = true);
@@ -187,9 +200,15 @@ class SettingsWindow {
   RECT titleRect_{};
 
   int draggingRow_ = -1;
+  bool winDragging_ = false;
+  bool winDragMoved_ = false;
+  POINT winDragStartScreen_{0, 0};
+  POINT winDragStartPos_{0, 0};
   int focusRow_ = 0;
   int changedCount_ = 0;
   bool recording_ = false;   // 热键"录制"中：下一次按键被捕获（Esc 取消）
+  bool customGridEditing_ = false;
+  GridSpec customGrid_{4, 3};
   static constexpr int kMaxPaintRetries = 2;
   int paintRetryRemaining_ = kMaxPaintRetries;
   bool paintRetryScheduled_ = false;

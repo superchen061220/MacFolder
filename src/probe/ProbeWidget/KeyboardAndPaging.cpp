@@ -358,5 +358,253 @@ void WidgetCases::KeyboardAndPaging() {
     widget.SetExpanded(false);
     clock.SetAnimationsEnabledForTest(enabled);
   }
+
+  // ================= ⑦ 固定模式（大窗口常驻桌面） =================
+  gate.Row(L"\n## 固定模式（Fixed Mode）");
+  {
+    mf::FolderWindow fixedWin;
+    fixedWin.SetFixedMode(true, true);
+    const bool created = fixedWin.Create(GetModuleHandleW(nullptr), 260, 220);
+    gate.Check(L"固定模式：预建窗设置后直接以展开态启动且无动画",
+               created && fixedWin.fixedMode() && fixedWin.expanded() && !fixedWin.animating());
+    if (created) {
+      std::vector<mf::FolderWindow::Item> items10;
+      for (int i = 0; i < 10; ++i) {
+        mf::FolderWindow::Item it;
+        it.name = L"固定项 " + std::to_wstring(i);
+        it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+        items10.push_back(std::move(it));
+      }
+      fixedWin.SetGrid(mf::GridSpec{3, 3});
+      fixedWin.SetItems(std::move(items10));
+      fixedWin.RelayoutAndRedraw();
+
+      const LONG_PTR ex = GetWindowLongPtrW(fixedWin.hwnd(), GWL_EXSTYLE);
+      gate.Check(L"固定模式：保留 WS_EX_NOACTIVATE 且不挂常驻捕获",
+                 ((ex & WS_EX_NOACTIVATE) != 0) && GetCapture() != fixedWin.hwnd());
+
+      const bool collapseRet = fixedWin.SetExpanded(false);
+      fixedWin.ToggleExpand();
+      fixedWin.OnKeyDown(VK_ESCAPE);
+      gate.Check(L"固定模式：SetExpanded(false) / ToggleExpand / Esc 均不收起",
+                 !collapseRet && fixedWin.expanded());
+
+      // 点击面板外部不收起
+      const RECT panel0 = fixedWin.layout().panel;
+      POINT outClient{panel0.right + 80, panel0.bottom + 80};
+      ScreenToClient(fixedWin.hwnd(), &outClient);
+      SendMessageW(fixedWin.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON,
+                   MAKELPARAM(outClient.x, outClient.y));
+      SendMessageW(fixedWin.hwnd(), WM_LBUTTONUP, 0, MAKELPARAM(outClient.x, outClient.y));
+      gate.Check(L"固定模式：点击面板外部不收起", fixedWin.expanded());
+
+      // 分页圆点点击优先于面板空白区拖动
+      const bool hasDots = fixedWin.layout().dotsVisible && fixedWin.layout().dotCount >= 2;
+      if (hasDots) {
+        POINT dotPt = fixedWin.layout().dotCenters[1];
+        ScreenToClient(fixedWin.hwnd(), &dotPt);
+        SendMessageW(fixedWin.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(dotPt.x, dotPt.y));
+        SendMessageW(fixedWin.hwnd(), WM_LBUTTONUP, 0, MAKELPARAM(dotPt.x, dotPt.y));
+      }
+      gate.Check(L"固定模式：点击底部分页圆点翻页且不收起",
+                 hasDots && fixedWin.page() == 1 && fixedWin.expanded(),
+                 L"page=" + std::to_wstring(fixedWin.page()));
+      fixedWin.SetPage(0);
+      fixedWin.animatorForTest().Stop();
+      fixedWin.RelayoutAndRedraw();
+
+      // 空白区拖动移动大面板并回调 positionCommitted_
+      int posCommitCount = 0;
+      fixedWin.SetPositionCommittedHook([&posCommitCount] { ++posCommitCount; });
+      const RECT beforePanel = fixedWin.layout().panel;
+      POINT blankScreen{beforePanel.left + 4, beforePanel.top + 4};
+      POINT blankClient = blankScreen;
+      ScreenToClient(fixedWin.hwnd(), &blankClient);
+      POINT moveScreen{blankScreen.x + 48, blankScreen.y + 36};
+      POINT moveClient = moveScreen;
+      ScreenToClient(fixedWin.hwnd(), &moveClient);
+      SendMessageW(fixedWin.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON,
+                   MAKELPARAM(blankClient.x, blankClient.y));
+      SendMessageW(fixedWin.hwnd(), WM_MOUSEMOVE, MK_LBUTTON,
+                   MAKELPARAM(moveClient.x, moveClient.y));
+      POINT upClient = moveScreen;
+      ScreenToClient(fixedWin.hwnd(), &upClient);
+      SendMessageW(fixedWin.hwnd(), WM_LBUTTONUP, 0, MAKELPARAM(upClient.x, upClient.y));
+      const RECT afterPanel = fixedWin.layout().panel;
+      gate.Check(L"固定模式：拖动大面板空白区移动位置、落盘回调且保持展开",
+                 fixedWin.expanded() && posCommitCount == 1 &&
+                     afterPanel.left > beforePanel.left + 20 &&
+                     afterPanel.top > beforePanel.top + 15,
+                 L"dx=" + std::to_wstring(afterPanel.left - beforePanel.left) +
+                     L" dy=" + std::to_wstring(afterPanel.top - beforePanel.top) +
+                     L" commits=" + std::to_wstring(posCommitCount));
+
+      // 切回缩放模式后恢复收起与 Esc 行为
+      const bool switchedBack = fixedWin.SetFixedMode(false, true);
+      const bool collapsedAfterSwitch = !fixedWin.fixedMode() && !fixedWin.expanded();
+      // 隐藏状态下切回固定模式必须恢复窗口可见性
+      ShowWindow(fixedWin.hwnd(), SW_HIDE);
+      fixedWin.SetFixedMode(true, true);
+      const bool restoredVisible = IsWindowVisible(fixedWin.hwnd()) != FALSE && fixedWin.expanded();
+      fixedWin.SetFixedMode(false, true);
+      fixedWin.animatorForTest().SetAnimationsEnabledForTest(false);
+      fixedWin.SetExpanded(true);
+      fixedWin.OnKeyDown(VK_ESCAPE);
+      gate.Check(L"固定模式：隐藏状态下切入固定模式自动恢复可见", restoredVisible);
+      gate.Check(L"固定模式：切回缩放模式后立即收起并恢复 Esc 收起",
+                 switchedBack && collapsedAfterSwitch && !fixedWin.expanded());
+
+      // 缩放模式展开大窗口拖动 + 满员防误触（空白缝隙 & 中键任意位置拖窗不误启动条目）
+      fixedWin.SetExpanded(true);
+      fixedWin.RelayoutAndRedraw();
+      auto sendClient = [&](UINT msg, WPARAM wp, POINT sc) {
+        POINT c = sc;
+        ScreenToClient(fixedWin.hwnd(), &c);
+        SendMessageW(fixedWin.hwnd(), msg, wp, MAKELPARAM(c.x, c.y));
+      };
+      // ① 缩放模式空白边拖大窗口
+      {
+        int zoomCommits = 0;
+        fixedWin.SetPositionCommittedHook([&zoomCommits] { ++zoomCommits; });
+        const RECT p0 = fixedWin.layout().panel;
+        const POINT s0{p0.left + 4, p0.top + 4};
+        const POINT s1{s0.x + 42, s0.y + 30};
+        sendClient(WM_LBUTTONDOWN, MK_LBUTTON, s0);
+        sendClient(WM_MOUSEMOVE, MK_LBUTTON, s1);
+        sendClient(WM_LBUTTONUP, 0, s1);
+        const RECT p1 = fixedWin.layout().panel;
+        gate.Check(L"缩放模式：展开大窗口空白区拖动移动位置且保持展开",
+                   !fixedWin.fixedMode() && fixedWin.expanded() && zoomCommits == 1 &&
+                       p1.left > p0.left + 20 && p1.top > p0.top + 15,
+                   L"dx=" + std::to_wstring(p1.left - p0.left) +
+                       L" dy=" + std::to_wstring(p1.top - p0.top));
+      }
+      // ② 满员网格：格子视觉空白缝隙（左外缘）拖动大窗口，不误启动条目
+      {
+        int launched = 0;
+        fixedWin.SetLaunchHook([&](const mf::b5::Item&, bool) { ++launched; return true; });
+        const RECT p0 = fixedWin.layout().panel;
+        const RECT c0 = fixedWin.layout().cells[0];
+        const POINT seam{c0.left + 2, c0.top + (c0.bottom - c0.top) / 2};
+        const POINT dst{seam.x + 36, seam.y + 24};
+        sendClient(WM_LBUTTONDOWN, MK_LBUTTON, seam);
+        sendClient(WM_MOUSEMOVE, MK_LBUTTON, dst);
+        sendClient(WM_LBUTTONUP, 0, dst);
+        const RECT p1 = fixedWin.layout().panel;
+        gate.Check(L"满员防误触：图标边缘空白缝隙拖动移动大窗口且不误启动条目",
+                   fixedWin.expanded() && launched == 0 &&
+                       p1.left > p0.left + 15 && p1.top > p0.top + 10);
+      }
+      // ③ 满员网格：图标正中央按中键拖动移动大窗口，不误启动条目
+      {
+        int launched = 0;
+        fixedWin.SetLaunchHook([&](const mf::b5::Item&, bool) { ++launched; return true; });
+        const RECT p0 = fixedWin.layout().panel;
+        const RECT c4 = fixedWin.layout().cells[4];
+        const POINT mid{c4.left + (c4.right - c4.left) / 2, c4.top + (c4.bottom - c4.top) / 2};
+        const POINT dst{mid.x - 40, mid.y - 24};
+        sendClient(WM_MBUTTONDOWN, MK_MBUTTON, mid);
+        sendClient(WM_MOUSEMOVE, MK_MBUTTON, dst);
+        sendClient(WM_MBUTTONUP, 0, dst);
+        const RECT p1 = fixedWin.layout().panel;
+        gate.Check(L"满员防误触：图标正中央中键拖动移动大窗口且不误启动条目",
+                   fixedWin.expanded() && launched == 0 &&
+                       p1.left < p0.left - 15 && p1.top < p0.top - 10);
+      }
+      fixedWin.Destroy();
+    }
+    // 预建窗反复切换对称性：true → false 后 expanded 应同步回 false
+    mf::FolderWindow preToggle;
+    preToggle.SetFixedMode(true, true);
+    preToggle.SetFixedMode(false, true);
+    gate.Check(L"固定模式：预建窗 true→false 对称复原 expanded=false",
+               !preToggle.fixedMode() && !preToggle.expanded());
+  }
+
+  // ================= ⑧ 自定义网格容量与切换弹簧动画 =================
+  gate.Row(L"\n## 自定义网格与 Resize 过渡动画");
+  {
+    mf::FolderWindow rz;
+    rz.SetFixedMode(true, true);
+    const bool ok = rz.Create(GetModuleHandleW(nullptr), 240, 200);
+    if (ok) {
+      std::vector<mf::FolderWindow::Item> items12;
+      for (int i = 0; i < 12; ++i) {
+        mf::FolderWindow::Item it;
+        it.name = L"网格项 " + std::to_wstring(i);
+        it.entryPath = L"C:\\Windows\\System32\\notepad.exe";
+        items12.push_back(std::move(it));
+      }
+      rz.SetShadowMarginDip(10);
+      rz.SetGrid(mf::GridSpec{3, 3});
+      rz.SetItems(std::move(items12));
+      rz.RelayoutAndRedraw();
+
+      auto& anim = rz.animatorForTest();
+      anim.SetAnimationsEnabledForTest(true);
+      const RECT beforePanel = rz.layout().panel;
+      rz.SetGrid(mf::GridSpec{4, 3}, /*animate=*/true);
+      const bool startedResize = rz.animating() && anim.kind() == mf::AnimKind::Resize;
+      RenderSurface s0, sMid, sEnd, sStatic;
+      const bool rendered = rz.RenderToSurface(0.0, &s0) &&
+                            rz.RenderToSurface(0.5, &sMid) &&
+                            rz.RenderToSurface(1.0, &sEnd);
+      // 推进到完成
+      for (int guard = 0; guard < 1200 && rz.animating(); ++guard) {
+        anim.AdvanceTo(anim.Now() + 8.0);
+        rz.TickAnimation();
+      }
+      const bool renderedStatic = rz.RenderToSurface(1.0, &sStatic);
+      // 校验带 10 DIP 投影边距时，Resize 终帧（p=1.0）与静止帧内容零偏移（完全重合）
+      int maxDiff = 255;
+      if (rendered && renderedStatic && sEnd.w == sStatic.w && sEnd.h == sStatic.h &&
+          sEnd.bgra.size() == sStatic.bgra.size()) {
+        maxDiff = 0;
+        for (size_t i = 0; i < sEnd.bgra.size(); ++i) {
+          const int d = std::abs((int)sEnd.bgra[i] - (int)sStatic.bgra[i]);
+          if (d > maxDiff) maxDiff = d;
+        }
+      }
+      const RECT afterPanel = rz.layout().panel;
+      gate.Check(L"网格切换动画：带投影边距时终帧与静止帧内容零偏移",
+                 rendered && renderedStatic && maxDiff <= 2,
+                 L"maxDiff=" + std::to_wstring(maxDiff) + L" end=" +
+                     std::to_wstring(sEnd.w) + L"x" + std::to_wstring(sEnd.h) + L" static=" +
+                     std::to_wstring(sStatic.w) + L"x" + std::to_wstring(sStatic.h));
+      gate.Check(L"网格切换动画：展开态启动 AnimKind::Resize、渲染连续并落定到 4x3",
+                 startedResize && rendered && s0.w == sMid.w && sMid.w == sEnd.w &&
+                     s0.bgra != sMid.bgra && !rz.animating() &&
+                     rz.layout().gridUsed.cols == 4 && rz.layout().gridUsed.rows == 3 &&
+                     afterPanel.right - afterPanel.left > beforePanel.right - beforePanel.left,
+                 L"w0=" + std::to_wstring(beforePanel.right - beforePanel.left) +
+                     L" w1=" + std::to_wstring(afterPanel.right - afterPanel.left));
+
+      // 途中连续切换（4x3 → 6x2 → 8x6）无缝衔接并支持自定义 8x6
+      rz.SetGrid(mf::GridSpec{6, 2}, /*animate=*/true);
+      const bool chainedStart = rz.animating() && anim.kind() == mf::AnimKind::Resize;
+      anim.AdvanceTo(anim.Now() + 80.0);
+      rz.TickAnimation();
+      rz.SetGrid(mf::GridSpec{8, 6}, /*animate=*/true);
+      for (int guard = 0; guard < 1200 && rz.animating(); ++guard) {
+        anim.AdvanceTo(anim.Now() + 8.0);
+        rz.TickAnimation();
+      }
+      gate.Check(L"网格切换动画：途中连续切换无缝衔接并支持自定义 8x6",
+                 chainedStart && !rz.animating() && rz.layout().perPage == 48 &&
+                     rz.layout().gridUsed.cols == 8,
+                 L"perPage=" + std::to_wstring(rz.layout().perPage));
+
+      // 收起态切换网格不播放 Resize 动画
+      rz.SetFixedMode(false, true);
+      rz.SetGrid(mf::GridSpec{4, 4}, /*animate=*/true);
+      gate.Check(L"网格切换动画：收起态切换直接生效不启动 Resize 动画",
+                 !rz.animating() && rz.layout().perPage == 16);
+      rz.Destroy();
+    } else {
+      gate.Check(L"网格切换动画：测试窗口创建", false);
+      gate.Check(L"网格切换动画：连续切换占位", false);
+      gate.Check(L"网格切换动画：收起态占位", false);
+    }
+  }
 }
 }  // namespace mf::probe

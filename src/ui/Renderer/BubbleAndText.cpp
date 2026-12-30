@@ -98,14 +98,67 @@ bool Renderer::RenderBubble(const BubbleInput& in, RenderSurface* out, BubbleMet
   const float r = kBubbleRadiusDip * scale;
   // 0.5px 内缩：描边**压在像素上**而不是压在边界上，否则圆角外的抗锯齿会被 ULW 的
   //   预乘 alpha 放大成"一圈灰边"（和面板 1px 玻璃线同一个坑）。
-  const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(RectF(0.5f, 0.5f, (float)w - 0.5f, (float)h - 0.5f),
-                                                 r, r);
-  // 底：深色档近黑（.92）/ 浅色档近白（.95）。不透明度取高值不是"偷懒"：
-  //   气泡上永远压着**任意**壁纸/窗口，可读性优先于"透"（玻璃那套是容器，气泡是注释）。
-  brush->SetColor(in.dark ? Rgba(28, 29, 34, 0.92f) : Rgba(250, 250, 252, 0.95f));
-  rt->FillRoundedRectangle(rr, brush.Get());
-  brush->SetColor(in.dark ? Rgba(255, 255, 255, 0.14f) : Rgba(0, 0, 0, 0.10f));
-  rt->DrawRoundedRectangle(rr, brush.Get(), 1.0f);
+  const D2D1_RECT_F bodyRect = RectF(0.5f, 0.5f, (float)w - 0.5f, (float)h - 0.5f);
+  const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(bodyRect, r, r);
+
+  // 2026-12-29：升级为苹果原生半透明磨砂玻璃质感（保持中心 α ≥ 212 兼顾可读性与通透感）
+  auto makeGradBrush = [&](const D2D1_GRADIENT_STOP* stops, UINT32 count,
+                           D2D1_POINT_2F p0, D2D1_POINT_2F p1) -> ComPtr<ID2D1LinearGradientBrush> {
+    ComPtr<ID2D1GradientStopCollection> coll;
+    if (FAILED(rt->CreateGradientStopCollection(stops, count, coll.GetAddressOf())) || !coll) {
+      return nullptr;
+    }
+    ComPtr<ID2D1LinearGradientBrush> gb;
+    if (FAILED(rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(p0, p1),
+                                             coll.Get(), gb.GetAddressOf()))) {
+      return nullptr;
+    }
+    return gb;
+  };
+
+  // 1) 主体柔和垂直磨砂渐变
+  const D2D1_GRADIENT_STOP bodyStops[2] = {
+      {0.0f, in.dark ? Rgba(40, 44, 56, 0.88f) : Rgba(252, 253, 255, 0.90f)},
+      {1.0f, in.dark ? Rgba(24, 27, 36, 0.84f) : Rgba(238, 243, 250, 0.86f)},
+  };
+  ComPtr<ID2D1LinearGradientBrush> bodyGrad = makeGradBrush(
+      bodyStops, 2, D2D1::Point2F(0.0f, bodyRect.top), D2D1::Point2F(0.0f, bodyRect.bottom));
+  if (bodyGrad) {
+    rt->FillRoundedRectangle(rr, bodyGrad.Get());
+  } else {
+    brush->SetColor(in.dark ? Rgba(30, 33, 42, 0.86f) : Rgba(246, 249, 253, 0.88f));
+    rt->FillRoundedRectangle(rr, brush.Get());
+  }
+
+  // 2) 顶部柔和玻璃镜面光泽带（前 42% 高度平滑淡出，增强液态玻璃立体感）
+  const D2D1_GRADIENT_STOP sheenStops[2] = {
+      {0.0f, in.dark ? Rgba(255, 255, 255, 0.12f) : Rgba(255, 255, 255, 0.28f)},
+      {1.0f, Rgba(255, 255, 255, 0.0f)},
+  };
+  const float sheenBottom = bodyRect.top + (bodyRect.bottom - bodyRect.top) * 0.45f;
+  ComPtr<ID2D1LinearGradientBrush> sheenGrad = makeGradBrush(
+      sheenStops, 2, D2D1::Point2F(0.0f, bodyRect.top), D2D1::Point2F(0.0f, sheenBottom));
+  if (sheenGrad) {
+    const D2D1_ROUNDED_RECT innerRR =
+        D2D1::RoundedRect(RectF(1.0f, 1.0f, (float)w - 1.0f, (float)h - 1.0f),
+                          std::max(1.0f, r - 0.5f), std::max(1.0f, r - 0.5f));
+    rt->FillRoundedRectangle(innerRR, sheenGrad.Get());
+  }
+
+  // 3) 1px 方向性镜面亮边（左上迎光更亮，右下柔和收敛）
+  const D2D1_GRADIENT_STOP rimStops[2] = {
+      {0.0f, in.dark ? Rgba(255, 255, 255, 0.44f) : Rgba(255, 255, 255, 0.90f)},
+      {1.0f, in.dark ? Rgba(255, 255, 255, 0.12f) : Rgba(15, 20, 32, 0.14f)},
+  };
+  ComPtr<ID2D1LinearGradientBrush> rimGrad = makeGradBrush(
+      rimStops, 2, D2D1::Point2F(bodyRect.left, bodyRect.top),
+      D2D1::Point2F(bodyRect.right, bodyRect.bottom));
+  if (rimGrad) {
+    rt->DrawRoundedRectangle(rr, rimGrad.Get(), 1.0f);
+  } else {
+    brush->SetColor(in.dark ? Rgba(255, 255, 255, 0.24f) : Rgba(0, 0, 0, 0.12f));
+    rt->DrawRoundedRectangle(rr, brush.Get(), 1.0f);
+  }
 
   // 文本：走 CachedNameLayout（kind=2）⇒ 与面板共用 trimming（省略号）实现
   const float padX = kBubblePadXDip * scale;

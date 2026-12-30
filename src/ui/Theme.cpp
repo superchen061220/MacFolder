@@ -17,10 +17,10 @@ void GlassLook::ApplyStrength(float s01) {
   // 0 不是"关掉折射"（D62 起产品语义如此）：最薄的一档仍然看得出玻璃边。
   //   ⚠ 这四条**会覆盖** Lens/Frost 结构体的默认值 —— 改默认值时两处都要改，
   //     否则改了个寂寞（首轮就是这样：默认值改了、被这里盖回去，出图一点没变）。
-  lens.bandDip = 18.0f + s * 8.0f;      // 0.5 → 22 DIP
-  lens.peakDispDip = 10.0f + s * 5.0f;  // 0.5 → 12.5 DIP
-  // 晶莹水晶棱镜色散：略提边缘色散清晰度，0 档仍克制、默认 0.5 → 0.065
-  lens.chroma = 0.040f + s * 0.050f;
+  lens.bandDip = 20.0f + s * 10.0f;      // 0.5 → 25.0 DIP（液态厚边弯月折射带）
+  lens.peakDispDip = 13.5f + s * 7.5f;   // 0.5 → 17.25 DIP（立体水滴边缘弯折）
+  // 晶莹液态玻璃棱镜色散：配合着色器角部聚焦权重，直边干净、圆角清透闪光
+  lens.chroma = 0.042f + s * 0.056f;     // 0.5 → 0.070
   // 折射越强，中心越"通透"一点（强透镜把注意力吸到边缘，中间压太多会脏）
   frost.blurSigmaDip = 0.80f - s * 0.40f;   // 0.5 → 0.6 DIP
 }
@@ -45,10 +45,10 @@ GlassLook DefaultLook() {
 Frost FrostForBlur(float b01) {
   const float b = Clamp01(b01);
   Frost f;
-  f.blurSigmaDip = 12.0f * b * b;
+  f.blurSigmaDip = 10.5f * b * b;
   // 饱和（线性光空间单次提鲜，不再在背板与着色器重复饱和）：
-  //   b=0 → 1.00（原图不失真），默认 b=0.6 → 1.08，b=1.0 → 1.14（糊开后适度保鲜）。
-  f.saturate = 1.00f + 0.14f * b;
+  //   b=0 → 1.00（原图不失真），默认 b=0.6 → 1.11，b=1.0 → 1.18（通透液态保鲜）。
+  f.saturate = 1.00f + 0.18f * b;
   f.brightness = 1.00f;
   return f;
 }

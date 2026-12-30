@@ -98,6 +98,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
   store.Load(&err);
 
   int changed = 0;
+  int previewed = 0;
   std::vector<std::wstring> changedFields;
   int openedDir = 0;
   // X-05（2026-12-22）：`onChanged` 现在返回"是否落盘成功"；探针用开关注入失败。
@@ -111,6 +112,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     if (injectSaveFail) return false;   // 模拟落盘失败（只读配置 / 磁盘满）
     return store.SaveAtomic(&err);      // 与 main 的"改即落盘"同一条语义
   };
+  deps.onPreview = [&previewed](SettingField) { ++previewed; };
   deps.onOpenDataDir = [&openedDir]() { ++openedDir; };
   const bool created = win.Create(GetModuleHandleW(nullptr), std::move(deps));
   Check(L"B6b 设置窗口创建", created);
@@ -135,31 +137,25 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
               groups[2] == L"数据");
     const auto& labels = SettingsWindow::RowLabels();
     const wchar_t* want[] = {L"主题", L"折射强度", L"背景模糊", L"玻璃不透明度", L"白纱",
-                             L"默认网格容量", L"启动后收起", L"全局热键", L"开机自启",
-                             L"同类工具共存提示", L"数据目录", L"便携模式"};
-    Check(L"A24 行数 = 12（导出/导入按 F12 不渲染；G4 恢复模糊 + 新增不透明度/白纱）",
-          labels.size() == 12, L"n=" + std::to_wstring(labels.size()));
-    for (size_t i = 0; i < labels.size() && i < 12; ++i) {
+                             L"默认网格容量", L"自定义网格", L"窗口模式", L"启动后收起", L"全局热键",
+                             L"开机自启", L"同类工具共存提示", L"数据目录", L"便携模式"};
+    Check(L"A24 行数 = 14（导出/导入按 F12 不渲染；含自定义网格与窗口模式）",
+          labels.size() == 14, L"n=" + std::to_wstring(labels.size()));
+    for (size_t i = 0; i < labels.size() && i < 14; ++i) {
       Check(L"A24 行文案[" + std::to_wstring(i) + L"]", labels[i] == want[i], labels[i]);
     }
-    // D67：`glass` 从"写而不读"里移除（它自 B7a-2 C 起就生效，旧标注是过期的）；
-    // B7b-1（2026-10-24）：`theme` 同样出列（settings.theme 已由 SetThemeMode 消费）。
-    //   现在只剩 coexist / portable 两处。
-    // G4 行布局：Coexist=9 / DataDir=10 / Portable=11
-    const bool writeOnlyOk =
-                             SettingsWindow::RowIsWriteOnly(9) && SettingsWindow::RowIsWriteOnly(11) &&
-                             !SettingsWindow::RowIsWriteOnly(0) &&
-                             !SettingsWindow::RowIsWriteOnly(1) &&
-                             !SettingsWindow::RowIsWriteOnly(2) &&
-                             !SettingsWindow::RowIsWriteOnly(3) &&
-                             !SettingsWindow::RowIsWriteOnly(4) &&
-                             !SettingsWindow::RowIsWriteOnly(5) &&
-                             !SettingsWindow::RowIsWriteOnly(6) &&
-                             !SettingsWindow::RowIsWriteOnly(7) &&
-                             !SettingsWindow::RowIsWriteOnly(8);
+    // 只剩 coexist / portable 两处“写而不读”。
+    bool writeOnlyOk = SettingsWindow::RowIsWriteOnly(SettingsWindow::kRowCoexist) &&
+                       SettingsWindow::RowIsWriteOnly(SettingsWindow::kRowPortable);
+    for (int i = 0; i < SettingsWindow::kRowCount; ++i) {
+      if (i == SettingsWindow::kRowCoexist || i == SettingsWindow::kRowPortable) continue;
+      writeOnlyOk = writeOnlyOk && !SettingsWindow::RowIsWriteOnly(i);
+    }
     Check(L"KI-084 两处「写而不读」被标注（coexist/portable）", writeOnlyOk);
     bool hintOk = true;
-    for (int i : {9, 11}) hintOk = hintOk && SettingsWindow::RowHints(i).find(L"写而不读") != std::wstring::npos;
+    for (int i : {SettingsWindow::kRowCoexist, SettingsWindow::kRowPortable}) {
+      hintOk = hintOk && SettingsWindow::RowHints(i).find(L"写而不读") != std::wstring::npos;
+    }
     Check(L"KI-084 提示文案含「写而不读」", hintOk);
     // B7b-1 反向断言：主题行**不许**再写"写而不读"，且必须写明三档（浅/深/跟随系统）。
     //   否则面板会把"已生效"说成"没接"（D67 折射强度那次过期标注的同族）。
@@ -213,6 +209,23 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     const int corner = win.cornerAlphaForTest();
     Check(L"B6b 圆角外侧透明（(0,0) alpha ≈ 0）", corner >= 0 && corner < 8,
           L"alpha=" + std::to_wstring(corner));
+    // 2026-12-29：设置弹窗磨砂玻璃材质自检（半透明区间 + 方向性高光边）
+    {
+      uint8_t bgPx[4]{}, topEdge[4]{}, botEdge[4]{};
+      const int w96 = win.windowWidthPxForTest();
+      const int h96 = win.windowHeightPxForTest();
+      const bool gotPx = win.pixelBgraForTest(w96 / 2, 10, bgPx) &&
+                         win.pixelBgraForTest(w96 / 2, 1, topEdge) &&
+                         win.pixelBgraForTest(w96 / 2, h96 - 2, botEdge);
+      const int topLum = (int)(0.114 * topEdge[0] + 0.587 * topEdge[1] + 0.299 * topEdge[2]);
+      const int botLum = (int)(0.114 * botEdge[0] + 0.587 * botEdge[1] + 0.299 * botEdge[2]);
+      Check(L"设置窗磨砂玻璃：主体呈半透明雾面（190 ≤ alpha ≤ 245）",
+            gotPx && bgPx[3] >= 190 && bgPx[3] <= 245,
+            L"alpha=" + std::to_wstring((int)bgPx[3]));
+      Check(L"设置窗方向高光边：顶缘镜面反光亮于底缘",
+            gotPx && topLum > botLum,
+            L"topLum=" + std::to_wstring(topLum) + L" botLum=" + std::to_wstring(botLum));
+    }
     // 150% DPI：尺寸应等比放大（396 → 594）
     win.ShowAt(anchor, work, 144);
     Check(L"B6b 150% DPI 宽度等比（594px）",
@@ -242,6 +255,66 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
           store.cfg.settings.grid);
     Check(L"A24 网格 → 5x4", win.SetValue(SettingsWindow::kRowGrid, 2) &&
                                  store.cfg.settings.grid == L"5x4");
+    {
+      // 4 段网格容量：点第 4 段「自定义」切入自定义网格，再通过步进控件调节列/行
+      const RECT gr = win.rowRectForTest(SettingsWindow::kRowGrid);
+      const int gy = (gr.top + gr.bottom) / 2;
+      win.ClickAt(POINT{gr.right - 20, gy});
+      Check(L"网格容量第 4 段「自定义」生效",
+            win.ValueOf(SettingsWindow::kRowGrid) == 3 && store.cfg.settings.grid == L"4x3",
+            store.cfg.settings.grid);
+
+      const RECT cr = win.rowRectForTest(SettingsWindow::kRowCustomGrid);
+      const int cy = (cr.top + cr.bottom) / 2;
+      const int beforeChg = changed;
+      const bool labelHit = win.ClickAt(POINT{cr.left + 2, cy});
+      Check(L"自定义网格点标签区不改值",
+            labelHit && store.cfg.settings.grid == L"4x3" && changed == beforeChg);
+
+      // 步进控件：[列 - (168..146) | 4列 | + (110..88)] gap 8 [行 - (80..58) | 3行 | + (22..0)]
+      win.ClickAt(POINT{cr.right - 98, cy});   // 列 + → 5x3
+      win.ClickAt(POINT{cr.right - 10, cy});   // 行 + → 5x4（仍留在自定义编辑态）
+      const bool afterStep = (store.cfg.settings.grid == L"5x4") &&
+                             (win.ValueOf(SettingsWindow::kRowGrid) == 3);
+      win.ClickAt(POINT{cr.right - 98, cy});   // 列 + → 6x4
+      Check(L"自定义网格步进点击列+/行+生效且保持自定义态",
+            afterStep && store.cfg.settings.grid == L"6x4", store.cfg.settings.grid);
+
+      // 边界夹取与键盘方向键
+      win.StepCustomGrid(10, 10);              // 夹到 8x6
+      const bool clampedMax = (store.cfg.settings.grid == L"8x6");
+      win.HandleKeyDown(VK_LEFT);              // 7x6
+      win.HandleKeyDown(VK_DOWN);              // 7x5
+      Check(L"自定义网格越界夹取到 8x6 且键盘方向键可步进",
+            clampedMax && store.cfg.settings.grid == L"7x5", store.cfg.settings.grid);
+      win.SetValue(SettingsWindow::kRowGrid, 2);  // 复位 5x4 以匹配后续既有断言
+    }
+    Check(L"窗口模式 → fixed", win.SetValue(SettingsWindow::kRowWindowMode, 1) &&
+                                   store.cfg.settings.windowMode == L"fixed" &&
+                                   win.ValueOf(SettingsWindow::kRowWindowMode) == 1,
+          store.cfg.settings.windowMode);
+    {
+      const RECT mr = win.rowRectForTest(SettingsWindow::kRowWindowMode);
+      const int my = (mr.top + mr.bottom) / 2;
+      // 点击标签区不改值
+      const int beforeChg = changed;
+      const bool labelHit = win.ClickAt(POINT{mr.left + 2, my});
+      Check(L"窗口模式点标签区不改值",
+            labelHit && store.cfg.settings.windowMode == L"fixed" && changed == beforeChg);
+      // 2 段分段控件：右半段 = 固定，左半段 = 缩放（总宽 168px@96dpi，每段 84px）
+      win.ClickAt(POINT{mr.right - 126, my});
+      Check(L"窗口模式点击左半段 → zoom", store.cfg.settings.windowMode == L"zoom",
+            store.cfg.settings.windowMode);
+      win.ClickAt(POINT{mr.right - 42, my});
+      Check(L"窗口模式点击右半段 → fixed", store.cfg.settings.windowMode == L"fixed",
+            store.cfg.settings.windowMode);
+      // 键盘 Space 按 2 段循环（fixed → zoom → fixed）
+      win.HandleKeyDown(VK_SPACE);
+      const bool after1 = (store.cfg.settings.windowMode == L"zoom");
+      win.HandleKeyDown(VK_SPACE);
+      const bool after2 = (store.cfg.settings.windowMode == L"fixed");
+      Check(L"窗口模式键盘 Space 两段循环", after1 && after2, store.cfg.settings.windowMode);
+    }
     Check(L"A24 启动后收起 → on", win.SetValue(SettingsWindow::kRowCollapse, 1) &&
                                       store.cfg.settings.collapseAfterLaunch);
     Check(L"A24 自启 → on（仅内存；注册表由 main 的副作用负责）",
@@ -682,7 +755,8 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     const Settings& b = re.cfg.settings;
     const bool same = a.theme == b.theme && a.glassStrength == b.glassStrength &&
                       a.backdropBlur == b.backdropBlur &&
-                      a.grid == b.grid && a.collapseAfterLaunch == b.collapseAfterLaunch &&
+                      a.grid == b.grid && a.windowMode == b.windowMode &&
+                      a.collapseAfterLaunch == b.collapseAfterLaunch &&
                       a.hotkey == b.hotkey && a.autostart == b.autostart &&
                       a.coexistWarn == b.coexistWarn && a.portable == b.portable;
     Check(L"A24 十字段重启保持", same,
@@ -727,7 +801,7 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     Check(L"A24 入口①：托盘 6 项含「设置」",
           std::find(tray.begin(), tray.end(), L"设置") != tray.end());
     const auto& panel = FolderWindow::PanelMenuLabels();
-    Check(L"A24 入口②：面板 7 项含「设置」",
+    Check(L"A24 入口②：面板 8 项含「设置」",
           std::find(panel.begin(), panel.end(), L"设置") != panel.end());
 
     FolderWindow w;
@@ -805,6 +879,38 @@ int RunTestSettings(const std::wstring& outDir, bool injectBreak) {
     Sleep(200);
     SendMessageW(win.hwnd(), WM_ACTIVATE, WA_INACTIVE, 0);
     Check(L"REV-06 保护期后失焦关闭", !win.visible());
+  }
+
+  // ---- 设置窗口可拖动移动 + 滑块拖动实时预览不落盘 ----
+  {
+    win.ShowAt(anchor, work, 96);
+    RECT before{};
+    GetWindowRect(win.hwnd(), &before);
+    // 顶部标题栏区拖动（客户坐标 (40, 22)）
+    SendMessageW(win.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 22));
+    SendMessageW(win.hwnd(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(100, 62));
+    SendMessageW(win.hwnd(), WM_LBUTTONUP, 0, MAKELPARAM(100, 62));
+    RECT after{};
+    GetWindowRect(win.hwnd(), &after);
+    Check(L"设置窗口标题区拖动可移动窗口位置",
+          after.left > before.left + 20 && after.top > before.top + 15,
+          L"dx=" + std::to_wstring(after.left - before.left) +
+              L" dy=" + std::to_wstring(after.top - before.top));
+
+    const int beforeChg = changed;
+    const int beforePrev = previewed;
+    const RECT sr = win.rowRectForTest(SettingsWindow::kRowOpacity);
+    const int sy = (sr.top + sr.bottom) / 2;
+    const int sx1 = sr.right - 120;
+    const int sx2 = sr.right - 30;
+    SendMessageW(win.hwnd(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(sx1, sy));
+    SendMessageW(win.hwnd(), WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(sx2, sy));
+    const bool livePreviewNoSave = (previewed > beforePrev) && (changed == beforeChg);
+    SendMessageW(win.hwnd(), WM_LBUTTONUP, 0, MAKELPARAM(sx2, sy));
+    Check(L"滑块拖动期间触发实时预览（不落盘），松手后落盘一次",
+          livePreviewNoSave && changed == beforeChg + 1,
+          L"preview=" + std::to_wstring(previewed - beforePrev) +
+              L" save=" + std::to_wstring(changed - beforeChg));
   }
 
   // ---- 键盘：Esc 关闭 ----

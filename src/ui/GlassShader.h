@@ -45,6 +45,8 @@ struct PlateSpec {
   //   贴图里）⇒ 用户实测「背景不透明」打回。0.85 = 85% 模糊背景 + 15% 真透（桌面锐利像素
   //   从后面补进来，与模糊层是同一场景，混合即"blur×0.85 + sharp×0.15"）。
   float opacity = 1.0f;
+  // 动态镜面光向偏移（度，范围 [-28, 28]；默认 0 保证静态帧 100% 确定性）
+  float lightShiftDeg = 0.0f;
   bool valid() const {
     return w > 0 && h > 0 && panelScreen.right > panelScreen.left &&
            panelScreen.bottom > panelScreen.top;

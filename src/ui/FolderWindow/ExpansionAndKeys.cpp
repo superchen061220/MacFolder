@@ -13,6 +13,7 @@ namespace mf {
 using namespace folder_detail;
 
 bool FolderWindow::SetExpanded(bool on) {
+  if (fixedMode_ && !on) return false;
   if (expanded_ == on) return false;
   // B7b-2：状态切换先清悬停/按压（收起后条目不存在；展开后鼠标位置也已换坐标系）
   hoverIndex_ = -1;
@@ -40,17 +41,24 @@ bool FolderWindow::SetExpanded(bool on) {
   //   ⚠ 只预热**本页**（`itemsOnPage`）：翻页另有 SetPage 路径，预热整本会是几十张解码。
   //   ⚠ 必须早于 `anim_.Start`：否则第一帧就可能已经先画了（预热就白做）。
   if (on) {
-    std::vector<std::wstring> iconPaths;
-    iconPaths.reserve((size_t)layout_.itemsOnPage);
-    const int pageBase = currentPage_ * (layout_.perPage > 0 ? layout_.perPage : 0);
-    for (int i = 0; i < layout_.itemsOnPage; ++i) {
-      const int idx = pageBase + i;
-      if (idx >= 0 && idx < (int)renderItems_.size()) iconPaths.push_back(renderItems_[(size_t)idx].iconPng);
-    }
-    const int n = renderer_.PrewarmIcons(iconPaths, (float)dpi_ / 96.0f);
-    if (n > 0) {
-      Log::Info(L"KI-289: 展开前预热图标 " + std::to_wstring(n) + L" 张（缓存共 " +
-                std::to_wstring(renderer_.iconCacheSizeForTest()) + L" 张）");
+    const int perPage = (layout_.perPage > 0)
+                            ? layout_.perPage
+                            : (layout_.gridUsed.cols * layout_.gridUsed.rows);
+    const int pageBase = (perPage > 0) ? (currentPage_ * perPage) : 0;
+    const int avail = (perPage > 0 && pageBase < (int)renderItems_.size())
+                          ? (std::min)(perPage, (int)renderItems_.size() - pageBase)
+                          : 0;
+    if (avail > 0) {
+      std::vector<std::wstring> iconPaths;
+      iconPaths.reserve((size_t)avail);
+      for (int i = 0; i < avail; ++i) {
+        iconPaths.push_back(renderItems_[(size_t)(pageBase + i)].iconPng);
+      }
+      const int n = renderer_.PrewarmIcons(iconPaths, (float)dpi_ / 96.0f);
+      if (n > 0) {
+        Log::Info(L"KI-289: 展开前预热图标 " + std::to_wstring(n) + L" 张（缓存共 " +
+                  std::to_wstring(renderer_.iconCacheSizeForTest()) + L" 张）");
+      }
     }
   }
   anim_.Start(on ? AnimKind::Expand : AnimKind::Collapse);
@@ -77,15 +85,16 @@ bool FolderWindow::SetExpanded(bool on) {
   }
   // D58：重排之后 `layout_` 才是**本次状态**的包围盒 ⇒ 此刻才算得出正确的视觉行程。
   anim_.SetVisualRangePx(TravelPx());
-  // 设计 §7.6：展开时按需去掉 NOACTIVATE 以接收键盘；收起即恢复
+  // 设计 §7.6：展开时按需去掉 NOACTIVATE 以接收键盘；收起即恢复。
+  //   固定模式下保持桌面层常驻，不抢焦点、不挂 captureFallback_。
   LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
-  if (on) ex &= ~(LONG_PTR)WS_EX_NOACTIVATE;
+  if (on && !fixedMode_) ex &= ~(LONG_PTR)WS_EX_NOACTIVATE;
   else ex |= (LONG_PTR)WS_EX_NOACTIVATE;
   SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex);
   // ⚠ 摘掉 NOACTIVATE **只是允许**被激活，它本身**不会**让窗口变成激活态 ——
   //   这正是"展开后点别处不收起 / 键盘完全无效"的根因（2026-10-14 日志实证）。
   //   必须显式激活；激活被系统拒绝时走 SetCapture 兜底（两条路都覆盖"面板外点击"）。
-  if (on) PrepareForInteraction();
+  if (on && !fixedMode_) PrepareForInteraction();
   else ReleaseInteraction();
   // B7b-3（F7）：展开即开始 2s 轮询运行中状态，收起即停（UI-v8 §11.2「静止停止」）
   if (on) StartProcessPolling();
@@ -143,8 +152,26 @@ bool FolderWindow::SetPage(int page) {
   //   从中间尺寸一步跳过去，同时生长动画被静默取消（用户上报的"翻页时抽一下"）。
   //   现在语义明确：本次生长立即完成（progress=1），翻页从终态开始。
   if (anim_.running() &&
-      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse)) {
+      (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse ||
+       anim_.kind() == AnimKind::Resize)) {
     anim_.Stop();   // running=false、progress=1；kind 由下面的 Start(Page) 覆盖
+  }
+  {
+    const int perPage = (layout_.perPage > 0)
+                            ? layout_.perPage
+                            : (layout_.gridUsed.cols * layout_.gridUsed.rows);
+    const int pageBase = (perPage > 0) ? (currentPage_ * perPage) : 0;
+    const int avail = (perPage > 0 && pageBase < (int)renderItems_.size())
+                          ? (std::min)(perPage, (int)renderItems_.size() - pageBase)
+                          : 0;
+    if (avail > 0) {
+      std::vector<std::wstring> iconPaths;
+      iconPaths.reserve((size_t)avail);
+      for (int i = 0; i < avail; ++i) {
+        iconPaths.push_back(renderItems_[(size_t)(pageBase + i)].iconPng);
+      }
+      renderer_.PrewarmIcons(iconPaths, (float)dpi_ / 96.0f);
+    }
   }
   anim_.Start(AnimKind::Page);   // 翻页 220ms（设计 §3 满员行）
   RelayoutAndRedraw();
@@ -172,7 +199,7 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
   }
   switch (vk) {
     case VK_ESCAPE:
-      if (expanded_) {
+      if (expanded_ && !fixedMode_) {
         Log::Info(L"FolderWindow: Esc → 收起");
         SetExpanded(false);
       }
@@ -224,8 +251,158 @@ void FolderWindow::OnKeyDown(WPARAM vk) {
 }
 
 void FolderWindow::ToggleExpand() {
+  if (fixedMode_) return;
   lastToggleTick_ = GetTickCount64();
   SetExpanded(!expanded_);
+}
+
+bool FolderWindow::SetFixedMode(bool on, bool immediate) {
+  if (!hwnd_) {
+    const bool changed = (fixedMode_ != on);
+    fixedMode_ = on;
+    expanded_ = on;
+    return changed;
+  }
+  if (fixedMode_ == on) {
+    if (on && !IsWindowVisible(hwnd_)) {
+      ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    }
+    if (on && !expanded_) {
+      if (immediate) {
+        anim_.Stop();
+        KillTimer(hwnd_, kAnimTimerId);
+        expanded_ = true;
+        if (desktopSvc_) {
+          desktopSvc_->SetAnimating(false);
+          desktopSvc_->SetExpanded(true);
+        }
+        RelayoutAndRedraw();
+        RECT travel = layout_.widget;
+        travel.left = (std::min)(travel.left, layout_.panel.left);
+        travel.top = (std::min)(travel.top, layout_.panel.top);
+        travel.right = (std::max)(travel.right, layout_.panel.right);
+        travel.bottom = (std::max)(travel.bottom, layout_.panel.bottom);
+        StopBackdropCapture();
+        StartBackdropCapture(travel);
+        StartProcessPolling();
+      } else {
+        SetExpanded(true);
+      }
+    }
+    return false;
+  }
+
+  // 切换模式前先取消任何进行中的窗口拖动或内部排序拖动，避免遗留捕获或旧拖动状态
+  if (drag_.active) {
+    drag_.active = false;
+    drag_.moved = false;
+    drag_.panelDrag = false;
+  }
+  if (idrag_.active) {
+    CancelInternalDrag();
+  }
+  SyncCapture();
+
+  fixedMode_ = on;
+  if (on) {
+    if (!IsWindowVisible(hwnd_)) {
+      ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    }
+    // 进入固定模式：保持桌面层常驻，释放窗外点击捕获兜底并保留 WS_EX_NOACTIVATE
+    ReleaseInteraction();
+    LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+    ex |= (LONG_PTR)WS_EX_NOACTIVATE;
+    SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex);
+
+    if (!expanded_ || (anim_.running() && anim_.kind() == AnimKind::Collapse)) {
+      if (immediate) {
+        hoverIndex_ = -1;
+        pressIndex_ = -1;
+        HideBubbles();
+        ClearPendingLaunch();
+        anim_.Stop();
+        KillTimer(hwnd_, kAnimTimerId);
+        KillTimer(hwnd_, kGlassTimerId);
+        expanded_ = true;
+        std::vector<std::wstring> iconPaths;
+        iconPaths.reserve((size_t)(layout_.itemsOnPage > 0 ? layout_.itemsOnPage : 0));
+        const int pageBase = currentPage_ * (layout_.perPage > 0 ? layout_.perPage : 0);
+        for (int i = 0; i < layout_.itemsOnPage; ++i) {
+          const int idx = pageBase + i;
+          if (idx >= 0 && idx < (int)renderItems_.size()) {
+            iconPaths.push_back(renderItems_[(size_t)idx].iconPng);
+          }
+        }
+        renderer_.PrewarmIcons(iconPaths, (float)dpi_ / 96.0f);
+        if (desktopSvc_) {
+          desktopSvc_->SetAnimating(false);
+          desktopSvc_->SetExpanded(true);
+        }
+        RelayoutAndRedraw();
+        RECT travel = layout_.widget;
+        travel.left = (std::min)(travel.left, layout_.panel.left);
+        travel.top = (std::min)(travel.top, layout_.panel.top);
+        travel.right = (std::max)(travel.right, layout_.panel.right);
+        travel.bottom = (std::max)(travel.bottom, layout_.panel.bottom);
+        StopBackdropCapture();
+        StartBackdropCapture(travel);
+        StartProcessPolling();
+      } else {
+        if (anim_.running() && anim_.kind() == AnimKind::Collapse) {
+          anim_.Stop();
+          KillTimer(hwnd_, kAnimTimerId);
+          expanded_ = false;
+        }
+        SetExpanded(true);
+      }
+    } else {
+      StartProcessPolling();
+      RelayoutAndRedraw();
+    }
+    Log::Info(L"FolderWindow: 切换为固定模式（大面板常驻桌面）");
+    return true;
+  }
+
+  // 退出固定模式 → 缩放模式：收起回桌面小图标（若当前为展开态）
+  if (expanded_) {
+    if (immediate) {
+      hoverIndex_ = -1;
+      pressIndex_ = -1;
+      HideBubbles();
+      ClearPendingLaunch();
+      anim_.Stop();
+      KillTimer(hwnd_, kAnimTimerId);
+      KillTimer(hwnd_, kGlassTimerId);
+      expanded_ = false;
+      if (desktopSvc_) {
+        desktopSvc_->SetAnimating(false);
+        desktopSvc_->SetExpanded(false);
+      }
+      LONG_PTR ex = GetWindowLongPtrW(hwnd_, GWL_EXSTYLE);
+      ex |= (LONG_PTR)WS_EX_NOACTIVATE;
+      SetWindowLongPtrW(hwnd_, GWL_EXSTYLE, ex);
+      ReleaseInteraction();
+      StopProcessPolling();
+      StopBackdropCapture();
+      RelayoutAndRedraw();
+    } else {
+      SetExpanded(false);
+    }
+  }
+  Log::Info(L"FolderWindow: 切换为缩放模式");
+  return true;
+}
+
+void FolderWindow::FocusForHotkey() {
+  if (!hwnd_) return;
+  if (!IsWindowVisible(hwnd_)) {
+    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+  }
+  SetWindowPos(hwnd_, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  // 临时聚焦以支持 1-9 / 翻页键盘操作，绝不挂 captureFallback_，也不触发收起。
+  SetForegroundWindow(hwnd_);
+  SetFocus(hwnd_);
+  Log::Info(L"FolderWindow: 固定模式热键聚焦面板（不收起）");
 }
 
 }  // namespace mf

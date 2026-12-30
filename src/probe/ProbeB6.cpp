@@ -127,17 +127,18 @@ bool HasTmpLeftover(const std::wstring& dir) {
 std::wstring SettingsDump(const Settings& s) {
   wchar_t buf[512]{};
   _snwprintf_s(buf, _TRUNCATE,
-               L"theme=%s glass=%.3f grid=%s collapse=%d hotkey=%s coexist=%d "
+               L"theme=%s glass=%.3f grid=%s mode=%s collapse=%d hotkey=%s coexist=%d "
                L"portable=%d onboard=%d autostart=%d",
-               s.theme.c_str(), s.glassStrength, s.grid.c_str(),
+               s.theme.c_str(), s.glassStrength, s.grid.c_str(), s.windowMode.c_str(),
                (int)s.collapseAfterLaunch, s.hotkey.c_str(), (int)s.coexistWarn, (int)s.portable,
                (int)s.onboardingDone, (int)s.autostart);
   return buf;
 }
 
 bool SettingsEqual(const Settings& a, const Settings& b) {
-  return a.theme == b.theme && a.glassStrength == b.glassStrength && a.grid == b.grid && a.collapseAfterLaunch == b.collapseAfterLaunch && a.hotkey == b.hotkey &&
-         a.coexistWarn == b.coexistWarn && a.portable == b.portable &&
+  return a.theme == b.theme && a.glassStrength == b.glassStrength && a.grid == b.grid &&
+         a.windowMode == b.windowMode && a.collapseAfterLaunch == b.collapseAfterLaunch &&
+         a.hotkey == b.hotkey && a.coexistWarn == b.coexistWarn && a.portable == b.portable &&
          a.onboardingDone == b.onboardingDone && a.autostart == b.autostart;
 }
 
@@ -277,12 +278,15 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     s.cfg.settings.theme = L"dark";
     s.cfg.settings.glassStrength = 0.25;
     s.cfg.settings.grid = L"5x4";
+    s.cfg.settings.windowMode = L"fixed";
     s.cfg.settings.collapseAfterLaunch = true;
     s.cfg.settings.hotkey = L"Ctrl+Shift+F5";
     s.cfg.settings.coexistWarn = false;
     s.cfg.settings.portable = true;
     s.cfg.settings.onboardingDone = true;
     s.cfg.settings.autostart = false;
+    s.cfg.folders[0].grid = L"6x3";
+    s.cfg.folders[0].windowMode = L"zoom";
     s.cfg.folders[0].positions.clear();
     s.cfg.folders[0].positions.emplace_back(L"\\\\.\\DISPLAY1", Position{10, 20});
     s.cfg.folders[0].positions.emplace_back(L"\\\\.\\DISPLAY2", Position{300, 40});
@@ -313,6 +317,17 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S2 items 跟随各自的文件夹",
           r.cfg.folders.size() == 2 && r.cfg.folders[1].hasItems &&
               r.cfg.folders[1].items.size() == 1 && r.cfg.folders[1].items[0].path == L"C:\\b.lnk");
+    Check(L"S2 单文件夹自定义 grid 覆写往返（6x3）",
+          r.cfg.folders.size() == 2 && r.cfg.folders[0].grid == L"6x3" &&
+              r.cfg.folders[1].grid.empty());
+    Check(L"S2 单文件夹 windowMode 覆写往返（zoom 覆盖全局 fixed）",
+          r.cfg.folders.size() == 2 && r.cfg.folders[0].windowMode == L"zoom" &&
+              EffectiveWindowMode(r.cfg.settings, r.cfg.folders[0]) == L"zoom" &&
+              !IsFixedWindowMode(r.cfg.settings, r.cfg.folders[0]));
+    Check(L"S2 单文件夹 windowMode 空串继承全局 fixed",
+          r.cfg.folders.size() == 2 && r.cfg.folders[1].windowMode.empty() &&
+              EffectiveWindowMode(r.cfg.settings, r.cfg.folders[1]) == L"fixed" &&
+              IsFixedWindowMode(r.cfg.settings, r.cfg.folders[1]));
     Check(L"S2 写出的文件是 schema 3 + settings + folders", [&] {
       std::string bytes;
       if (!ReadAllBytes(cfgPath, &bytes)) return false;
@@ -329,8 +344,9 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     const std::wstring token = L"B6ILLEGAL" + std::to_wstring(GetCurrentProcessId());
     const std::string json =
         "{\"schema\":2,\"settings\":{\"theme\":\"" + Utf8(token) +
-        "\",\"glassStrength\":5,\"expand\":\"up\",\"grid\":\"9x9\",\"hotkey\":\"Space\","
-        "\"collapseAfterLaunch\":\"yes\",\"coexistWarn\":0},\"folders\":[]}";
+        "\",\"glassStrength\":5,\"expand\":\"up\",\"grid\":\"9x9\",\"windowMode\":\"floating\","
+        "\"hotkey\":\"Space\",\"collapseAfterLaunch\":\"yes\",\"coexistWarn\":0},"
+        "\"folders\":[{\"id\":\"g-01\",\"name\":\"A\",\"appearance\":{\"grid\":\"9x2\",\"windowMode\":\"bogus\"}}]}";
     Check(L"S3 夹具写盘", WriteTextFile(cfgPath, json));
     ConfigStore s;
     s.path = cfgPath;
@@ -342,6 +358,13 @@ int RunTestConfig(const std::wstring& outDir, bool injectBreak) {
     Check(L"S3 glassStrength 越界回落 0.5", s.cfg.settings.glassStrength == 0.5);
     Check(L"D60 旧配置里的 settings.expand 被忽略（并记日志）", LogContains(L"settings.expand 已按 D60 删除"));
     Check(L"S3 非法 grid 回落 3x3", s.cfg.settings.grid == L"3x3");
+    Check(L"S3 非法 appearance.grid 回落空串跟随全局",
+          !s.cfg.folders.empty() && s.cfg.folders[0].grid.empty());
+    Check(L"S3 非法 settings.windowMode 回落 zoom", s.cfg.settings.windowMode == L"zoom",
+          s.cfg.settings.windowMode);
+    Check(L"S3 非法 appearance.windowMode 回落空串跟随全局",
+          !s.cfg.folders.empty() && s.cfg.folders[0].windowMode.empty() &&
+              EffectiveWindowMode(s.cfg.settings, s.cfg.folders[0]) == L"zoom");
     Check(L"S3 非法 hotkey 回落默认", s.cfg.settings.hotkey == kDefaultHotkey, s.cfg.settings.hotkey);
     Check(L"S3 类型错误 collapseAfterLaunch 回落 false", !s.cfg.settings.collapseAfterLaunch);
     Check(L"S3 类型错误 coexistWarn 回落 true", s.cfg.settings.coexistWarn);
@@ -703,13 +726,30 @@ void TestMenus() {
     Check(L"KI-039 托盘项序[" + std::to_wstring(i) + L"]", tray[i] == wantTray[i], tray[i]);
   }
 
-  // 面板 7 项（设计-v6 §3 冻结清单）
+  // 面板 8 项（含固定/缩放模式切换项）
   const auto& panel = FolderWindow::PanelMenuLabels();
-  Check(L"KI-039 面板项数 = 7", panel.size() == 7, L"n=" + std::to_wstring(panel.size()));
-  const wchar_t* wantPanel[] = {L"展开/收起", L"新建程序文件夹", L"重命名", L"排序方式",
-                                L"打开数据文件夹", L"设置", L"退出"};
-  for (size_t i = 0; i < panel.size() && i < 7; ++i) {
+  Check(L"KI-039 面板项数 = 8", panel.size() == 8, L"n=" + std::to_wstring(panel.size()));
+  const wchar_t* wantPanel[] = {L"展开/收起", L"切换为固定模式", L"新建程序文件夹", L"重命名",
+                                L"排序方式", L"打开数据文件夹", L"设置", L"退出"};
+  for (size_t i = 0; i < panel.size() && i < 8; ++i) {
     Check(L"KI-039 面板项序[" + std::to_wstring(i) + L"]", panel[i] == wantPanel[i], panel[i]);
+  }
+  {
+    FolderWindow mw;
+    const auto zoomLabels = mw.PanelMenuLabelsForState();
+    mw.SetFixedMode(true, true);
+    const auto fixedLabels = mw.PanelMenuLabelsForState();
+    mw.SetFixedMode(false, true);
+    const auto backLabels = mw.PanelMenuLabelsForState();
+    Check(L"固定模式菜单动态文案随状态切换",
+          zoomLabels.size() == 8 && zoomLabels[1] == L"切换为固定模式" &&
+              fixedLabels.size() == 8 && fixedLabels[1] == L"切换为缩放模式" &&
+              backLabels.size() == 8 && backLabels[1] == L"切换为固定模式");
+    int hookedId = FolderWindow::kPanelMenuNone;
+    mw.SetPanelMenuHook([&hookedId](int id) { hookedId = id; });
+    Check(L"固定模式菜单项派发到 panelMenu 钩子",
+          mw.InvokePanelMenuItem(FolderWindow::kPanelMenuToggleFixedMode) &&
+              hookedId == FolderWindow::kPanelMenuToggleFixedMode);
   }
 
   // 条目菜单仍是 6 项（B5 冻结清单，别被 B6 改动波及）

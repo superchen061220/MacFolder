@@ -131,7 +131,8 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   {
     POINT want{x, y};
     const RECT wk = mf::WorkAreaForPoint(want);
-    const POINT c = SnapThenClamp(want, iconPx0, wk);
+    const POINT c = fixedMode_ ? ClampAnchorToWorkArea(want, iconPx0, wk)
+                               : SnapThenClamp(want, iconPx0, wk);
     x = c.x;
     y = c.y;
   }
@@ -233,6 +234,14 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   //     （WM_MOUSEMOVE 里 ClientToScreen + SetWindowPos）用的是屏幕坐标 ——
   //     单屏等价，多显示器（主屏不在虚拟桌面最左）会整体错位。
 
+  lastPos_.x = x;
+  lastPos_.y = y;
+  hasLastPos_ = true;
+  if (fixedMode_) {
+    expanded_ = true;
+    if (desktopSvc_) desktopSvc_->SetExpanded(true);
+  }
+
   ApplyDpiForWindow();
 
   // B1 复检教训（务必保留）：首绘必须在 Create() 内完成，不能只依赖 WM_APP+10 ——
@@ -240,15 +249,23 @@ bool FolderWindow::Create(HINSTANCE hInst, int x, int y) {
   ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
   RelayoutAndRedraw();
 
-  lastPos_.x = x;
-  lastPos_.y = y;
-  hasLastPos_ = true;
+  if (fixedMode_) {
+    RECT travel = layout_.widget;
+    travel.left = (std::min)(travel.left, layout_.panel.left);
+    travel.top = (std::min)(travel.top, layout_.panel.top);
+    travel.right = (std::max)(travel.right, layout_.panel.right);
+    travel.bottom = (std::max)(travel.bottom, layout_.panel.bottom);
+    StopBackdropCapture();
+    StartBackdropCapture(travel);
+    StartProcessPolling();
+  }
 
   mf::Log::Info(std::wstring(L"FolderWindow: 已创建 ") + std::to_wstring(px) + L"px @ dpi=" +
                 std::to_wstring(dpi_) + L" pos=(" + std::to_wstring(x) + L"," + std::to_wstring(y) +
                 L") blockFromRegistry=" + (blockFromRegistry_ ? L"1" : L"0") +
                 L" label=\"" + label_ + L"\"" +
-                L" expanded=" + (expanded_ ? L"1" : L"0"));
+                L" expanded=" + (expanded_ ? L"1" : L"0") +
+                L" fixed=" + (fixedMode_ ? L"1" : L"0"));
   return true;
 }
 
@@ -303,16 +320,61 @@ void FolderWindow::Destroy() {
   renderer_.Shutdown();
 }
 
-void FolderWindow::SetGrid(GridSpec g) {
-  // 只支持设计 §3 的三档（3×3/4×4/5×4）；非法值回落到默认，不静默接受
-  if ((g.cols == 3 && g.rows == 3) || (g.cols == 4 && g.rows == 4) ||
-      (g.cols == 5 && g.rows == 4)) {
-    grid_ = g;
+void FolderWindow::SetGrid(GridSpec g, bool animate) {
+  if (IsValidGrid(g)) {
+    // 合法自定义或预设网格（cols ∈ [2,8], rows ∈ [1,6]）
   } else {
     Log::Warn(L"FolderWindow: 不支持的网格 " + std::to_wstring(g.cols) + L"x" +
               std::to_wstring(g.rows) + L"，回落到 3x3");
-    grid_ = GridSpec{3, 3};
+    g = GridSpec{3, 3};
   }
+  if (g.cols == grid_.cols && g.rows == grid_.rows) return;
+
+  const bool shouldAnim = animate && hwnd_ && expanded_ && anim_.animationsEnabled() &&
+                          !(anim_.running() &&
+                            (anim_.kind() == AnimKind::Expand || anim_.kind() == AnimKind::Collapse));
+  if (shouldAnim) {
+    RECT prevRect = layout_.panel;
+    if (anim_.running() && anim_.kind() == AnimKind::Resize) {
+      prevRect = GrowRect(anim_.progress(), resizeFromRect_, resizeToRect_);
+    } else if (prevRect.right <= prevRect.left || prevRect.bottom <= prevRect.top) {
+      prevRect = layout_.widget;
+    }
+    grid_ = g;
+    currentPage_ = 0;
+    hoverIndex_ = -1;
+    pressIndex_ = -1;
+    HideBubbles();
+    ClearPendingLaunch();
+    resizeFromRect_ = prevRect;
+    resizeToRect_ = prevRect;
+    anim_.Start(AnimKind::Resize);
+    // RelayoutAndRedraw 会在算完新 layout_ 后写入 resizeToRect_（若面板未变则自动 Stop 动画）
+    RelayoutAndRedraw();
+    if (anim_.running() && anim_.kind() == AnimKind::Resize) {
+      anim_.SetVisualRangePx(TravelPx());
+      const RECT canvas = AnimCanvas();
+      if (canvas.right > canvas.left && canvas.bottom > canvas.top) {
+        StopBackdropCapture();
+        StartBackdropCapture(canvas);
+      }
+      ResetFrameStats();
+      ResetFrameIntervalStats();
+      if (!PostMessageW(hwnd_, kAnimKickMsg, 0, 0)) {
+        Log::Warn(L"FolderWindow: Resize 点火消息投递失败，退回定时器节拍");
+      }
+      SetTimer(hwnd_, kAnimTimerId, kAnimTimerMs, nullptr);
+      Log::Info(L"FolderWindow: 网格容量 → " + FormatGridText(grid_) + L"（平滑过渡动画）");
+      return;
+    }
+    return;
+  }
+
+  if (anim_.running() && anim_.kind() == AnimKind::Resize) {
+    anim_.Stop();
+    if (hwnd_) KillTimer(hwnd_, kAnimTimerId);
+  }
+  grid_ = g;
   currentPage_ = 0;
   // 网格变了 ⇒ 面板尺寸/分页/格子全变，必须重排（与 SetItems 同理）
   RelayoutAndRedraw();
@@ -323,7 +385,7 @@ void FolderWindow::SetGrid(GridSpec g) {
 //   （实测首版就是这么坏掉的）：
 void FolderWindow::SyncCapture() {
   if (!hwnd_) return;
-  const bool want = drag_.active || (captureFallback_ && !contextMenuOpen_);
+  const bool want = drag_.active || idrag_.active || (captureFallback_ && !contextMenuOpen_);
   if (want && !captureHeld_) {
     SetCapture(hwnd_);
     captureHeld_ = true;

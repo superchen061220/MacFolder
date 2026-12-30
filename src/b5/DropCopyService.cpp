@@ -168,6 +168,15 @@ bool ApplyResults(const std::shared_ptr<CopySink>& sink, std::vector<Item>& item
       continue;
     }
     auto& it = items[(size_t)idx];
+    // 磁盘因真实冲突产生 `1-原名` 避让时，面板显示名仍保留源文件去后缀原名，不泄露内部编号
+    const std::wstring srcName = FileNameOf(it.sourcePath);
+    const std::wstring dstName = FileNameOf(r.path);
+    if (it.display.empty() && !srcName.empty() && _wcsicmp(srcName.c_str(), dstName.c_str()) != 0) {
+      std::wstring stem = srcName;
+      const size_t dot = stem.find_last_of(L'.');
+      if (dot != std::wstring::npos && dot > 0) stem.resize(dot);
+      it.display = std::move(stem);
+    }
     it.path = r.path;
     it.ownedCopy = IsUnderRoot(r.path, root);
     it.origin = it.ownedCopy ? ItemOrigin::OwnedCopy : ItemOrigin::External;

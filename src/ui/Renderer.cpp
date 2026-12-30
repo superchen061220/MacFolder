@@ -175,6 +175,7 @@ bool Renderer::RenderPass(const RenderInput& in, RenderSurface* surface) {
     //   放大（糊）。只在**字号档变化**时清（DPI 变才发生），不要改到"尺寸变化"处 ——
     //   那会每帧重解码 9 张 PNG（2026-10-20 实测：单帧 1.9ms→3.5ms、抖动门禁当场报红）。
     impl_->iconCache.clear();
+    impl_->iconBoundsCache.clear();
     impl_->iconFailRetryAt.clear();
   }
   if (!impl_->EnsureFormat(&impl_->nameFormat, L"Segoe UI Variable Text", kNameFontDip * scale,

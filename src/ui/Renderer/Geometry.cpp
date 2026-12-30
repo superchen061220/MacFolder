@@ -98,7 +98,9 @@ ComPtr<ID2D1PathGeometry> MakeSquirclePath(ID2D1Factory* factory, const D2D1_REC
   sink->SetFillMode(D2D1_FILL_MODE_WINDING);
 
   constexpr float kPi = 3.14159265358979323846f;
-  constexpr float kP = 0.5f;   // 超椭圆指数
+  // 与 GlassShader / Theme.h 使用同一超椭圆指数（默认 4.5），避免阴影或描边在四角切入玻璃本体。
+  const float power = theme::Geometry{}.squirclePower;
+  const float kP = (power > 2.001f) ? (2.0f / power) : 1.0f;
   constexpr int kN = 16;       // 每角采样段数
   auto pt = [&](float cx, float cy, float ang) {
     const float c = std::cos(ang), s = std::sin(ang);
@@ -160,18 +162,69 @@ bool IsCollapseOvershoot(const RenderInput& in) {
 void DrawOuterShadow(ID2D1RenderTarget* rt, ID2D1SolidColorBrush* brush,
                      const D2D1_RECT_F& base, float rx, float ry, float margin) {
   if (!rt || !brush || margin <= 0.0f || base.right <= base.left || base.bottom <= base.top) return;
-  const int kLayers = 14;
+
+  ComPtr<ID2D1Factory> factory;
+  rt->GetFactory(factory.GetAddressOf());
+  const float avgR = 0.5f * (rx + ry);
+  const bool useSquircle = (factory != nullptr && std::fabs(rx - ry) < 1.0f && avgR > 1.0f);
+
+  auto strokeRing = [&](float cLeft, float cTop, float cRight, float cBottom,
+                        float strokeW, float alpha) {
+    if (alpha <= 0.0005f || strokeW <= 0.05f) return;
+    const D2D1_RECT_F r = RectF(base.left - cLeft, base.top - cTop,
+                                base.right + cRight, base.bottom + cBottom);
+    // 半径增量按四边最小外扩量折减，确保 n=4.5 超椭圆 45° 角部描边内缘全程严格落在玻璃之外。
+    const float cMin = std::min({cLeft, cTop, cRight, cBottom});
+    const float rGrow = std::max(0.0f, cMin * 0.85f);
+    brush->SetColor(RgbaF(0.0f, 0.0f, 0.0f, alpha));
+    if (useSquircle) {
+      ComPtr<ID2D1PathGeometry> geo = MakeSquirclePath(factory.Get(), r, avgR + rGrow);
+      if (geo) {
+        rt->DrawGeometry(geo.Get(), brush, strokeW);
+        return;
+      }
+    }
+    const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, rx + rGrow, ry + rGrow);
+    rt->DrawRoundedRectangle(rr, brush, strokeW);
+  };
+
+  // ---- 苹果原生双层方向性超椭圆悬浮投影（所有层级统一使用与玻璃同源的超椭圆路径，绝不侵入四角）----
+  // 层 1：紧贴超椭圆外缘的精致接触阴影（底部略厚，严格位于玻璃轮廓之外）
+  const float contactSpan = std::min(margin * 0.22f, 2.2f);
+  if (contactSpan >= 0.4f) {
+    const float sw0 = contactSpan * 0.45f;
+    const float sw1 = contactSpan * 0.55f;
+    const float minC0 = 0.57f * sw0 + 0.40f;
+    const float maxC0 = std::max(minC0, margin - sw0 * 0.5f);
+    const float c0 = std::min(maxC0, minC0);
+    const float c0B = std::min(maxC0, c0 + sw0 * 0.20f);
+    strokeRing(c0, c0, c0, c0B, sw0, 0.115f);
+
+    const float minC1 = 0.57f * sw1 + 0.40f;
+    const float maxC1 = std::max(minC1, margin - sw1 * 0.5f);
+    const float c1Side = std::min(maxC1, std::max(minC1, c0 + sw0 * 0.5f + sw1 * 0.5f));
+    const float c1Top = std::min(maxC1, std::max(minC1, c0 + sw0 * 0.35f + sw1 * 0.5f));
+    const float c1Bot = std::min(maxC1, std::max(minC1, c0B + sw0 * 0.5f + sw1 * 0.65f));
+    strokeRing(c1Side, c1Top, c1Side, c1Bot, sw1, 0.068f);
+  }
+
+  // 层 2：向下偏向扩散的柔和环境投影（同样走超椭圆路径，彻底避免圆角矩形在四角切进超椭圆玻璃）
+  constexpr int kLayers = 12;
   const float step = margin / (float)kLayers;
-  const float baseAlpha = 0.13f;
+  constexpr float kAmbientAlpha = 0.095f;
+  const float minC = 0.57f * step + 0.45f;
+  const float maxBottom = std::max(minC, margin - step * 0.5f);
+  const float maxSide = std::max(minC, std::min(maxBottom, margin * 0.78f - step * 0.5f));
+  const float maxTop = std::max(minC, std::min(maxBottom, margin * 0.55f - step * 0.5f));
   for (int i = 0; i < kLayers; ++i) {
-    const float out = step * (float)(i + 1);
-    const float c = out - step * 0.5f;
-    const D2D1_ROUNDED_RECT rr =
-        D2D1::RoundedRect(RectF(base.left - c, base.top - c, base.right + c, base.bottom + c),
-                          rx + c, ry + c);
+    const float u = (kLayers > 1) ? ((float)i / (float)(kLayers - 1)) : 1.0f;
+    const float cBottom = minC + (maxBottom - minC) * u;
+    const float cSide = minC + (maxSide - minC) * u;
+    const float cTop = minC + (maxTop - minC) * u;
     const float t = (float)(i + 1) / (float)kLayers;
-    brush->SetColor(RgbaF(0.0f, 0.0f, 0.0f, baseAlpha * std::pow(1.0f - t, 2.2f)));
-    rt->DrawRoundedRectangle(rr, brush, step);
+    const float a = kAmbientAlpha * std::pow(1.0f - t, 2.35f);
+    if (a <= 0.0005f) continue;
+    strokeRing(cSide, cTop, cSide, cBottom, step, a);
   }
 }
 

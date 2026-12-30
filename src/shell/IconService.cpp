@@ -14,7 +14,10 @@
 #include <shlwapi.h>
 #include <wincodec.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <vector>
 
@@ -85,6 +88,118 @@ struct WicFactoryScope {
   ~WicFactoryScope() { if (f) f->Release(); }
 };
 
+// 清理 Windows 外壳对小分辨率图标（如仅内嵌 48×48 的应用）自动套上的半透明灰框，
+// 并对有效视觉占比过小（<80%）的图标按非透明包围盒居中裁剪归一化，避免网格内出现明显偏小图标。
+IWICBitmap* NormalizeIconBitmapIfNeeded(IWICImagingFactory* factory, IWICBitmapSource* src,
+                                        int w, int h, int* outW, int* outH) {
+  if (!factory || !src || w < 16 || h < 16 || w > kMaxImageDim || h > kMaxImageDim) return nullptr;
+  IWICFormatConverter* conv = nullptr;
+  if (FAILED(factory->CreateFormatConverter(&conv)) || !conv) return nullptr;
+  const HRESULT hConv = conv->Initialize(src, GUID_WICPixelFormat32bppBGRA,
+                                         WICBitmapDitherTypeNone, nullptr, 0.0,
+                                         WICBitmapPaletteTypeCustom);
+  if (FAILED(hConv)) {
+    conv->Release();
+    return nullptr;
+  }
+  const UINT stride = (UINT)w * 4u;
+  std::vector<BYTE> px((size_t)stride * (size_t)h, 0);
+  const HRESULT hCopy = conv->CopyPixels(nullptr, stride, (UINT)px.size(), px.data());
+  conv->Release();
+  if (FAILED(hCopy)) return nullptr;
+
+  auto alphaAt = [&](int x, int y) -> BYTE {
+    return px[((size_t)y * (size_t)w + (size_t)x) * 4u + 3u];
+  };
+
+  const int minSide = (std::min)(w, h);
+  const int borderPx = std::clamp(minSide / 24, 2, 6);
+  const int moat = borderPx + (std::max)(2, minSide / 30);
+
+  // ① 检测 Windows Shell 传统小图标半透明外框：
+  //    外沿 borderPx 环带最大 alpha < 120（非满幅不透明图标），且内侧 moat 矩形周界全透明（A <= 12）
+  bool strippedLegacyFrame = false;
+  if (moat * 2 + 8 < minSide) {
+    BYTE maxBorderA = 0;
+    for (int y = 0; y < h; ++y) {
+      const bool yEdge = (y < borderPx || y >= h - borderPx);
+      for (int x = 0; x < w; ++x) {
+        if (!yEdge && x >= borderPx && x < w - borderPx) continue;
+        const BYTE a = alphaAt(x, y);
+        if (a > maxBorderA) maxBorderA = a;
+      }
+    }
+    if (maxBorderA > 0 && maxBorderA < 120) {
+      bool moatClear = true;
+      for (int x = moat; x < w - moat && moatClear; ++x) {
+        if (alphaAt(x, moat) > 12 || alphaAt(x, h - 1 - moat) > 12) moatClear = false;
+      }
+      for (int y = moat; y < h - moat && moatClear; ++y) {
+        if (alphaAt(moat, y) > 12 || alphaAt(w - 1 - moat, y) > 12) moatClear = false;
+      }
+      if (moatClear) {
+        for (int y = 0; y < h; ++y) {
+          for (int x = 0; x < w; ++x) {
+            if (x < moat || x >= w - moat || y < moat || y >= h - moat) {
+              BYTE* p = &px[((size_t)y * (size_t)w + (size_t)x) * 4u];
+              p[0] = p[1] = p[2] = p[3] = 0;
+            }
+          }
+        }
+        strippedLegacyFrame = true;
+      }
+    }
+  }
+
+  // ② 扫描真实非透明内容包围盒
+  int minX = w, minY = h, maxX = -1, maxY = -1;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      if (alphaAt(x, y) > 16) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return nullptr;
+  const int bw = maxX - minX + 1;
+  const int bh = maxY - minY + 1;
+  const int contentMax = (std::max)(bw, bh);
+  const int canvasMax = (std::max)(w, h);
+  if (contentMax < 8) return nullptr;
+
+  const double fill = (double)contentMax / (double)canvasMax;
+  if (!strippedLegacyFrame && fill >= 0.80) return nullptr;
+
+  // 留 ~4% 视觉呼吸边距（fill ≈ 0.92），让圆角/圆形图标与满幅图标视觉体量一致
+  int cropSpan = (int)std::lround((double)contentMax / 0.92);
+  if (cropSpan < contentMax) cropSpan = contentMax;
+  if (cropSpan > canvasMax) cropSpan = canvasMax;
+
+  const UINT dstStride = (UINT)cropSpan * 4u;
+  std::vector<BYTE> cropped((size_t)dstStride * (size_t)cropSpan, 0);
+  const int offX = (cropSpan - bw) / 2;
+  const int offY = (cropSpan - bh) / 2;
+  for (int y = 0; y < bh; ++y) {
+    const BYTE* srcRow = &px[((size_t)(minY + y) * (size_t)w + (size_t)minX) * 4u];
+    BYTE* dstRow = &cropped[((size_t)(offY + y) * (size_t)cropSpan + (size_t)offX) * 4u];
+    std::memcpy(dstRow, srcRow, (size_t)bw * 4u);
+  }
+
+  IWICBitmap* normBmp = nullptr;
+  if (FAILED(factory->CreateBitmapFromMemory((UINT)cropSpan, (UINT)cropSpan,
+                                             GUID_WICPixelFormat32bppBGRA, dstStride,
+                                             (UINT)cropped.size(), cropped.data(), &normBmp)) ||
+      !normBmp) {
+    return nullptr;
+  }
+  *outW = cropSpan;
+  *outH = cropSpan;
+  return normBmp;
+}
+
 bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, int maxDim, const std::wstring& pngPath) {
   if (w > kMaxImageDim || h > kMaxImageDim || w <= 0 || h <= 0) {
     Log::Error(L"SaveHbitmapAsPng: 尺寸越界（红线④）: " + std::to_wstring(w) + L"x" + std::to_wstring(h));
@@ -96,15 +211,24 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, int maxDim, const std::wstring
   if (FAILED(wic.f->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUseAlpha, &bmp)) || !bmp)
     return false;
 
-  // ---- A4 / KI-198（2026-10-28）：**落盘前按请求尺寸缩小** ----
+  // 若是外壳套了灰框的小图标或有效内容过小，先剥框并按内容包围盒居中裁剪，再高质量缩放到目标尺寸
+  int normW = w, normH = h;
+  IWICBitmap* normBmp = NormalizeIconBitmapIfNeeded(wic.f, bmp, w, h, &normW, &normH);
+  IWICBitmapSource* baseSrc = normBmp ? static_cast<IWICBitmapSource*>(normBmp)
+                                      : static_cast<IWICBitmapSource*>(bmp);
+  if (normBmp) {
+    w = normW;
+    h = normH;
+  }
+
+  // ---- A4 / KI-198（2026-10-28）：**落盘前按请求尺寸缩放** ----
   //   背景：外壳的 `GetImage` 经常无视请求尺寸、直接给 256×256（jumbo 图标），
-  //   于是磁盘上堆的是 256² 的 PNG，而画面上永远只用 `dim`（48 DIP × 2 ≈ 96–120px）
-  //   ⇒ 解码、文件缓存、D2D 位图三处都白付 4~5 倍代价（实测 3 文件夹 × 30 项超预算）。
-  //   为什么缩在"写盘"这一层：缓存键里已有尺寸，缩完仍然只缓存一份；渲染侧的
-  //   `iconCache` 只在同一次运行里按绘制尺寸再缩，两层互不依赖。
-  IWICBitmapSource* writeSrc = bmp;
+  //   而裁剪归一化后的小图标（如 60×60）也需要按高质量插值放大回目标 dim，保持视觉一致。
+  IWICBitmapSource* writeSrc = baseSrc;
   IWICBitmapScaler* scaler = nullptr;
-  if (maxDim > 0 && (w > maxDim || h > maxDim)) {
+  const bool needScale = maxDim > 0 && ((w > maxDim || h > maxDim) ||
+                                        (normBmp != nullptr && (w != maxDim || h != maxDim)));
+  if (needScale) {
     int tw = w, th = h;
     if (w >= h) {
       tw = maxDim;
@@ -115,8 +239,11 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, int maxDim, const std::wstring
     }
     if (tw < 1) tw = 1;
     if (th < 1) th = 1;
+    const WICBitmapInterpolationMode mode =
+        (tw > w || th > h) ? WICBitmapInterpolationModeHighQualityCubic
+                           : WICBitmapInterpolationModeFant;
     if (SUCCEEDED(wic.f->CreateBitmapScaler(&scaler)) && scaler &&
-        SUCCEEDED(scaler->Initialize(bmp, (UINT)tw, (UINT)th, WICBitmapInterpolationModeFant))) {
+        SUCCEEDED(scaler->Initialize(baseSrc, (UINT)tw, (UINT)th, mode))) {
       writeSrc = scaler;
       w = tw;
       h = th;
@@ -150,6 +277,7 @@ bool SaveHbitmapAsPng(HBITMAP hbmp, int w, int h, int maxDim, const std::wstring
   if (enc) enc->Release();
   if (stream) stream->Release();
   if (scaler) scaler->Release();
+  if (normBmp) normBmp->Release();
   bmp->Release();
   if (ok) {
     ok = MoveFileExW(tmpPath.c_str(), pngPath.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
@@ -178,7 +306,7 @@ IconService::~IconService() = default;
 std::wstring IconService::CacheKey(const std::wstring& path, int dim, long long srcMtime, long long srcSize,
                                   long long lnkTargetMtime) {
   return Sha1Lite(path + L"|" + std::to_wstring(dim) + L"|" + std::to_wstring(srcMtime) + L"|" +
-                  std::to_wstring(srcSize) + L"|" + std::to_wstring(lnkTargetMtime));
+                  std::to_wstring(srcSize) + L"|" + std::to_wstring(lnkTargetMtime) + L"|v2");
 }
 
 #ifdef MF_WITH_PROBES

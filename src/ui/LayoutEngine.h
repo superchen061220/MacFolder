@@ -24,8 +24,20 @@ struct GridSpec {
   int rows = 3;
 };
 
-// B6：设置里的网格容量文本（"3x3" / "4x4" / "5x4"）→ GridSpec。
-//   配置侧已按 §7.1.1 白名单校验过；这里再兜一层（手改配置/夹具直接喂字符串）。
+inline constexpr int kMinGridCols = 2;
+inline constexpr int kMaxGridCols = 8;
+inline constexpr int kMinGridRows = 1;
+inline constexpr int kMaxGridRows = 6;
+inline constexpr int kMaxCellsPerPage = kMaxGridCols * kMaxGridRows;  // 48
+
+// 网格合法性校验、规范化与格式化（产品与配置共用唯一真源）：
+//   合法范围：cols ∈ [2, 8]，rows ∈ [1, 6]（单页最多 48 格）。
+bool IsValidGrid(GridSpec g);
+std::wstring FormatGridText(GridSpec g);
+bool TryParseGridText(const std::wstring& text, GridSpec* out);
+std::wstring NormalizeGridText(const std::wstring& text, bool allowEmpty);
+
+// 设置里的网格容量文本（预设 "3x3"/"4x4"/"5x4" 或自定义 "CxR"）→ GridSpec。
 //   非法值返回 fallback 并记日志 —— 不静默当 3×3（否则"设置没生效"无从追查）。
 GridSpec GridFromText(const std::wstring& text, GridSpec fallback = GridSpec{});
 
@@ -128,8 +140,8 @@ struct LayoutResult {
   int page = 0;             // 已按 pageCount 收窄
   int itemsOnPage = 0;
 
-  // 当前页格子（物理像素）；最多 5×4 = 20
-  RECT cells[20]{};
+  // 当前页格子（物理像素）；最多 8×6 = 48
+  RECT cells[kMaxCellsPerPage]{};
   int cellCount = 0;
 
   // 分页圆点（仅 pageCount > 1 时有意义）

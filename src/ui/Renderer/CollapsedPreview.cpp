@@ -296,77 +296,7 @@ void Renderer::PaintPass::DrawCollapsed() {
   // 内容（3×3 微预览 + 标签）用 contentXf：Fill 时 == fillXf（与改动前逐字节一致），
   //   Contain/Cover 时是等比+居中的变换（KI-128）。
   rt->SetTransform(hasFill ? contentXf : fillXf);
-  const float tileH = (float)(iconRect.bottom - iconRect.top);
-  const float micro = tileWpx / 4.0f;
-  const float mgap = tileWpx / 24.0f;
-  const float mpad = tileWpx / 12.0f;
-  const int n = (int)in.items.size();
-  // ---- KI-266（2026-10-30）：0 条目的收起态**必须**有内容 --------------------
-  //   实测（桌面实拍 B1-shot-01-collapsed.png）：新建的空文件夹在桌面上是一块**空玻璃**
-  //   —— 没有图标、没有九宫格，颜色还随壁纸走（深壁纸=黑块 / 浅壁纸=白块），
-  //   用户第一眼认不出这是什么；而"新建文件夹"天然是空的，这是最常见的首次体验。
-  //   处置：画 9 个空位，几何与下面的真实微预览**完全同一套**（micro/mgap/mpad），
-  //   占位样式也沿用 GetIcon 失败时的那个（0.14 白 + 4 DIP 圆角），不新造视觉语言。
-  if (n == 0) {
-    for (int i = 0; i < 9; ++i) {
-      const int col = i % 3, row = i / 3;
-      const float mx = (float)(iconRect.left - origin.left) + mpad + col * (micro + mgap);
-      const float my = (float)(iconRect.top - origin.top) +
-                       (tileH - (3.0f * micro + 2.0f * mgap)) / 2.0f + row * (micro + mgap);
-      // 0.22 而不是图标兜底的 0.14：实拍（深色壁纸 + 深色玻璃）下 0.14 几乎看不见
-      //   —— 兜底方块上面通常还压着图标/文字，空位则是**唯一的**内容，必须自成形状。
-      brush->SetColor(Rgba(255, 255, 255, 0.22f));
-      rt->FillRoundedRectangle(
-          D2D1::RoundedRect(RectF(mx, my, mx + micro, my + micro), 4.0f * scale, 4.0f * scale),
-          brush.Get());
-      ++owner.impl_->emptySlotDraws;   // KI-266：接线层证据（本帧真画了几个）
-    }
-  }
-  const int previewCount = n > 9 ? 8 : n;
-  const float gridTop = (float)(iconRect.top - origin.top) +
-                        (tileH - (3.0f * micro + 2.0f * mgap)) / 2.0f;
-  for (int i = 0; i < previewCount; ++i) {
-    const int col = i % 3, row = i / 3;
-    const float mx = (float)(iconRect.left - origin.left) + mpad + col * (micro + mgap);
-    // 纵向居中：格口横纵不等时（本机 95×128），微预览在块内垂直居中而不是顶置
-    const float my = gridTop + row * (micro + mgap);
-    ComPtr<ID2D1Bitmap> bmp = GetIcon(in.items[(size_t)i].iconPng);
-    if (bmp) {
-      rt->DrawBitmap(bmp.Get(), RectF(mx, my, mx + micro, my + micro), 1.0f,
-                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-    } else {
-      brush->SetColor(Rgba(255, 255, 255, 0.14f));
-      rt->FillRoundedRectangle(
-          D2D1::RoundedRect(RectF(mx, my, mx + micro, my + micro), 4.0f * scale, 4.0f * scale),
-          brush.Get());
-    }
-  }
-  // `9+` 角标（设计-v4 §3：第 10 项起显示；空/少量项不显示）
-  if (n > 9) {
-    const float offset = 2.0f * (micro + mgap) + micro * 0.5f;
-    const float bx = (float)(iconRect.left - origin.left) + mpad + offset;
-    const float by = gridTop + offset;
-    const float br = 9.0f * scale;
-    const float fit = (std::min)(1.0f, micro / (2.0f * br + 1.0f));
-    const auto tileTransform = hasFill ? contentXf : fillXf;
-    rt->SetTransform(D2D1::Matrix3x2F::Scale(fit, fit, D2D1::Point2F(bx, by)) * tileTransform);
-    // ---- D66（2026-10-22）：角标底盘改为**高不透明白** ----
-    //   块从"深色瓦片"变成"亮玻璃"之后，原来的 0.34 白盘在亮玻璃上几乎看不见
-    //   （--test-render 当场抓到：角标区 109 vs 对照区 101，只差 8 灰阶，正好卡在阈值上）。
-    //   设计语言不变（白盘 + 深字），但把底盘加到 0.92、并补一圈极淡暗边 ——
-    //   这样在"浅色玻璃"与"深色壁纸"两种底上都有明确边界。
-    const D2D1_ELLIPSE badge = D2D1::Ellipse(D2D1::Point2F(bx, by), br, br);
-    brush->SetColor(Rgba(255, 255, 255, 0.92f));
-    rt->FillEllipse(badge, brush.Get());
-    brush->SetColor(Rgba(0, 0, 0, 0.16f));
-    rt->DrawEllipse(badge, brush.Get(), 1.0f);
-    brush->SetColor(Rgba(0x1C, 0x1C, 0x1E, 1.0f));
-    const wchar_t* t = L"9+";
-    rt->DrawText(t, 2, owner.impl_->badgeFormat.Get(),
-                 RectF(bx - br, by - br + 0.5f * scale, bx + br, by + br + 0.5f * scale),
-                 brush.Get());
-    rt->SetTransform(tileTransform);
-  }
+  DrawCollapsedPreviewContent(iconRect, 1.0f, true);
 
   // ---- B7b-4a（2026-10-28）：收起态的**外投影** ----
   //   必须画在标签**之前**：投影是"盖在外面的暗色"，若画在标签之后会把白色标签字压暗
@@ -398,14 +328,19 @@ void Renderer::PaintPass::DrawCollapsed() {
     // 借用缓存里的 layout（不接管所有权：缓存自己持有，本函数只在本帧读它）
     IDWriteTextLayout* labelLayout = owner.CachedNameLayout(in.label, 1, lw, lh, 0.0f);
     const bool haveLayout = (labelLayout != nullptr);
-    // 1px 深色投影（offset 1px×scale）——与桌面标签同思路
-    brush->SetColor(Rgba(0, 0, 0, 0.85f));
-    const float o = 1.0f * scale;
+    // 柔和下坠阴影 + 极淡水平柔晕（浅壁纸自然不发硬，深壁纸清晰锐利）
+    const float o = 0.65f * scale;
+    const float dropY = 1.0f * scale;
     if (haveLayout) {
-      rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), labelLayout, brush.Get());
+      brush->SetColor(Rgba(0, 0, 0, 0.24f));
+      rt->DrawTextLayout(D2D1::Point2F(lx - o, ly), labelLayout, brush.Get());
+      rt->DrawTextLayout(D2D1::Point2F(lx + o, ly), labelLayout, brush.Get());
+      brush->SetColor(Rgba(0, 0, 0, 0.56f));
+      rt->DrawTextLayout(D2D1::Point2F(lx, ly + dropY), labelLayout, brush.Get());
     } else {
+      brush->SetColor(Rgba(0, 0, 0, 0.56f));
       rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), owner.impl_->labelFormat.Get(),
-                   RectF(lx - o, ly - o, lx + lw + o, ly + lh + o), brush.Get());
+                   RectF(lx, ly + dropY, lx + lw, ly + lh + dropY), brush.Get());
     }
     // 主字（白，不透明）
     brush->SetColor(Rgba(255, 255, 255, 1.0f));
@@ -415,6 +350,122 @@ void Renderer::PaintPass::DrawCollapsed() {
       rt->DrawText(in.label.c_str(), (UINT32)in.label.size(), owner.impl_->labelFormat.Get(),
                    RectF(lx, ly, lx + lw, ly + lh), brush.Get());
     }
+  }
+}
+
+float Renderer::PaintPass::SmoothStep(float edge0, float edge1, float x) {
+  if (edge1 <= edge0) return (x >= edge1) ? 1.0f : 0.0f;
+  const float u = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+  return u * u * (3.0f - 2.0f * u);
+}
+
+bool Renderer::PaintPass::ComputeNormalizedIconSrcRect(const std::wstring& iconPng,
+                                                       ID2D1Bitmap* bmp, float blend,
+                                                       D2D1_RECT_F* outSrc) {
+  if (!bmp || !outSrc || blend <= 0.001f) return false;
+  const D2D1_SIZE_F bmpSz = bmp->GetSize();
+  if (bmpSz.width <= 1.0f || bmpSz.height <= 1.0f) return false;
+  const auto bIt = owner.impl_->iconBoundsCache.find(iconPng);
+  if (bIt == owner.impl_->iconBoundsCache.end()) return false;
+  const D2D1_RECT_F& nb = bIt->second;
+  const float bw = nb.right - nb.left;
+  const float bh = nb.bottom - nb.top;
+  const float maxDim = (std::max)(bw, bh);
+  if (maxDim <= 0.08f || maxDim >= 0.88f) return false;
+  const float normScale = (std::min)(1.35f, 0.88f / maxDim);
+  const float halfSpan = 0.5f / normScale;
+  const float cx = std::clamp(0.5f * (nb.left + nb.right), halfSpan, 1.0f - halfSpan);
+  const float cy = std::clamp(0.5f * (nb.top + nb.bottom), halfSpan, 1.0f - halfSpan);
+  const float nl = (cx - halfSpan) * bmpSz.width;
+  const float nt = (cy - halfSpan) * bmpSz.height;
+  const float nr = (cx + halfSpan) * bmpSz.width;
+  const float nb2 = (cy + halfSpan) * bmpSz.height;
+  const float b = std::clamp(blend, 0.0f, 1.0f);
+  *outSrc = D2D1::RectF(nl * b, nt * b, bmpSz.width + (nr - bmpSz.width) * b,
+                        bmpSz.height + (nb2 - bmpSz.height) * b);
+  return true;
+}
+
+void Renderer::PaintPass::DrawOverflowBadge(float cx, float cy, float micro, float alpha) {
+  if (alpha <= 0.005f || micro <= 1.0f) return;
+  const float a = std::clamp(alpha, 0.0f, 1.0f);
+  const float br = 9.0f * scale;
+  const float fit = (std::min)(1.0f, micro / (2.0f * br + 1.0f));
+  D2D1::Matrix3x2F savedXf{};
+  rt->GetTransform(&savedXf);
+  rt->SetTransform(D2D1::Matrix3x2F::Scale(fit, fit, D2D1::Point2F(cx, cy)) * savedXf);
+  // 2026-12-29：轻盈苹果风半透明磨砂微胶囊（保持亮底高辨识度，去生硬黑框）
+  const D2D1_ROUNDED_RECT badge =
+      D2D1::RoundedRect(RectF(cx - br, cy - br, cx + br, cy + br), br * 0.72f, br * 0.72f);
+  brush->SetColor(Rgba(255, 255, 255, 0.88f * a));
+  rt->FillRoundedRectangle(badge, brush.Get());
+  brush->SetColor(Rgba(255, 255, 255, 0.55f * a));
+  rt->DrawRoundedRectangle(badge, brush.Get(), 0.75f);
+  brush->SetColor(Rgba(0x1C, 0x1C, 0x1E, 0.92f * a));
+  const wchar_t* t = L"9+";
+  rt->DrawText(t, 2, owner.impl_->badgeFormat.Get(),
+               RectF(cx - br, cy - br + 0.5f * scale, cx + br, cy + br + 0.5f * scale),
+               brush.Get());
+  rt->SetTransform(savedXf);
+}
+
+void Renderer::PaintPass::DrawCollapsedPreviewContent(const RECT& tileRect, float alpha,
+                                                      bool countEmptySlots) {
+  if (alpha <= 0.005f) return;
+  const float a = std::clamp(alpha, 0.0f, 1.0f);
+  const float tileW = (float)(tileRect.right - tileRect.left);
+  const float tileH = (float)(tileRect.bottom - tileRect.top);
+  if (tileW <= 1.0f || tileH <= 1.0f) return;
+  const float micro = tileW / 4.0f;
+  const float mgap = tileW / 24.0f;
+  const float mpad = tileW / 12.0f;
+  const int n = (int)in.items.size();
+  const float gridTop =
+      (float)(tileRect.top - origin.top) + (tileH - (3.0f * micro + 2.0f * mgap)) / 2.0f;
+  // ---- KI-266（2026-10-30）：0 条目的收起态**必须**有内容 ----
+  if (n == 0) {
+    for (int i = 0; i < 9; ++i) {
+      const int col = i % 3, row = i / 3;
+      const float mx = (float)(tileRect.left - origin.left) + mpad + col * (micro + mgap);
+      const float my = gridTop + row * (micro + mgap);
+      brush->SetColor(Rgba(255, 255, 255, 0.22f * a));
+      rt->FillRoundedRectangle(
+          D2D1::RoundedRect(RectF(mx, my, mx + micro, my + micro), 4.0f * scale, 4.0f * scale),
+          brush.Get());
+      if (countEmptySlots) ++owner.impl_->emptySlotDraws;
+    }
+    return;
+  }
+  const int previewCount = n > 9 ? 8 : n;
+  for (int i = 0; i < previewCount; ++i) {
+    const int col = i % 3, row = i / 3;
+    const float mx = (float)(tileRect.left - origin.left) + mpad + col * (micro + mgap);
+    const float my = gridTop + row * (micro + mgap);
+    ComPtr<ID2D1Bitmap> bmp = GetIcon(in.items[(size_t)i].iconPng);
+    if (bmp) {
+      D2D1_RECT_F srcRect{};
+      const bool useSrc =
+          ComputeNormalizedIconSrcRect(in.items[(size_t)i].iconPng, bmp.Get(), 1.0f, &srcRect);
+      if (useSrc) {
+        rt->DrawBitmap(bmp.Get(), RectF(mx, my, mx + micro, my + micro), a,
+                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &srcRect);
+      } else {
+        rt->DrawBitmap(bmp.Get(), RectF(mx, my, mx + micro, my + micro), a,
+                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+      }
+    } else {
+      brush->SetColor(Rgba(255, 255, 255, 0.14f * a));
+      rt->FillRoundedRectangle(
+          D2D1::RoundedRect(RectF(mx, my, mx + micro, my + micro), 4.0f * scale, 4.0f * scale),
+          brush.Get());
+    }
+  }
+  // `9+` 角标（设计-v4 §3：第 10 项起显示；空/少量项不显示）
+  if (n > 9) {
+    const float offset = 2.0f * (micro + mgap) + micro * 0.5f;
+    const float bx = (float)(tileRect.left - origin.left) + mpad + offset;
+    const float by = gridTop + offset;
+    DrawOverflowBadge(bx, by, micro, a);
   }
 }
 

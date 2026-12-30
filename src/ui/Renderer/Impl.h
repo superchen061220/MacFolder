@@ -31,6 +31,8 @@ struct Renderer::Impl {
   ComPtr<IDWriteTextFormat> badgeFormat;
   ComPtr<IDWriteTextFormat> labelFormat;   // B4k：收起态标签（块下自定义名）
   std::unordered_map<std::wstring, ComPtr<ID2D1Bitmap>> iconCache;
+  // 2026-12-29：图标有效非透明像素归一化包围盒缓存（0..1，供收起态 3×3 视觉归一化）
+  std::unordered_map<std::wstring, D2D1_RECT_F> iconBoundsCache;
   // 2026-10-28（P0-2）：图标解码**失败**的负缓存。
   //   为什么必须有：`getIcon` 在条目绘制路径上每帧被调（形变期 + 收起态微预览 + 面板条目），
   //   失败时原先什么也不记 —— 于是一个坏/被占用的 PNG 会变成"每帧重新 WIC 解码 + 每帧一条
@@ -130,6 +132,7 @@ struct Renderer::Impl {
   // D77f（2026-10-27）：opacity / veil **必须进缓存键**，否则滑块改了贴图不重建 ⇒
   //   "接了线但没效果"（上一轮就是这样：三个缓存键都只看 strength/blur/seq）。
   float morphOpacity = -1.0f, morphVeil = -1.0f;
+  float morphLightShift = 0.0f;
   int plateW = 0;
   int plateH = 0;
   float plateRadiusPx = 0.0f;
@@ -137,6 +140,7 @@ struct Renderer::Impl {
   float plateBlur = -1.0f;      // D67：blur 也进缓存键（否则拖滑块贴图不更新）
   float plateOpacity = -1.0f;   // D77f：同上（不透明度滑块）
   float plateVeil = -1.0f;      // D77f：同上（白纱滑块）
+  float plateLightShift = 0.0f; // 2026-12-29：量化后的动态边缘光向偏移（度）
   uint32_t plateStamp = 0;
   uint64_t plateSeq = 0;      // 背板序号（精确失效判据，见 RenderInput::backdropSeq）
   RECT plateScreen{};

@@ -17,6 +17,92 @@ using namespace folder_detail;
 //   为什么用**命中表**而不是自己算格子：展开态的格子矩形只有 LayoutEngine 知道，
 //   而 `HitTestPart` 已经承担了「动画期只认当前玻璃」「圆角/面板口径」这些既有语义。
 //   自己再算一遍 = 两处必然分叉（KI-102 同族）。
+void FolderWindow::EnsureMicroAnim() {
+  if (!hwnd_ || !expanded_) return;
+  if (!microAnimActive_) {
+    microAnimActive_ = true;
+    microAnimLastMs_ = anim_.Now();
+    SetTimer(hwnd_, kMicroAnimTimerId, kMicroAnimMs, nullptr);
+  }
+}
+
+void FolderWindow::StopMicroAnim() {
+  if (microAnimActive_ && hwnd_) {
+    KillTimer(hwnd_, kMicroAnimTimerId);
+  }
+  microAnimActive_ = false;
+}
+
+void FolderWindow::StepMicroAnim() {
+  if (!hwnd_ || !expanded_ || drag_.active || idrag_.active) {
+    StopMicroAnim();
+    return;
+  }
+  const double now = anim_.Now();
+  const float dt = (float)std::clamp((now - microAnimLastMs_) * 0.001, 0.004, 0.033);
+  microAnimLastMs_ = now;
+
+  bool dirty = false;
+  // 1. 悬停渐入
+  const float hoverTarget = (hoverIndex_ >= 0) ? 1.0f : 0.0f;
+  if (std::fabs(hoverAlpha_ - hoverTarget) > 0.004f) {
+    const float k = 1.0f - std::exp(-dt * 24.0f);
+    hoverAlpha_ += (hoverTarget - hoverAlpha_) * k;
+    if (std::fabs(hoverAlpha_ - hoverTarget) <= 0.004f) hoverAlpha_ = hoverTarget;
+    dirty = true;
+  } else {
+    hoverAlpha_ = hoverTarget;
+  }
+
+  // 2. 按压轻缩 + 松手阻尼弹簧回弹
+  if (pressIndex_ >= 0) {
+    constexpr float kPressTarget = 0.94f;
+    pressAnimIndex_ = pressIndex_;
+    pressScaleVel_ = 0.0f;
+    if (std::fabs(pressScale_ - kPressTarget) > 0.002f) {
+      const float k = 1.0f - std::exp(-dt * 28.0f);
+      pressScale_ += (kPressTarget - pressScale_) * k;
+      if (std::fabs(pressScale_ - kPressTarget) <= 0.002f) pressScale_ = kPressTarget;
+      dirty = true;
+    } else {
+      pressScale_ = kPressTarget;
+    }
+  } else if (pressAnimIndex_ >= 0) {
+    const float acc = -520.0f * (pressScale_ - 1.0f) - 34.0f * pressScaleVel_;
+    pressScaleVel_ += acc * dt;
+    pressScale_ = std::clamp(pressScale_ + pressScaleVel_ * dt, 0.90f, 1.04f);
+    dirty = true;
+    if (std::fabs(pressScale_ - 1.0f) < 0.0025f && std::fabs(pressScaleVel_) < 0.015f) {
+      pressScale_ = 1.0f;
+      pressScaleVel_ = 0.0f;
+      pressAnimIndex_ = -1;
+    }
+  }
+
+  // 3. 克制的边缘随动镜面光向
+  if (std::fabs(lightShiftDeg_ - lightShiftTarget_) > 0.08f) {
+    const float k = 1.0f - std::exp(-dt * 12.0f);
+    lightShiftDeg_ += (lightShiftTarget_ - lightShiftDeg_) * k;
+    if (std::fabs(lightShiftDeg_ - lightShiftTarget_) <= 0.08f) {
+      lightShiftDeg_ = lightShiftTarget_;
+    }
+    dirty = true;
+  } else {
+    lightShiftDeg_ = lightShiftTarget_;
+  }
+
+  const bool settled =
+      (std::fabs(hoverAlpha_ - hoverTarget) <= 0.004f) &&
+      (pressIndex_ < 0 && pressAnimIndex_ < 0) &&
+      (std::fabs(lightShiftDeg_ - lightShiftTarget_) <= 0.08f);
+  if (settled) {
+    StopMicroAnim();
+  }
+  if (dirty && !anim_.running()) {
+    RelayoutAndRedraw();
+  }
+}
+
 void FolderWindow::UpdateHover(POINT clientPt) {
   if (!hwnd_ || !expanded_ || drag_.active || idrag_.active) {
     // B7b-3b：收起 / 拖动中不该留一个"待弹"的名称提示（否则它会在别的时候弹出来）
@@ -25,15 +111,35 @@ void FolderWindow::UpdateHover(POINT clientPt) {
   }
   POINT p = clientPt;
   ClientToScreen(hwnd_, &p);
-  int idx = -1;
-  const HitPart part = HitTestPart(p, &idx);
-  const int want = (part == HitPart::Cell) ? idx : -1;
-  if (want == hoverIndex_) return;
-  hoverIndex_ = want;
   if (!trackingLeave_) {
     // 只在"进入"时注册一次 TME_LEAVE：否则每帧一条，WM_MOUSELEAVE 会刷爆消息队列
     TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
     if (TrackMouseEvent(&tme)) trackingLeave_ = true;
+  }
+  // 随指针相对面板中心的位置微调边缘高光重心（液态玻璃连续流光 ±22°）
+  if (layout_.panel.right > layout_.panel.left && layout_.panel.bottom > layout_.panel.top) {
+    const float cx = 0.5f * (float)(layout_.panel.left + layout_.panel.right);
+    const float cy = 0.5f * (float)(layout_.panel.top + layout_.panel.bottom);
+    const float hw = std::max(1.0f, 0.5f * (float)(layout_.panel.right - layout_.panel.left));
+    const float hh = std::max(1.0f, 0.5f * (float)(layout_.panel.bottom - layout_.panel.top));
+    const float nx = std::clamp(((float)p.x - cx) / hw, -1.0f, 1.0f);
+    const float ny = std::clamp(((float)p.y - cy) / hh, -1.0f, 1.0f);
+    lightShiftTarget_ = std::clamp(nx * 18.0f - ny * 8.0f, -22.0f, 22.0f);
+    if (std::fabs(lightShiftTarget_ - lightShiftDeg_) > 0.15f) {
+      EnsureMicroAnim();
+    }
+  }
+  int idx = -1;
+  const HitPart part = HitTestPart(p, &idx);
+  const int want = (part == HitPart::Cell && IsPointInCellContent(idx, p)) ? idx : -1;
+  if (want == hoverIndex_) return;
+  const int prevHover = hoverIndex_;
+  hoverIndex_ = want;
+  if (want >= 0) {
+    hoverAlpha_ = (prevHover < 0) ? 0.55f : 0.45f;
+    EnsureMicroAnim();
+  } else {
+    hoverAlpha_ = 0.0f;
   }
   // ---- B7b-3b（2026-10-28）：名称提示随悬停走 ----
   //   已经弹出来的那一张先撤掉（换格了，位置/内容都变了）；反馈 toast 不归这里管。
@@ -48,7 +154,18 @@ void FolderWindow::UpdateHover(POINT clientPt) {
 }
 
 void FolderWindow::ClearHoverAndPress() {
-  if (hoverIndex_ < 0 && pressIndex_ < 0) return;
+  const bool hadMicro =
+      microAnimActive_ || pressAnimIndex_ >= 0 ||
+      std::fabs(pressScale_ - 1.0f) > 0.001f ||
+      std::fabs(lightShiftDeg_) > 0.05f || std::fabs(lightShiftTarget_) > 0.05f;
+  StopMicroAnim();
+  hoverAlpha_ = 0.0f;
+  pressAnimIndex_ = -1;
+  pressScale_ = 1.0f;
+  pressScaleVel_ = 0.0f;
+  lightShiftDeg_ = 0.0f;
+  lightShiftTarget_ = 0.0f;
+  if (hoverIndex_ < 0 && pressIndex_ < 0 && !hadMicro) return;
   hoverIndex_ = -1;
   pressIndex_ = -1;
   // B7b-3b：鼠标离开面板 ⇒ 撤掉名称提示（已弹出的那张也一起收）

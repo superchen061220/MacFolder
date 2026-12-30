@@ -208,6 +208,81 @@ void Cases::PagingAndHover() {
     gate.Check(L"B7b-2 悬停高光不许溢出到其它格（格外交差异 ≤2）", diffOutside <= 2,
           L"n=" + std::to_wstring(diffOutside));
 
+    // ---- 2026-12-29：苹果原生微交互（悬停渐入中间态 / 按压轻缩 / 分页点平滑淡入）----
+    {
+      RenderInput hoverMid = hover;
+      hoverMid.hoverAlpha = 0.45f;
+      RenderSurface shMid;
+      const bool okMid = okh && renderer.Render(hoverMid, &shMid);
+      long long diffMidIn = 0, diffMidOut = 0, diffMidVsFull = 0;
+      if (okMid && sp.w == shMid.w && sp.h == shMid.h) {
+        for (size_t i = 0; i + 3 < sp.bgra.size(); i += 4) {
+          const int px = (int)(i / 4) % sp.w + lay0.widget.left;
+          const int py = (int)(i / 4) / sp.w + lay0.widget.top;
+          const bool sameP = sp.bgra[i] == shMid.bgra[i] && sp.bgra[i + 1] == shMid.bgra[i + 1] &&
+                             sp.bgra[i + 2] == shMid.bgra[i + 2] && sp.bgra[i + 3] == shMid.bgra[i + 3];
+          const bool sameF = sh.bgra[i] == shMid.bgra[i] && sh.bgra[i + 1] == shMid.bgra[i + 1] &&
+                             sh.bgra[i + 2] == shMid.bgra[i + 2] && sh.bgra[i + 3] == shMid.bgra[i + 3];
+          if (!sameF) ++diffMidVsFull;
+          if (sameP) continue;
+          if (px >= c4.left - 1 && px <= c4.right + 1 && py >= c4.top - 1 && py <= c4.bottom + 1) {
+            ++diffMidIn;
+          } else {
+            ++diffMidOut;
+          }
+        }
+      }
+      gate.Check(L"悬停渐入：hoverAlpha=0.45 呈现中间态且不越格（in≥300, vsFull≥200, out≤2）",
+                 okMid && diffMidIn >= 300 && diffMidVsFull >= 200 && diffMidOut <= 2,
+                 L"in=" + std::to_wstring(diffMidIn) + L" vsFull=" + std::to_wstring(diffMidVsFull) +
+                     L" out=" + std::to_wstring(diffMidOut));
+
+      RenderInput pressScaled = build(lay0);
+      pressScaled.pressIndex = 4;
+      pressScaled.pressAnimIndex = 4;
+      pressScaled.pressScale = 0.94f;
+      RenderSurface sPress;
+      const bool okPr = okp && renderer.Render(pressScaled, &sPress);
+      long long diffPrIn = 0, diffPrOut = 0;
+      if (okPr && sp.w == sPress.w && sp.h == sPress.h) {
+        for (size_t i = 0; i + 3 < sp.bgra.size(); i += 4) {
+          const int px = (int)(i / 4) % sp.w + lay0.widget.left;
+          const int py = (int)(i / 4) / sp.w + lay0.widget.top;
+          const bool same = sp.bgra[i] == sPress.bgra[i] && sp.bgra[i + 1] == sPress.bgra[i + 1] &&
+                            sp.bgra[i + 2] == sPress.bgra[i + 2] && sp.bgra[i + 3] == sPress.bgra[i + 3];
+          if (same) continue;
+          if (px >= c4.left - 1 && px <= c4.right + 1 && py >= c4.top - 1 && py <= c4.bottom + 1) {
+            ++diffPrIn;
+          } else {
+            ++diffPrOut;
+          }
+        }
+      }
+      gate.Check(L"按压微缩：pressScale=0.94 格内清晰反馈且严格裁剪在格内（in≥500, out≤2）",
+                 okPr && diffPrIn >= 500 && diffPrOut <= 2,
+                 L"in=" + std::to_wstring(diffPrIn) + L" out=" + std::to_wstring(diffPrOut));
+
+      RenderInput dotFadeIn = build(lay0);
+      dotFadeIn.expandProgress = 0.85;
+      RenderSurface sDotMid;
+      const bool okDm = ok0 && renderer.Render(dotFadeIn, &sDotMid);
+      double lumMid = 0.0;
+      if (okDm) {
+        const int y0 = std::max(0, wantY - 8);
+        const int y1 = std::min(sDotMid.h, wantY + 8);
+        for (int y = y0; y < y1; ++y) {
+          for (int x = std::max(0, want0x - 8); x < std::min(sDotMid.w, want0x + 8); ++x) {
+            const uint8_t* p = sDotMid.Px(x, y);
+            const double l = 0.114 * p[0] + 0.587 * p[1] + 0.299 * p[2];
+            if (l > lumMid) lumMid = l;
+          }
+        }
+      }
+      gate.Check(L"分页点渐现：expandProgress=0.85 时已可见淡入（80 < lum < lastLum）",
+                 okDm && lumMid > 80.0 && lumMid < lastLum,
+                 L"lumMid=" + std::to_wstring((int)lumMid) + L" lumFull=" + std::to_wstring((int)lastLum));
+    }
+
     // ---- F7（B7b-3）：运行中指示点（深色档 #0a84ff）----
     //   只数"该格内接近 #0a84ff 的不透明像素"：0 个 = 没画；≥6 = 画了（4px 直径的圆约 12 像素）。
     RenderInput idle = build(lay0), run = build(lay0);

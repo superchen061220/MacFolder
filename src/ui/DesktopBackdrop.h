@@ -29,11 +29,14 @@
 namespace mf {
 
 struct DesktopBackdropResult {
-  std::vector<uint8_t> bgra;   // 不透明 BGRA8，尺寸 = w × h，stride = w*4
+  std::vector<uint8_t> bgra;       // 不透明 BGRA8，主模糊层，尺寸 = w × h，stride = w*4
   int w = 0;
   int h = 0;
-  RECT screenRect{};           // 这块像素在屏幕上的位置（物理像素）
-  std::wstring hostKind;       // 诊断用："Progman" / "WorkerW"
+  std::vector<uint8_t> sharpBgra;  // 可选：轻模糊透镜边缘层，尺寸 = sharpW × sharpH，与 screenRect 对齐
+  int sharpW = 0;
+  int sharpH = 0;
+  RECT screenRect{};               // 这块像素在屏幕上的位置（物理像素）
+  std::wstring hostKind;           // 诊断用："Progman" / "WorkerW"
 };
 
 // 找可用的桌面宿主窗口（Progman 优先，其次壁纸 WorkerW）。返回 nullptr = 找不到。

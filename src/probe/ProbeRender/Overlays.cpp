@@ -1,5 +1,6 @@
 #include "probe/ProbeRender/Cases.h"
 #include "probe/ProbeRender/Pixels.h"
+#include "ui/Theme.h"
 #include <algorithm>
 #include <cmath>
 
@@ -56,9 +57,18 @@ void Cases::Bubbles(const std::wstring& outDir) {
                                bs.AlphaAt(bs.w - 1, 0) == 0;
       gate.Check(L"气泡：圆角外逐像素透明", cornerClear,
             L"a00=" + std::to_wstring(bs.AlphaAt(0, 0)) + L" a11=" + std::to_wstring(bs.AlphaAt(1, 1)));
-      // ⑥ 底足够实（中心 alpha ≥ 200）：气泡要在任意壁纸上可读，不许"半透到看不见"
+      // ⑥ 底足够实且呈磨砂半透明玻璃质感（200 ≤ alpha ≤ 245），顶部迎光亮边强于底缘
       const int ca = bs.AlphaAt(bs.w / 2, bs.h / 2);
       gate.Check(L"气泡：中心底色足够实（alpha≥200）", ca >= 200, L"alpha=" + std::to_wstring(ca));
+      const int bgA = bs.AlphaAt(bs.w / 2, 3);
+      const uint8_t* topPx = bs.Px(bs.w / 2, 0);
+      const uint8_t* botPx = bs.Px(bs.w / 2, bs.h - 1);
+      const int topLum = (int)(0.114 * topPx[0] + 0.587 * topPx[1] + 0.299 * topPx[2]);
+      const int botLum = (int)(0.114 * botPx[0] + 0.587 * botPx[1] + 0.299 * botPx[2]);
+      gate.Check(L"气泡磨砂玻璃：顶部半透明（200≤A≤245）且顶缘高光亮于底缘",
+                 bgA >= 200 && bgA <= 245 && topLum > botLum,
+                 L"bgA=" + std::to_wstring(bgA) + L" topLum=" + std::to_wstring(topLum) +
+                     L" botLum=" + std::to_wstring(botLum));
       // ⑦ 文本真的画上了：中部行带里"接近白"的像素 ≥ 8（深色档 = 白字）
       int white = 0;
       for (int y = bs.h / 2 - 6; y <= bs.h / 2 + 6; ++y) {
@@ -160,6 +170,25 @@ void Cases::Shadow(const std::wstring& outDir) {
       }
       gate.Check(L"外投影：容器内逐像素不变（投影没压到玻璃上）", diffInside == 0,
             L"diff=" + std::to_wstring(diffInside));
+      // ③b 四角超椭圆本体内同样逐像素不变（防止圆角描边切进 n=4.5 超椭圆玻璃四角发暗）
+      int diffCorners = 0;
+      const int panelH = lay.panel.bottom - lay.panel.top;
+      const float rCorner = (float)Renderer::kPanelRadiusDip;
+      const float sqPow = theme::Geometry{}.squirclePower;
+      for (int y = 0; y < panelH; ++y) {
+        for (int x = 0; x < panelW; ++x) {
+          if (x >= rc && x < panelW - rc && y >= rc && y < panelH - rc) continue;
+          const float sdf =
+              theme::SquircleSdf((float)x + 0.5f, (float)y + 0.5f, (float)panelW, (float)panelH,
+                                 rCorner, sqPow);
+          if (sdf >= -1.5f) continue;
+          const uint8_t* a = s0.Px(px0 + x, py0 + y);
+          const uint8_t* b = s1.Px(px0 + x + m, py0 + y + m);
+          if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3]) ++diffCorners;
+        }
+      }
+      gate.Check(L"外投影：超椭圆四角玻璃内逐像素不变（投影不切入四角发暗）", diffCorners == 0,
+            L"diffCorners=" + std::to_wstring(diffCorners));
       // ④ 位图四角必须仍透明（投影不是一块实心底）
       gate.Check(L"外投影：画布四角仍完全透明",
             s1.AlphaAt(0, 0) == 0 && s1.AlphaAt(s1.w - 1, 0) == 0 && s1.AlphaAt(0, s1.h - 1) == 0,

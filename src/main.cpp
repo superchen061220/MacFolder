@@ -367,6 +367,10 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
 
   HINSTANCE hInst = GetModuleHandleW(nullptr);
   auto widget = std::make_unique<mf::FolderWindow>();
+  const bool isFixed = mf::IsFixedWindowMode(app->store.cfg.settings, *fc);
+  if (isFixed) {
+    widget->SetFixedMode(true, true);
+  }
   if (!widget->Create(hInst, x, y)) {
     mf::Log::Error(L"挂件窗口创建失败（文件夹 " + fc->id + L"）");
     return false;
@@ -441,6 +445,14 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   // 落盘钩子：**按索引**捕获（folders 扩容会让指针失效，索引不会）
   widget->SetPersistHook([app, index] { return FolderAt(app, index); },
                          [app] { return Persist(app, L"条目变更"); });
+  widget->SetPositionCommittedHook([app, index] {
+    if (mf::FolderConfig* f = FolderAt(app, index)) {
+      if (index < app->widgets.size() && app->widgets[index]) {
+        app->widgets[index]->SavePosition(f);
+        Persist(app, L"拖动位置变更");
+      }
+    }
+  });
   if (fc->hasItems) mf::b5::ToConfig(widget->model(), fc);   // canonical 化
 
   // 启动钩子（键盘 1-9 / Enter / 菜单共用）。B6：顺带消费 collapseAfterLaunch（D20）
@@ -456,7 +468,8 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
       mf::Log::Error(L"启动失败: " + it.path + L"  " + r.failureHint);
       return false;
     }
-    if (app->store.cfg.settings.collapseAfterLaunch && index < app->widgets.size()) {
+    if (app->store.cfg.settings.collapseAfterLaunch && index < app->widgets.size() &&
+        app->widgets[index] && !app->widgets[index]->fixedMode()) {
       app->widgets[index]->SetExpanded(false);
       mf::Log::Info(L"settings.collapseAfterLaunch=true → 启动成功后收起面板");
     }
@@ -466,13 +479,44 @@ bool CreateWidget(AppState* app, size_t index, int x, int y) {
   // 面板菜单钩子（B6）：需要配置/系统目录/退出 ⇒ 回到 main 处理
   widget->SetPanelMenuHook([app, index](int id) {
     switch (id) {
+      case mf::FolderWindow::kPanelMenuToggleFixedMode: {
+        mf::FolderConfig* f = FolderAt(app, index);
+        if (!f || index >= app->widgets.size() || !app->widgets[index]) break;
+        const bool curFixed = mf::IsFixedWindowMode(app->store.cfg.settings, *f);
+        const bool nextFixed = !curFixed;
+        const std::wstring prevOverride = f->windowMode;
+        const std::wstring prevGlobalMode = app->store.cfg.settings.windowMode;
+        const std::wstring prevLastMonitor = f->lastMonitor;
+        const auto prevPositions = f->positions;
+        app->widgets[index]->SavePosition(f);
+        f->windowMode = nextFixed ? L"fixed" : L"zoom";
+        // 单文件夹时顺带同步全局 windowMode，保证打开设置面板看到的状态与当前文件夹一致
+        if (app->store.cfg.folders.size() == 1) {
+          app->store.cfg.settings.windowMode = f->windowMode;
+        }
+        if (!Persist(app, L"切换窗口模式")) {
+          f->windowMode = prevOverride;
+          app->store.cfg.settings.windowMode = prevGlobalMode;
+          f->lastMonitor = prevLastMonitor;
+          f->positions = prevPositions;
+          mf::Log::Error(L"切换窗口模式失败：配置落盘未成功，已回滚");
+          if (app->tray.created()) {
+            app->tray.ShowBalloon(L"切换模式失败",
+                                  L"写入配置文件失败，已保持原窗口模式。");
+          }
+          break;
+        }
+        app->widgets[index]->SetFixedMode(nextFixed, false);
+        if (app->settings && app->settings->visible()) app->settings->RefreshTheme();
+        mf::Log::Info(std::wstring(L"文件夹 ") + f->id + L" 窗口模式 → " + f->windowMode);
+        break;
+      }
       case mf::FolderWindow::kPanelMenuNewFolder: {
         // 先落位置再建新文件夹（新窗口位置依赖当前窗口锚点）
         if (mf::FolderConfig* f = FolderAt(app, index)) app->widgets[index]->SavePosition(f);
         mf::FolderConfig nf;
         nf.id = mf::NextFolderId(app->store.cfg);
         nf.SetDisplayName(mf::NextFolderName(app->store.cfg));
-        nf.grid = app->store.cfg.settings.grid;   // D2：新建文件夹默认容量
         app->store.cfg.folders.push_back(std::move(nf));
         RECT r = app->widgets[index]->rect();
         if (!CreateWidget(app, app->store.cfg.folders.size() - 1, r.left + 80, r.top + 80)) {
@@ -580,7 +624,6 @@ void AddFolderFromUi(AppState* app) {
   mf::FolderConfig nf;
   nf.id = mf::NextFolderId(app->store.cfg);
   nf.SetDisplayName(mf::NextFolderName(app->store.cfg));
-  nf.grid = app->store.cfg.settings.grid;
   app->store.cfg.folders.push_back(std::move(nf));
 
   RECT base{100, 100, 0, 0};
@@ -687,9 +730,36 @@ bool ApplySettingsChange(AppState* app, mf::SettingField field) {
     app->tray.ShowBalloon(L"热键不可用", L"已保留原设置，请换一个组合键。");
     return false;
   }
+  // 网格容量与窗口模式在设置窗显式修改时同步到所有文件夹，并清除旧的单文件夹覆写；
+  //   落盘失败时一并回滚这些覆写，保证磁盘与内存一致。
+  std::vector<std::wstring> prevFolderGrids;
+  std::vector<std::wstring> prevFolderModes;
+  if (field == mf::SettingField::Grid) {
+    prevFolderGrids.reserve(app->store.cfg.folders.size());
+    for (auto& folder : app->store.cfg.folders) {
+      prevFolderGrids.push_back(folder.grid);
+      folder.grid.clear();
+    }
+  } else if (field == mf::SettingField::WindowMode) {
+    prevFolderModes.reserve(app->store.cfg.folders.size());
+    for (auto& folder : app->store.cfg.folders) {
+      prevFolderModes.push_back(folder.windowMode);
+      folder.windowMode.clear();
+    }
+  }
+
   const bool saved = Persist(app, (L"设置:" + what).c_str());
   if (!saved) {
     if (reserve) UnregisterHotKey(app->trayWnd, nextId);
+    if (field == mf::SettingField::Grid) {
+      for (size_t i = 0; i < prevFolderGrids.size() && i < app->store.cfg.folders.size(); ++i) {
+        app->store.cfg.folders[i].grid = std::move(prevFolderGrids[i]);
+      }
+    } else if (field == mf::SettingField::WindowMode) {
+      for (size_t i = 0; i < prevFolderModes.size() && i < app->store.cfg.folders.size(); ++i) {
+        app->store.cfg.folders[i].windowMode = std::move(prevFolderModes[i]);
+      }
+    }
     // X-05（2026-12-22）：落盘失败 ⇒ **不做任何副作用**（含纯内存项），由面板把内存值回滚
     //   到上次成功落盘的快照并重绘。修前纯内存项"照常生效"、内存新值也不回滚：
     //   ① 热键/自启从未生效却提示"本次运行内生效"；② 之后任意一次落盘成功（移动挂件、
@@ -733,9 +803,41 @@ bool ApplySettingsChange(AppState* app, mf::SettingField field) {
     for (auto& w : app->widgets) {
       if (w) w->SetThemeMode(app->store.cfg.settings.theme);
     }
+  } else if (field == mf::SettingField::Grid) {
+    const mf::GridSpec g = mf::GridFromText(app->store.cfg.settings.grid);
+    for (auto& w : app->widgets) {
+      if (w) w->SetGrid(g, /*animate=*/true);
+    }
+  } else if (field == mf::SettingField::WindowMode) {
+    // 设置窗修改窗口模式时立即同步全部文件夹（右键菜单仍可对单个文件夹单独覆写）
+    const bool nextFixed = (mf::NormalizeWindowMode(app->store.cfg.settings.windowMode, false) == L"fixed");
+    for (auto& w : app->widgets) {
+      if (w) w->SetFixedMode(nextFixed, false);
+    }
   }
   mf::Log::Info(L"设置: " + what + L" 已生效并落盘");
   return true;
+}
+
+void ApplySettingsPreview(AppState* app, mf::SettingField field) {
+  if (!app) return;
+  if (field == mf::SettingField::GlassStrength) {
+    for (auto& w : app->widgets) {
+      if (w) w->SetGlassStrength(app->store.cfg.settings.glassStrength);
+    }
+  } else if (field == mf::SettingField::BackdropBlur) {
+    for (auto& w : app->widgets) {
+      if (w) w->SetBackdropBlur(app->store.cfg.settings.backdropBlur);
+    }
+  } else if (field == mf::SettingField::GlassOpacity) {
+    for (auto& w : app->widgets) {
+      if (w) w->SetGlassOpacity(app->store.cfg.settings.glassOpacity);
+    }
+  } else if (field == mf::SettingField::VeilStrength) {
+    for (auto& w : app->widgets) {
+      if (w) w->SetVeilStrength(app->store.cfg.settings.veilStrength);
+    }
+  }
 }
 
 // 三个入口（托盘「设置」/ 面板右键「设置」/ 收起态图标右键「设置」）都走这里
@@ -746,6 +848,7 @@ void ShowSettings(AppState* app, size_t anchorIndex) {
     mf::SettingsWindow::Deps d;
     d.store = &app->store;
     d.onChanged = [app](mf::SettingField field) { return ApplySettingsChange(app, field); };
+    d.onPreview = [app](mf::SettingField field) { ApplySettingsPreview(app, field); };
     d.onOpenDataDir = [app]() { OpenDataDir(app->trayWnd); };
     if (!app->settings->Create(GetModuleHandleW(nullptr), std::move(d))) {
       mf::Log::Error(L"设置面板创建失败");
@@ -854,8 +957,35 @@ LRESULT CALLBACK TrayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_HOTKEY:
       if (app && app->hotkeyRegistered && wp == static_cast<WPARAM>(app->hotkeyId)) {
-        mf::Log::Info(L"热键: 收到 WM_HOTKEY → 切换显示/隐藏");
-        SetAllVisible(app, !AnyVisible(app));
+        bool hasZoom = false;
+        bool anyZoomVisible = false;
+        mf::FolderWindow* firstFixed = nullptr;
+        for (auto& w : app->widgets) {
+          if (!w) continue;
+          if (w->fixedMode()) {
+            if (!firstFixed) firstFixed = w.get();
+          } else {
+            hasZoom = true;
+            if (IsWindowVisible(w->hwnd())) anyZoomVisible = true;
+          }
+        }
+        if (hasZoom) {
+          const bool showZoom = !anyZoomVisible;
+          for (auto& w : app->widgets) {
+            if (!w || w->fixedMode()) continue;
+            ShowWindow(w->hwnd(), showZoom ? SW_SHOWNOACTIVATE : SW_HIDE);
+          }
+          mf::Log::Info(std::wstring(L"热键: 收到 WM_HOTKEY → 缩放模式挂件") +
+                        (showZoom ? L"显示" : L"隐藏"));
+        }
+        if (firstFixed) {
+          for (auto& w : app->widgets) {
+            if (w && w->fixedMode() && !IsWindowVisible(w->hwnd())) {
+              ShowWindow(w->hwnd(), SW_SHOWNOACTIVATE);
+            }
+          }
+          firstFixed->FocusForHotkey();
+        }
       }
       return 0;
     case WM_DESTROY:

@@ -24,6 +24,10 @@ namespace {
 
 inline float Clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 inline float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+inline float Smoothstep(float a, float b, float x) {
+  const float t = Clamp01((x - a) / (b - a));
+  return t * t * (3.0f - 2.0f * t);
+}
 
 // IEC 61966-2-1 精确 sRGB ↔ 线性光查找表（避免逐像素 std::pow，兼顾色彩准确与帧预算）
 struct ColorLuts {
@@ -102,15 +106,28 @@ Edge EdgeAt(const PlateSpec& spec, float x, float y) {
 
   const float n = spec.look.geo.squirclePower <= 2.001f ? 2.0f : spec.look.geo.squirclePower;
   float len;
+  float gx = 0.0f;
+  float gy = 0.0f;
   if (ex > 0.0f && ey > 0.0f) {
-    len = std::pow(std::pow(ex, n) + std::pow(ey, n), 1.0f / n);
+    if (std::fabs(n - 4.5f) < 1.0e-3f) {
+      // 默认超椭圆 n=4.5：用 sqrt 精确展开 ex^3.5 / ex^4.5，省去角部 4/5 的逐像素 powf
+      const float sex = std::sqrt(ex);
+      const float sey = std::sqrt(ey);
+      gx = ex * ex * ex * sex;
+      gy = ey * ey * ey * sey;
+      len = std::pow(gx * ex + gy * ey, 1.0f / 4.5f);
+    } else {
+      gx = std::pow(ex, n - 1.0f);
+      gy = std::pow(ey, n - 1.0f);
+      len = std::pow(gx * ex + gy * ey, 1.0f / n);
+    }
   } else {
     len = ex + ey;
+    gx = (ex > 0.0f) ? 1.0f : 0.0f;
+    gy = (ey > 0.0f) ? 1.0f : 0.0f;
   }
   e.dist = r - len;
   // p-范数的解析梯度方向（角部会让法线更偏向"压倒性"的那一轴，正是连续圆角的样子）
-  float gx = (ex > 0.0f) ? std::pow(ex, n - 1.0f) : 0.0f;
-  float gy = (ey > 0.0f) ? std::pow(ey, n - 1.0f) : 0.0f;
   gx *= sx;
   gy *= sy;
   const float gl = std::sqrt(gx * gx + gy * gy);
@@ -124,26 +141,27 @@ Edge EdgeAt(const PlateSpec& spec, float x, float y) {
   return e;
 }
 
-// 背板线性光双线性采样（坐标 = 背板像素空间；越界 clamp 到边缘；避免非线性字节域插值发暗发脏）
-inline void SampleBackdropLinear(const BackdropView& bd, float bx, float by, float outLin[3]) {
+// 通用线性光双线性采样（坐标 = 缓冲区像素空间；越界 clamp 到边缘；避免非线性字节域插值发暗发脏）
+inline void SampleBufferLinear(const uint8_t* data, int bw, int bh, int stride,
+                               float bx, float by, float outLin[3]) {
   float x = bx - 0.5f;
   float y = by - 0.5f;
   if (x < 0.0f) x = 0.0f;
   if (y < 0.0f) y = 0.0f;
-  const float maxX = (float)(bd.w - 1);
-  const float maxY = (float)(bd.h - 1);
+  const float maxX = (float)(bw - 1);
+  const float maxY = (float)(bh - 1);
   if (x > maxX) x = maxX;
   if (y > maxY) y = maxY;
   const int x0 = (int)x;
   const int y0 = (int)y;
-  const int x1 = (x0 + 1 < bd.w) ? x0 + 1 : x0;
-  const int y1 = (y0 + 1 < bd.h) ? y0 + 1 : y0;
+  const int x1 = (x0 + 1 < bw) ? x0 + 1 : x0;
+  const int y1 = (y0 + 1 < bh) ? y0 + 1 : y0;
   const float fx = x - (float)x0;
   const float fy = y - (float)y0;
-  const uint8_t* p00 = bd.bgra + (size_t)y0 * (size_t)bd.stride + (size_t)x0 * 4;
-  const uint8_t* p10 = bd.bgra + (size_t)y0 * (size_t)bd.stride + (size_t)x1 * 4;
-  const uint8_t* p01 = bd.bgra + (size_t)y1 * (size_t)bd.stride + (size_t)x0 * 4;
-  const uint8_t* p11 = bd.bgra + (size_t)y1 * (size_t)bd.stride + (size_t)x1 * 4;
+  const uint8_t* p00 = data + (size_t)y0 * (size_t)stride + (size_t)x0 * 4;
+  const uint8_t* p10 = data + (size_t)y0 * (size_t)stride + (size_t)x1 * 4;
+  const uint8_t* p01 = data + (size_t)y1 * (size_t)stride + (size_t)x0 * 4;
+  const uint8_t* p11 = data + (size_t)y1 * (size_t)stride + (size_t)x1 * 4;
   const float* lut = Luts().srgbToLin;
   for (int c = 0; c < 3; ++c) {
     const float a = Lerp(lut[p00[c]], lut[p10[c]], fx);
@@ -152,11 +170,25 @@ inline void SampleBackdropLinear(const BackdropView& bd, float bx, float by, flo
   }
 }
 
-// 直边和圆角共享边界位移。双向弯曲的圆角在内侧产生更宽的折射带。
+inline void SampleBackdropLinear(const BackdropView& bd, float bx, float by, float outLin[3]) {
+  SampleBufferLinear(bd.bgra, bd.w, bd.h, bd.stride, bx, by, outLin);
+}
+
+inline float ClampLightShiftDeg(float shiftDeg) {
+  return std::clamp(shiftDeg, -28.0f, 28.0f);
+}
+
+// 饱满液态弯月面折射剖面：中心严格零位移，圆角具有更饱满厚壁肩峰，贴边呈陡峭水滴唇。
 float LensProfile(float t, float falloff, const Edge& edge) {
-  const float corner = edge.nx * edge.ny;
-  const float shoulder = 1.35f + 6.0f * corner * corner;
-  return std::pow(t, falloff) * (1.0f + shoulder * (1.0f - t));
+  if (t <= 0.0f) return 0.0f;
+  const float corner4 = 4.0f * edge.nx * edge.nx * edge.ny * edge.ny;
+  // 默认 falloff=2.0 时用 t*sqrt(t)*(0.85+0.15*t) 近似 t^1.7，避免逐像素 powf 顶穿 120Hz 帧预算
+  const float base = (std::fabs(falloff - 2.0f) < 1.0e-3f)
+                         ? (t * std::sqrt(t) * (0.85f + 0.15f * t))
+                         : std::pow(t, falloff * 0.85f);
+  const float shoulder = 1.15f + 1.65f * corner4;
+  const float lip = 0.28f * t * t * t * (1.0f + 0.45f * corner4);
+  return base * (1.0f + shoulder * (1.0f - t)) + lip;
 }
 }  // namespace
 
@@ -174,27 +206,24 @@ inline float RimWidthFor(const PlateSpec& spec) {
 float RimAlphaAtDir(const PlateSpec& spec, float nx, float ny, float distanceToEdge, float rimW,
                     float lx, float ly) {
   const theme::Specular& sp = spec.look.spec;
-  // 法线朝光 ⇒ 亮；背光 ⇒ 只留环境量（玻璃的背光面不是黑的，是"更薄"）
+  // Apple Liquid Glass 斜对角聚光镜面边：左上主光 + 右下对角反光向高曲率圆角聚拢，
+  //   非迎光直边轻薄收细，最外缘保留约 1.2px 刀锋级高光亮边。
   const float facing = nx * lx + ny * ly;
   const float ndl = Clamp01(facing);
   const float back = Clamp01(-facing);
-  const float dir = sp.ambient + (1.0f - sp.ambient) * std::pow(ndl, 1.6f);
-  auto smooth = [](float a, float b, float x) {
-    const float t = Clamp01((x - a) / (b - a));
-    return t * t * (3.0f - 2.0f * t);
-  };
-  const float inner = smooth(0.0f, rimW * 0.45f, distanceToEdge);
-  const float outer = 1.0f - smooth(rimW * 0.45f, rimW * 1.70f, distanceToEdge);
+  const float corner4 = 4.0f * nx * nx * ny * ny;
+  const float pri = (ndl * ndl) * (0.64f + 0.66f * corner4);
+  const float sec = (back * back * back) * (0.16f + 0.26f * corner4);
+  const float dirGlow = sp.ambient * 0.35f + (1.0f - sp.ambient * 0.35f) * Clamp01(pri + sec);
+  const float inner = Smoothstep(0.0f, rimW * 0.35f, distanceToEdge);
+  const float outer = 1.0f - Smoothstep(rimW * 0.35f, rimW * 1.25f, distanceToEdge);
   const float band = inner * outer;
-  // 轮廓最外一丝"接光"：保留，但压低成柔光，不再是 1px 白线
-  const float catchEdge = 1.0f - smooth(0.0f, rimW * 0.90f, std::fabs(distanceToEdge));
-  const float amp = sp.rimFloor + (sp.rimStrength - sp.rimFloor) * dir;
-  // 晶莹水晶边缘：强化左上迎光面清亮高光，底缘与背光侧保持轻盈柔和反弹（不抢戏、不过曝下缘）。
-  const float returnLight = sp.rimStrength * back * back * (0.075f + 0.045f * back * back);
-  const float horizontal = ny * ny;
-  const float topWeight = (ny < 0.0f) ? 1.0f : 0.58f;
-  const float sheen = 0.16f * amp + horizontal * topWeight * (0.18f + 0.24f * amp) + returnLight;
-  return Clamp01(sheen * band + 0.068f * catchEdge * (0.45f + 0.55f * dir));
+  const float knifeEdge = 1.0f - Smoothstep(0.0f, rimW * 0.65f, std::fabs(distanceToEdge));
+  const float amp = sp.rimFloor * 0.55f + (sp.rimStrength - sp.rimFloor * 0.55f) * dirGlow;
+  const float topBias = (ny < 0.0f) ? 1.0f : 0.62f;
+  const float sheen = (0.08f + 0.78f * amp) * (0.52f + 0.48f * topBias * (0.42f + 0.58f * corner4));
+  const float knife = knifeEdge * (0.09f + 0.72f * Clamp01(pri * 1.05f + sec * 0.75f));
+  return Clamp01(sheen * band + knife);
 }
 }  // namespace
 
@@ -217,9 +246,9 @@ LensSample SampleLensAt(const PlateSpec& spec, float x, float y) {
 float RimAlphaAt(const PlateSpec& spec, float nx, float ny, float distanceToEdge) {
   // 2026-10-28（P1-1）：这里保留"算一次 cos/sin"的独立入口（探针/其它调用方用），
   //   但真正的公式只有 `RimAlphaAtDir` 一份；ComposeGlass 走的是**已预计算**的版本。
+  const float effAngle = spec.look.spec.lightAngleDeg + ClampLightShiftDeg(spec.lightShiftDeg);
   return RimAlphaAtDir(spec, nx, ny, distanceToEdge, RimWidthFor(spec),
-                       LightCos(spec.look.spec.lightAngleDeg),
-                       LightSin(spec.look.spec.lightAngleDeg));
+                       LightCos(effAngle), LightSin(effAngle));
 }
 
 bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uint8_t>* out) {
@@ -229,6 +258,7 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
   out->assign((size_t)w * (size_t)h * 4, 0);
 
   const bool hasBg = bd.valid();
+  const bool hasSharp = hasBg && bd.hasSharp();
   const float pw = (float)(spec.panelScreen.right - spec.panelScreen.left);
   const float ph = (float)(spec.panelScreen.bottom - spec.panelScreen.top);
   const float kx = (pw > 0.0f) ? (float)w / pw : 1.0f;
@@ -243,19 +273,27 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
   const float bdh = (float)(bd.screenRect.bottom - bd.screenRect.top);
   const float bscaleX = (bdw > 0.0f) ? (float)bd.w / bdw : 1.0f;
   const float bscaleY = (bdh > 0.0f) ? (float)bd.h / bdh : 1.0f;
+  const float sscaleX = (hasSharp && bdw > 0.0f) ? (float)bd.sharpW / bdw : 1.0f;
+  const float sscaleY = (hasSharp && bdh > 0.0f) ? (float)bd.sharpH / bdh : 1.0f;
   const float innerH = std::max(1.0f, look.shadow.innerShadowHeightDip * spec.scale);
   const float glowW = std::max(1.0f, look.spec.innerGlowWidthDip * spec.scale);
   const float bounceH = std::max(1.0f, look.spec.bounceHeightDip * spec.scale);
   // ---- 2026-10-28（P1-1）：整帧常量提到逐像素循环之外 ----
-  //   光向 cos/sin 与镜面环带宽 rimW 只依赖 look/scale；原来这两项在每像素上各算一遍
-  //   （镜面环一次、内侧柔光又一次）。提出去后逐像素成本只剩乘加。
-  const float lightX = LightCos(look.spec.lightAngleDeg);
-  const float lightY = LightSin(look.spec.lightAngleDeg);
+  const float lightShift = ClampLightShiftDeg(spec.lightShiftDeg);
+  const float effLightAngle = look.spec.lightAngleDeg + lightShift;
+  const float lightX = LightCos(effLightAngle);
+  const float lightY = LightSin(effLightAngle);
   const float rimW = RimWidthFor(spec);
   // 内部快路径的判据：这几条"到此为止恒为 0"的边界与下方公式**逐值等价**（见各使用点）
   const float rimCut = rimW * 1.70f;
   const float wide = std::max(1.0f, band * look.spec.fresnelWidthRatio);
+  const float grooveCut = rimW * 3.45f;
+  const float focusCut = rimW * 5.50f;
+  const float effectCut = std::max({wide, innerH, glowW, bounceH, rimCut, grooveCut, focusCut});
   const float invWidth = 1.0f / (float)w;
+  const float a0 = hasBg ? spec.opacity : look.tint.baseAlpha;
+  // 即使 glassOpacity=0，有背板时仍在折射边带保留轻盈实心水滴折射（0.60→0.94），避免边缘玻璃完全消失
+  const float bevelSealScale = hasBg ? (0.60f + 0.34f * Clamp01(a0 / 0.35f)) : 0.0f;
   const float baseLinR = hasBg ? 0.0f : Srgb01ToLin(look.tint.base.r);
   const float baseLinG = hasBg ? 0.0f : Srgb01ToLin(look.tint.base.g);
   const float baseLinB = hasBg ? 0.0f : Srgb01ToLin(look.tint.base.b);
@@ -276,9 +314,12 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
       // 2026-10-28（P1-1）：`e.dist >= band` 时原式 `Clamp01(1-d/band)` 恒 0 ⇒ `pow(0,f)==0`
       //   ⇒ disp 恒 0。内部像素（squircle 里占绝大多数）整段跳过 div + pow。
       float disp = 0.0f;
+      float edgeT = 0.0f;
+      const bool inEffect = (e.dist < effectCut);
+      const float corner4 = inEffect ? (4.0f * e.nx * e.nx * e.ny * e.ny) : 0.0f;
       if (e.dist < band) {
-        const float edgeT = Clamp01(1.0f - e.dist / band);
-        // 圆润的透镜肩部：扩大中段折射，保持边界峰值与中心位置。
+        edgeT = Clamp01(1.0f - e.dist / band);
+        // 液态弯月面折射：贴边陡峭水滴唇 + 饱满圆角肩峰，中心严格保持零位移。
         disp = peak * LensProfile(edgeT, falloff, e);
       }
       float r = 0.0f, g = 0.0f, b = 0.0f;
@@ -287,24 +328,56 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
         const float sy0 = spec.panelScreen.top + (float)yy / ky + e.ny * disp;
         const float bx0 = (sx0 - (float)bd.screenRect.left) * bscaleX;
         const float by0 = (sy0 - (float)bd.screenRect.top) * bscaleY;
+        const float sharpMix =
+            (hasSharp && edgeT > 0.001f) ? (0.86f * edgeT * std::sqrt(edgeT)) : 0.0f;
         float c0[3]{}, c1[3]{}, c2[3]{};
-        if (disp > 0.05f && chroma > 0.0f) {
-          // 色散：R 走得更远、B 更近（在线性光空间按三通道分别采折射位移）
-          const float kR = 1.0f + chroma;
-          const float kB = 1.0f - chroma;
-          SampleBackdropLinear(bd, (sx0 + e.nx * disp * (kR - 1.0f) - (float)bd.screenRect.left) * bscaleX,
-                               (sy0 + e.ny * disp * (kR - 1.0f) - (float)bd.screenRect.top) * bscaleY, c0);
+        // 局部色散：集中在陡峭外缘与高曲率圆角；亚像素色散（<0.20px）视觉不可辨，走单次采样省带宽
+        const float chromaShift =
+            (disp > 0.05f && chroma > 0.0f)
+                ? (disp * chroma * (0.45f + 0.90f * edgeT * edgeT + 0.95f * corner4))
+                : 0.0f;
+        if (chromaShift > 0.20f) {
+          const float sxR = sx0 + e.nx * chromaShift;
+          const float syR = sy0 + e.ny * chromaShift;
+          const float sxB = sx0 - e.nx * chromaShift;
+          const float syB = sy0 - e.ny * chromaShift;
+          SampleBackdropLinear(bd, (sxR - (float)bd.screenRect.left) * bscaleX,
+                               (syR - (float)bd.screenRect.top) * bscaleY, c0);
           SampleBackdropLinear(bd, bx0, by0, c1);
-          SampleBackdropLinear(bd, (sx0 + e.nx * disp * (kB - 1.0f) - (float)bd.screenRect.left) * bscaleX,
-                               (sy0 + e.ny * disp * (kB - 1.0f) - (float)bd.screenRect.top) * bscaleY, c2);
+          SampleBackdropLinear(bd, (sxB - (float)bd.screenRect.left) * bscaleX,
+                               (syB - (float)bd.screenRect.top) * bscaleY, c2);
           r = c0[2];
           g = c1[1];
           b = c2[0];
+          if (sharpMix > 0.001f) {
+            float s0[3]{}, s1[3]{}, s2[3]{};
+            SampleBufferLinear(bd.sharpBgra, bd.sharpW, bd.sharpH, bd.sharpStride,
+                               (sxR - (float)bd.screenRect.left) * sscaleX,
+                               (syR - (float)bd.screenRect.top) * sscaleY, s0);
+            SampleBufferLinear(bd.sharpBgra, bd.sharpW, bd.sharpH, bd.sharpStride,
+                               (sx0 - (float)bd.screenRect.left) * sscaleX,
+                               (sy0 - (float)bd.screenRect.top) * sscaleY, s1);
+            SampleBufferLinear(bd.sharpBgra, bd.sharpW, bd.sharpH, bd.sharpStride,
+                               (sxB - (float)bd.screenRect.left) * sscaleX,
+                               (syB - (float)bd.screenRect.top) * sscaleY, s2);
+            r = Lerp(r, s0[2], sharpMix);
+            g = Lerp(g, s1[1], sharpMix);
+            b = Lerp(b, s2[0], sharpMix);
+          }
         } else {
           SampleBackdropLinear(bd, bx0, by0, c1);
           r = c1[2];
           g = c1[1];
           b = c1[0];
+          if (sharpMix > 0.001f) {
+            float s1[3]{};
+            SampleBufferLinear(bd.sharpBgra, bd.sharpW, bd.sharpH, bd.sharpStride,
+                               (sx0 - (float)bd.screenRect.left) * sscaleX,
+                               (sy0 - (float)bd.screenRect.top) * sscaleY, s1);
+            r = Lerp(r, s1[2], sharpMix);
+            g = Lerp(g, s1[1], sharpMix);
+            b = Lerp(b, s1[0], sharpMix);
+          }
         }
       } else {
         // ---- D63（2026-10-22）：无背板 —— 预解码的中性基底线性光（循环外已算好，零 pow）----
@@ -333,54 +406,69 @@ bool ComposeGlass(const BackdropView& bd, const PlateSpec& spec, std::vector<uin
         b = b * transLin + darkFloorLin;
       }
 
-      // ---- 4. 弧形水晶表面反光与中性白纱（线性光纯白混合，彻底去除脏蓝雾）----
-      const float u = x * invWidth;
+      // ---- 4. 弧形水晶表面反光与中性白纱（线性光纯白混合，随 lightShift 微偏扫光）----
+      const float u = Clamp01(x * invWidth - lightShift * 0.0045f);
       const float arc = vT + 0.42f * u - 0.22f * u * u;
       const float sky = Clamp01(1.0f - arc * 1.65f);
       const float strip = Clamp01(1.0f - std::fabs(arc - 0.28f) * 6.5f);
       const float pool = Clamp01((vT + 0.48f * u - 0.86f) * 1.65f);
       const float reflection = look.spec.innerGlowStrength *
                                (1.45f * sky * sky + 0.72f * strip * strip + 0.85f * pool * pool);
-      const float veil = Clamp01(0.45f * tintA + 0.20f * reflection);
+      // 收薄大面积塑料白雾，保留纯净水晶表面透彻感
+      const float veil = Clamp01(0.28f * tintA + 0.07f * reflection);
       r = Lerp(r, 1.0f, veil);
       g = Lerp(g, 1.0f, veil);
       b = Lerp(b, 1.0f, veil);
 
-      // ---- 5. 轻盈透镜内缘层次（保留立体折痕，避免灰脏厚重阴影）----
-      const float d = e.dist / rimW;
-      const float facing = e.nx * lightX + e.ny * lightY;
-      const float back = Clamp01(-facing);
-      const float groove = Clamp01(1.0f - std::fabs(d - 1.55f) * 0.78f);
-      const float shadow = Clamp01(1.0f - e.dist / innerH);
-      const float keep = 1.0f - (0.72f * look.shadow.innerShadowAlpha) *
-                         (1.05f * groove * groove + shadow * shadow * (0.18f + 0.58f * back));
-      r *= keep;
-      g *= keep;
-      b *= keep;
+      // ---- 5~7. 边缘光学（内部像素 e.dist >= effectCut 跳过全部边带公式，守住 120Hz 预算）----
+      float rimA = 0.0f;
+      if (inEffect) {
+        const float d = e.dist / rimW;
+        const float facing = e.nx * lightX + e.ny * lightY;
+        const float back = Clamp01(-facing);
+        const float groove = (d > 0.75f && d < 3.45f)
+                                 ? (Smoothstep(0.75f, 1.55f, d) * (1.0f - Smoothstep(1.55f, 3.45f, d)))
+                                 : 0.0f;
+        const float shadow = Clamp01(1.0f - e.dist / innerH);
+        const float grooveWeight = 0.52f + 0.44f * back + 0.24f * corner4;
+        const float keep = std::max(
+            0.86f,
+            1.0f - look.shadow.innerShadowAlpha *
+                       (0.52f * groove * grooveWeight + 0.45f * shadow * shadow * (0.14f + 0.46f * back)));
+        r *= keep;
+        g *= keep;
+        b *= keep;
 
-      // ---- 6. 菲涅尔掠射清辉 + 迎光天光 + 对角焦散反弹（纯白水晶光泽）----
-      const float skyEdge = Clamp01(1.0f - e.dist / glowW);
-      const float lower = Clamp01(1.0f - (h - y) / bounceH);
-      const float focus = Clamp01(1.0f - std::fabs(d - 3.0f) * 0.36f);
-      const float graze = Clamp01(1.0f - e.dist / wide);
-      const float scatter = Clamp01(0.32f * (
-          look.spec.fresnelStrength * graze * graze * (0.24f + 0.76f * facing * facing)
-          + look.spec.innerGlowStrength * 1.25f * skyEdge * skyEdge * Clamp01(facing)
-          + look.spec.bounceStrength * (0.50f * lower * lower + 1.45f * focus * focus * back * back)));
-      r = Lerp(r, 1.0f, scatter);
-      g = Lerp(g, 1.0f, scatter);
-      b = Lerp(b, 1.0f, scatter);
+        const float skyEdge = Clamp01(1.0f - e.dist / glowW);
+        const float lower = Clamp01(1.0f - (h - y) / bounceH);
+        const float focus = Clamp01(1.0f - std::fabs(d - 2.85f) * 0.38f);
+        const float graze = Clamp01(1.0f - e.dist / wide);
+        const float cornerGain = 1.0f + 0.48f * corner4;
+        const float scatter = Clamp01(0.30f * (
+            look.spec.fresnelStrength * graze * graze * (0.18f + 0.82f * facing * facing) * cornerGain
+            + look.spec.innerGlowStrength * 1.15f * skyEdge * skyEdge * Clamp01(facing) * cornerGain
+            + look.spec.bounceStrength *
+                  (0.36f * lower * lower + 1.55f * focus * focus * back * back * cornerGain)));
+        r = Lerp(r, 1.0f, scatter);
+        g = Lerp(g, 1.0f, scatter);
+        b = Lerp(b, 1.0f, scatter);
 
-      // ---- 7. 纯白锐利镜面环（同步抬升边缘 alpha，呈现切面水晶剔透反光）----
-      const float rimA = (e.dist >= rimCut) ? 0.0f
-          : RimAlphaAtDir(spec, e.nx, e.ny, e.dist, rimW, lightX, lightY);
-      r = Lerp(r, 1.0f, rimA);
-      g = Lerp(g, 1.0f, rimA);
-      b = Lerp(b, 1.0f, rimA);
+        if (e.dist < rimCut) {
+          rimA = RimAlphaAtDir(spec, e.nx, e.ny, e.dist, rimW, lightX, lightY);
+          r = Lerp(r, 1.0f, rimA);
+          g = Lerp(g, 1.0f, rimA);
+          b = Lerp(b, 1.0f, rimA);
+        }
+      }
 
-      // ---- 8. 线性光 → sRGB 输出（预乘）----
-      const float a0 = hasBg ? spec.opacity : look.tint.baseAlpha;
-      const float a = cov * (a0 + (1.0f - a0) * rimA);
+      // ---- 8. 线性光 → sRGB 输出（预乘；折射边带密封消重影，面板中心保持 glassOpacity 真透）----
+      const float bevelSeal =
+          (edgeT > 0.08f && bevelSealScale > 0.0f) ? (Smoothstep(0.08f, 0.78f, edgeT) * bevelSealScale) : 0.0f;
+      const float edgeA = std::max(rimA, bevelSeal);
+      // Win32 UpdateLayeredWindow(ULW_ALPHA) 中 alpha==0 的像素会被系统直接鼠标穿透：
+      // 玻璃轮廓内（cov>=0.5）保底 1/255 命中不透明度（肉眼不可见，但保证 glassOpacity=0 时大窗口仍可拖动/右键）。
+      const float hitFloor = (cov >= 0.5f) ? (1.0f / 255.0f) : 0.0f;
+      const float a = std::max(hitFloor, cov * (a0 + (1.0f - a0) * edgeA));
       const float sr = LinToSrgb01(r) * 255.0f;
       const float sg = LinToSrgb01(g) * 255.0f;
       const float sb = LinToSrgb01(b) * 255.0f;

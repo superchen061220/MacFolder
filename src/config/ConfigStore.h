@@ -77,6 +77,7 @@ struct Settings {
   double glassOpacity = 0.68;
   double veilStrength = 0.5;
   std::wstring grid = L"3x3";                // 3x3 | 4x4 | 5x4（仅新建文件夹默认值）
+  std::wstring windowMode = L"zoom";         // zoom | fixed（全局默认窗口模式）
   bool collapseAfterLaunch = false;          // D20：默认不收起
   std::wstring hotkey = L"Ctrl+Alt+Space";   // D15
   bool coexistWarn = true;                   // 写而不读（F20 缓议）
@@ -103,6 +104,8 @@ struct FolderConfig {
   //   空串 = 跟随全局 settings.grid（D2 的"全局默认 + 每文件夹覆盖"）。
   //   ⚠ 旧的 `appearance.expand` 已随 D60 删除（读侧忽略 + 记日志）。
   std::wstring grid;
+  // 每文件夹可覆盖窗口模式：空串 = 跟随全局 settings.windowMode；显式 "zoom" / "fixed" 覆盖本文件夹。
+  std::wstring windowMode;
   // schema v3 兼容保留，两个字段均读写往返。owned 为托管目录，mirror 为镜像目录（D3 暂不切换）。
   std::wstring sourceMode = L"owned";
   std::wstring sourcePath;
@@ -124,6 +127,13 @@ struct AppConfig {
 // 把 items 规范化到"order = 0..n-1、数组按 order 升序、order 相同时保持原相对次序"。
 //   纯函数（无 IO），供 Save 与测试共用 —— 断言与产品走**同一份**实现（KI-102 纪律）。
 void NormalizeItems(FolderConfig* folder);
+
+// 窗口模式纯函数（产品与夹具共用）：
+//   NormalizeWindowMode: 合法值为 "zoom" / "fixed"；非法值在 allowEmpty=true 时归空串，否则归 "zoom"。
+//   EffectiveWindowMode: 文件夹显式覆写优先，否则回退全局 settings.windowMode。
+std::wstring NormalizeWindowMode(const std::wstring& value, bool allowEmpty);
+std::wstring EffectiveWindowMode(const Settings& settings, const FolderConfig& folder);
+bool IsFixedWindowMode(const Settings& settings, const FolderConfig& folder);
 
 // B6：配置级规范化（纯函数）——
 //   · `folders` 为空 ⇒ 补一个默认文件夹（g-01）：

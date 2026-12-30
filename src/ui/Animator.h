@@ -50,7 +50,7 @@
 
 namespace mf {
 
-enum class AnimKind { None, Expand, Collapse, Page };
+enum class AnimKind { None, Expand, Collapse, Page, Resize };
 
 class Animator {
  public:

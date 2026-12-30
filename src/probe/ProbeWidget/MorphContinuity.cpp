@@ -602,5 +602,266 @@ void WidgetCases::MorphContinuity(const std::vector<long long>& areas) {
     gate.Check(L"D46 每帧都能读到容器几何审计（不是「没画容器」）", noAudit == 0,
           L"无审计帧=" + std::to_wstring(noAudit) + L"/" + std::to_wstring(samples));
   }
+
+  // ---- 2026-12-29：非 3×3 缩放不跨行重排 + 第 10 项起形变期即出现回归 ----
+  {
+    auto saveSolidIcon = [&](const std::wstring& path, uint8_t r, uint8_t g, uint8_t b) {
+      RenderSurface s;
+      s.w = 64;
+      s.h = 64;
+      s.bgra.resize((size_t)s.w * (size_t)s.h * 4u, 0);
+      for (int iy = 4; iy < 60; ++iy) {
+        for (int ix = 4; ix < 60; ++ix) {
+          const size_t q = ((size_t)iy * (size_t)s.w + (size_t)ix) * 4u;
+          s.bgra[q + 0] = b;
+          s.bgra[q + 1] = g;
+          s.bgra[q + 2] = r;
+          s.bgra[q + 3] = 255;
+        }
+      }
+      return Renderer::SavePng(path, s);
+    };
+    const std::wstring redPng = dir + L"\\morph-solid-red.png";
+    const std::wstring greenPng = dir + L"\\morph-solid-green.png";
+    const std::wstring bluePng = dir + L"\\morph-solid-blue.png";
+    const bool iconsSaved = saveSolidIcon(redPng, 250, 20, 20) &&
+                            saveSolidIcon(greenPng, 20, 220, 40) &&
+                            saveSolidIcon(bluePng, 20, 80, 255);
+    const RECT work = WorkAreaForPoint(POINT{0, 0});
+    const int cx = (work.left + work.right) / 2 - 48;
+    const int cy = (work.top + work.bottom) / 2 - 48;
+    FolderWindow non3;
+    const bool created = iconsSaved && non3.Create(GetModuleHandleW(nullptr), cx, cy);
+    if (created) {
+      non3.animatorForTest().SetAnimationsEnabledForTest(false);
+      non3.SetIconResolver([&](const std::wstring& key) -> std::wstring {
+        if (key == L"red") return redPng;
+        if (key == L"blue") return bluePng;
+        return greenPng;
+      });
+      auto makeItems = [](int count) {
+        std::vector<FolderWindow::Item> list;
+        list.reserve((size_t)count);
+        for (int i = 0; i < count; ++i) {
+          FolderWindow::Item it;
+          it.name = L"项" + std::to_wstring(i + 1);
+          it.entryPath = (i == 3) ? L"red" : ((i >= 9) ? L"blue" : L"green");
+          list.push_back(std::move(it));
+        }
+        return list;
+      };
+      auto countBlue = [](const RenderSurface& s) -> int {
+        int c = 0;
+        for (size_t q = 0; q + 3 < s.bgra.size(); q += 4) {
+          if (s.bgra[q + 3] > 128 && s.bgra[q + 0] > 180 && s.bgra[q + 2] < 90 &&
+              s.bgra[q + 1] < 150) {
+            ++c;
+          }
+        }
+        return c;
+      };
+      auto opaqueOf = [](const RenderSurface& s) -> long long {
+        long long c = 0;
+        for (size_t q = 3; q < s.bgra.size(); q += 4) {
+          if (s.bgra[q] > 8) ++c;
+        }
+        return c;
+      };
+
+      // --- 4×4（16 项）---
+      non3.SetGrid(GridSpec{4, 4});
+      non3.SetItems(makeItems(16));
+      non3.SetExpanded(false);
+      RenderSurface colRef4, expRef4;
+      const long long colOp = non3.RenderToSurface(1.0, &colRef4) ? opaqueOf(colRef4) : -1;
+      non3.SetExpanded(true);
+      const long long expOp = non3.RenderToSurface(1.0, &expRef4) ? opaqueOf(expRef4) : -1;
+
+      non3.SetGrowAnimForTest(true);
+      RenderSurface f0, f50, f100, fOver;
+      const long long p0Op = non3.RenderToSurface(0.0, &f0) ? opaqueOf(f0) : -1;
+      const bool ok50 = non3.RenderToSurface(0.50, &f50);
+      const auto ca50 = non3.rendererForTest().morphContainerAuditForTest();
+      const long long p1Op = non3.RenderToSurface(1.0, &f100) ? opaqueOf(f100) : -1;
+      const bool okOver = non3.RenderToSurface(1.0152, &fOver);
+
+      const int blue50 = ok50 ? countBlue(f50) : 0;
+      const int blueOver = okOver ? countBlue(fOver) : 0;
+
+      // 第 4 项（索引 3，纯红）在 4×4 的 (col=3, row=0)，p=0.50 应保持在容器右上象限而不跨行飞向左中
+      long long redSumX = 0, redSumY = 0;
+      int redCnt = 0;
+      if (ok50) {
+        for (int sy = 0; sy < f50.h; ++sy) {
+          for (int sx = 0; sx < f50.w; ++sx) {
+            const size_t q = ((size_t)sy * (size_t)f50.w + (size_t)sx) * 4u;
+            if (f50.bgra[q + 3] > 128 && f50.bgra[q + 2] > 180 && f50.bgra[q + 1] < 90 &&
+                f50.bgra[q + 0] < 90) {
+              redSumX += sx;
+              redSumY += sy;
+              ++redCnt;
+            }
+          }
+        }
+      }
+      const double cW50 = ca50.valid ? (double)(ca50.r - ca50.l) : 0.0;
+      const double cH50 = ca50.valid ? (double)(ca50.b - ca50.t) : 0.0;
+      const double redNormX = (redCnt > 0 && cW50 > 1.0)
+                                  ? ((double)redSumX / (double)redCnt - (double)ca50.l) / cW50
+                                  : -1.0;
+      const double redNormY = (redCnt > 0 && cH50 > 1.0)
+                                  ? ((double)redSumY / (double)redCnt - (double)ca50.t) / cH50
+                                  : -1.0;
+
+      // 4×4 全程连续性 & D46/D50 包含性
+      double prevR4 = -1.0, maxDR4 = 0.0;
+      int prevW4 = 0, prevH4 = 0, maxDW4 = 0, maxDH4 = 0, worstWinOut4 = -999, worstConOver4 = 0;
+      int nFrames4 = 0;
+      for (int k = 0; k <= 50; ++k) {
+        const double p = k / 50.0;
+        non3.rendererForTest().ResetFrameAudit();
+        RenderSurface f;
+        if (!non3.RenderToSurface(p, &f)) continue;
+        const auto ca = non3.rendererForTest().morphContainerAuditForTest();
+        if (!ca.valid) continue;
+        const int cw = (int)std::lround(ca.r - ca.l);
+        const int chh = (int)std::lround(ca.b - ca.t);
+        if (nFrames4 > 0) {
+          maxDR4 = (std::max)(maxDR4, std::fabs((double)ca.rx - prevR4));
+          maxDW4 = (std::max)(maxDW4, std::abs(cw - prevW4));
+          maxDH4 = (std::max)(maxDH4, std::abs(chh - prevH4));
+        }
+        prevR4 = (double)ca.rx;
+        prevW4 = cw;
+        prevH4 = chh;
+        ++nFrames4;
+        const int wo = (std::max)({(int)std::lround(-ca.l), (int)std::lround(-ca.t),
+                                   (int)std::lround(ca.r - (f.w - 1)),
+                                   (int)std::lround(ca.b - (f.h - 1))});
+        if (wo > worstWinOut4) worstWinOut4 = wo;
+        if (k >= 1 && k <= 49) {
+          for (int sy = 0; sy < f.h; ++sy) {
+            for (int sx = 0; sx < f.w; ++sx) {
+              const size_t q = ((size_t)sy * (size_t)f.w + (size_t)sx) * 4u;
+              const int B = f.bgra[q + 0], G = f.bgra[q + 1], R = f.bgra[q + 2], A = f.bgra[q + 3];
+              if (A <= 80) continue;
+              const int mx = (std::max)({R, G, B});
+              const int mn = (std::min)({R, G, B});
+              if ((mx - mn) <= 80) continue;
+              const int ov = (std::max)({(int)std::floor(ca.l) - sx, (int)std::floor(ca.t) - sy,
+                                         sx - (int)std::ceil(ca.r), sy - (int)std::ceil(ca.b)});
+              if (ov > worstConOver4) worstConOver4 = ov;
+            }
+          }
+        }
+      }
+      non3.SetGrowAnimForTest(false);
+
+      gate.Check(L"4×4 形变中段(p=0.50)第 10~16 项已同步可见（不再等动画结束才出现）",
+            ok50 && blue50 >= 200,
+            L"蓝色像素(i>=9)=" + std::to_wstring(blue50) + L"（旧实现因 i<9 截断恒为 0）");
+      gate.Check(L"4×4 过冲帧(p=1.0152)第 10~16 项持续可见（无过冲闪烁消失）",
+            okOver && blueOver >= 400,
+            L"过冲蓝色像素(i>=9)=" + std::to_wstring(blueOver));
+      gate.Check(L"4×4 形变中段(p=0.50)第 4 项保持右上象限（不跨行重排飞向左中）",
+            redCnt >= 30 && redNormX > 0.68 && redNormY < 0.35,
+            L"红像素=" + std::to_wstring(redCnt) + L" 归一化质心=(" +
+                std::to_wstring(redNormX) + L"," + std::to_wstring(redNormY) + L")");
+      gate.Check(L"4×4 形变全程满足 D46/D50/D65 容器包含性与尺寸圆角连续",
+            nFrames4 >= 45 && worstWinOut4 <= 1 && worstConOver4 <= 1 && maxDR4 <= 2.0 &&
+                maxDW4 <= 20 && maxDH4 <= 20,
+            L"帧=" + std::to_wstring(nFrames4) + L" 越窗=" + std::to_wstring(worstWinOut4) +
+                L" 越容器=" + std::to_wstring(worstConOver4) + L" Δr=" + std::to_wstring(maxDR4) +
+                L" Δw=" + std::to_wstring(maxDW4) + L" Δh=" + std::to_wstring(maxDH4));
+      gate.Check(L"4×4 形变两端点(p=0/p=1)与静态收起/展开态像素一致",
+            colOp > 0 && p0Op > 0 && expOp > 0 && p1Op > 0 &&
+                llabs(p0Op - colOp) * 100 <= colOp * 8 &&
+                llabs(p1Op - expOp) * 100 <= expOp * 8,
+            L"收起=" + std::to_wstring(colOp) + L"/p0=" + std::to_wstring(p0Op) +
+                L" 展开=" + std::to_wstring(expOp) + L"/p1=" + std::to_wstring(p1Op));
+
+      // 收起首帧（p=0.0, morphReversed=true）必须逐值贴合静态展开态，不许瞬间闪缩成收起块再弹回
+      non3.SetExpanded(true);
+      non3.rendererForTest().ResetFrameAudit();
+      RenderSurface expStat;
+      const bool okExpStat = non3.RenderToSurface(1.0, &expStat);
+      const auto caExpStat = non3.rendererForTest().morphContainerAuditForTest();
+      non3.animatorForTest().SetAnimationsEnabledForTest(true);
+      non3.SetExpanded(false);   // anim_.running() && kind == Collapse
+      non3.rendererForTest().ResetFrameAudit();
+      RenderSurface fCol0, fCol02;
+      const bool okCol0 = non3.RenderToSurface(0.0, &fCol0);
+      const auto caCol0 = non3.rendererForTest().morphContainerAuditForTest();
+      const int blueCol0 = okCol0 ? countBlue(fCol0) : 0;
+      non3.rendererForTest().ResetFrameAudit();
+      const bool okCol02 = non3.RenderToSurface(0.02, &fCol02);
+      const auto caCol02 = non3.rendererForTest().morphContainerAuditForTest();
+      non3.animatorForTest().Stop();
+      non3.animatorForTest().SetAnimationsEnabledForTest(false);
+      const double expW0 = caExpStat.valid ? (double)(caExpStat.r - caExpStat.l) : 0.0;
+      const double expH0 = caExpStat.valid ? (double)(caExpStat.b - caExpStat.t) : 0.0;
+      const double col0W = caCol0.valid ? (double)(caCol0.r - caCol0.l) : 0.0;
+      const double col0H = caCol0.valid ? (double)(caCol0.b - caCol0.t) : 0.0;
+      const double col02W = caCol02.valid ? (double)(caCol02.r - caCol02.l) : 0.0;
+      const double col02H = caCol02.valid ? (double)(caCol02.b - caCol02.t) : 0.0;
+      gate.Check(L"4×4 收起首帧(p=0, reversed)与静态展开无跳变且第 10~16 项不闪消",
+            okExpStat && okCol0 && okCol02 && caExpStat.valid && caCol0.valid && caCol02.valid &&
+                std::fabs(col0W - expW0) <= 2.0 && std::fabs(col0H - expH0) <= 2.0 &&
+                std::fabs((double)caCol0.rx - (double)caExpStat.rx) <= 1.0 &&
+                std::fabs(col02W - col0W) <= 20.0 && std::fabs(col02H - col0H) <= 20.0 &&
+                blueCol0 >= 400,
+            L"静态=" + std::to_wstring((int)std::lround(expW0)) + L"x" +
+                std::to_wstring((int)std::lround(expH0)) + L" r=" + std::to_wstring(caExpStat.rx) +
+                L" 首帧=" + std::to_wstring((int)std::lround(col0W)) + L"x" +
+                std::to_wstring((int)std::lround(col0H)) + L" r=" + std::to_wstring(caCol0.rx) +
+                L" p0.02=" + std::to_wstring((int)std::lround(col02W)) + L"x" +
+                std::to_wstring((int)std::lround(col02H)) + L" blue0=" + std::to_wstring(blueCol0));
+
+      // --- 3×4（12 项，同 3 列超 9 项）---
+      non3.SetGrid(GridSpec{3, 4});
+      non3.SetItems(makeItems(12));
+      non3.SetExpanded(true);
+      non3.SetGrowAnimForTest(true);
+      RenderSurface f34;
+      const bool ok34 = non3.RenderToSurface(0.50, &f34);
+      const int blue34 = ok34 ? countBlue(f34) : 0;
+      double prevR34 = -1.0, maxDR34 = 0.0;
+      int prevW34 = 0, prevH34 = 0, maxDW34 = 0, maxDH34 = 0, nFrames34 = 0;
+      for (int k = 0; k <= 50; ++k) {
+        const double p = k / 50.0;
+        non3.rendererForTest().ResetFrameAudit();
+        RenderSurface f;
+        if (!non3.RenderToSurface(p, &f)) continue;
+        const auto ca = non3.rendererForTest().morphContainerAuditForTest();
+        if (!ca.valid) continue;
+        const int cw = (int)std::lround(ca.r - ca.l);
+        const int chh = (int)std::lround(ca.b - ca.t);
+        if (nFrames34 > 0) {
+          maxDR34 = (std::max)(maxDR34, std::fabs((double)ca.rx - prevR34));
+          maxDW34 = (std::max)(maxDW34, std::abs(cw - prevW34));
+          maxDH34 = (std::max)(maxDH34, std::abs(chh - prevH34));
+        }
+        prevR34 = (double)ca.rx;
+        prevW34 = cw;
+        prevH34 = chh;
+        ++nFrames34;
+      }
+      non3.SetGrowAnimForTest(false);
+      gate.Check(L"3×4 形变中段(p=0.50)第 10~12 项已同步可见且容器连续",
+            ok34 && blue34 >= 120 && nFrames34 >= 45 && maxDR34 <= 2.0 && maxDW34 <= 20 &&
+                maxDH34 <= 20,
+            L"蓝色像素(i>=9)=" + std::to_wstring(blue34) + L" Δr=" + std::to_wstring(maxDR34) +
+                L" Δw=" + std::to_wstring(maxDW34) + L" Δh=" + std::to_wstring(maxDH34));
+      non3.Destroy();
+    } else {
+      gate.Check(L"4×4 形变中段(p=0.50)第 10~16 项已同步可见（不再等动画结束才出现）", false, L"夹具创建失败");
+      gate.Check(L"4×4 过冲帧(p=1.0152)第 10~16 项持续可见（无过冲闪烁消失）", false, L"夹具创建失败");
+      gate.Check(L"4×4 形变中段(p=0.50)第 4 项保持右上象限（不跨行重排飞向左中）", false, L"夹具创建失败");
+      gate.Check(L"4×4 形变全程满足 D46/D50/D65 容器包含性与尺寸圆角连续", false, L"夹具创建失败");
+      gate.Check(L"4×4 形变两端点(p=0/p=1)与静态收起/展开态像素一致", false, L"夹具创建失败");
+      gate.Check(L"4×4 收起首帧(p=0, reversed)与静态展开无跳变且第 10~16 项不闪消", false, L"夹具创建失败");
+      gate.Check(L"3×4 形变中段(p=0.50)第 10~12 项已同步可见且容器连续", false, L"夹具创建失败");
+    }
+  }
 }
 }  // namespace mf::probe

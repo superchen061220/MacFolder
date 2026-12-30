@@ -233,6 +233,15 @@ double FolderWindow::TravelPx() const {
 // 两端矩形：收起态包围盒（引擎恒提供）与**展开态包围盒**。
 // ⚠ 展开态包围盒不能直接读 `layout_.widget` —— 收起时它已被覆写成收起包围盒（见头文件说明）。
 RECT FolderWindow::WidgetEndpoints(RECT* collapsed, RECT* expanded) const {
+  if (anim_.running() && anim_.kind() == AnimKind::Resize &&
+      resizeFromRect_.right > resizeFromRect_.left &&
+      resizeFromRect_.bottom > resizeFromRect_.top &&
+      resizeToRect_.right > resizeToRect_.left &&
+      resizeToRect_.bottom > resizeToRect_.top) {
+    *collapsed = resizeFromRect_;
+    *expanded = resizeToRect_;
+    return *collapsed;
+  }
   *collapsed = layout_.collapsedWidgetRect;
   *expanded = expanded_ ? layout_.widget : expandedWidgetRect_;
   if (expanded->right <= expanded->left || expanded->bottom <= expanded->top) {
@@ -309,7 +318,7 @@ bool FolderWindow::TickAnimation() {
   // 只有展开/收起生长；翻页（Page）不动窗口（尺寸不变，只换内容）。
   if (!justFinished) {
     const AnimKind k = anim_.kind();
-    if (k == AnimKind::Expand || k == AnimKind::Collapse) {
+    if (k == AnimKind::Expand || k == AnimKind::Collapse || k == AnimKind::Resize) {
       // ---- KI-290：窗口 = **固定画布**（两端并集 + margin），整段动画只设一次 ----
       //   旧写法每帧 `SetWindowPos(AnimatedWidgetRect(p) + margin)`，代价见 AnimCanvas() 的说明：
       //   WIC 位图 / D2D RT / DIB / ULW 表面 / 窗口重排 五项每帧重做。

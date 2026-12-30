@@ -93,17 +93,30 @@ struct RenderInput {
   // ---- B4k（D23）：收起态标签（空 = 不画；矩形来自 layout.labelRect）----
   std::wstring label{};
   int hoverIndex = -1;                   // -1 = 无；展开态鼠标悬停在哪个条目（B7b-2）
+  // 悬停胶囊平滑不透明度（0..1，默认 1.0 保持静态探针与既有行为一致；实时交互由 FolderWindow 渐入/淡出）
+  float hoverAlpha = 1.0f;
   // ---- B7b-2（2026-10-24）：按压中的条目 ----
-  //   -1 = 无；按下时该条目画 `pressFill`（比悬停更深）。**不做缩放 .96**：
-  //   缩放会改命中几何，与 D46「内容 ⊆ 容器」、D48「末帧文字位置」的既有断言冲突，
-  //   观感差异留 B7b-4 一起看（见 B7b 计划的"不做"）。
+  //   -1 = 无；按下时该条目画 `pressFill`（比悬停更深）。默认 pressScale = 1.0 保持静态断言不变；
+  //   实时交互期由 FolderWindow 传入微缩与弹簧回弹尺度（仅视觉缩放、严格裁剪在格内，不改变命中几何）。
   int pressIndex = -1;
+  int pressAnimIndex = -1;               // 松手回弹期间的条目索引（pressIndex=-1 时有效）
+  float pressScale = 1.0f;               // 0.90..1.04，默认 1.0
+  // 动态边缘镜面光向偏移（度，范围 [-28, 28]；默认 0 保证静态帧确定性）
+  float lightShiftDeg = 0.0f;
   // ---- 2026-10-28（P1-3）：拖入的**插入位**（-1 = 不画）----
   //   为什么放这里：产品早就在算插入位（`FolderWindow::dropIndex_`，OLE 的 DragOver 与
   //   内部拖动都会更新），但**没有任何渲染消费方** ⇒ 用户拖文件到面板上看不到"会插到哪"。
   //   约定：0..itemsOnPage 的**缝隙编号**（与 `b5::InsertionIndexFor` 同口径）；
   //   越界或收起态一律忽略。默认 -1 ⇒ 既有夹具/探针的像素逐字节不变。
   int dropIndex = -1;
+  // 内部重排跟随图标（仅内部拖动超过阈值后激活；默认 active=false 保证静态渲染零差异）
+  struct InternalDragVisual {
+    bool active = false;
+    int sourceCell = -1;               // 当前页内源格下标（已翻页时为 -1）
+    size_t sourceItemIdx = (size_t)-1; // items 中被拖条目下标
+    POINT cursorClient{};              // 客户区指针位置
+  };
+  InternalDragVisual internalDrag{};
   // ---- B7b-1（2026-10-24）：主题生效后的**内容色**档位 ----
   //   true  = 深色档（白字，现有形态；默认值保证所有既有夹具/探针逐字节不变）
   //   false = 浅色档（近黑字）
@@ -119,6 +132,9 @@ struct RenderInput {
   // expandProgress：1 = 完全展开；0..1 = 展开动画中（透明度 0→1、缩放 0.92→1）。
   // 传 1 时行为与本切片之前完全一致（向后兼容）。
   double expandProgress = 1.0;
+  // 网格切换平滑过渡动画（AnimKind::Resize）：不走收起块微预览，玻璃按 viewportF 伸缩。
+  bool resizeAnim = false;
+  double resizeProgress = 1.0;
 
   // ---- Apple 对齐试验（2026-10-22，用户选定「控制中心/锁屏」为基准）----
   //   Default = 现有保底材质；AppleFolder = 方向性镜面高光 + 底缘内阴影。

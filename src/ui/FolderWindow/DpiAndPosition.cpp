@@ -109,7 +109,8 @@ void FolderWindow::ApplyDpiForWindow() {
   mf::InvalidateDesktopGridCache();
   if (hasLastPos_) {
     const RECT wk = mf::WorkAreaForPoint(lastPos_);
-    lastPos_ = SnapThenClamp(lastPos_, px, wk);
+    lastPos_ = fixedMode_ ? ClampAnchorToWorkArea(lastPos_, px, wk)
+                          : SnapThenClamp(lastPos_, px, wk);
   }
 
   RECT r = rect();
@@ -239,9 +240,9 @@ void FolderWindow::RestorePosition(const FolderConfig& folder) {
   POINT want{it->second.x, it->second.y};
   const RECT work = mf::WorkAreaForPoint(want);
   // 与拖动/Create 共用同一个夹取函数（"屏幕边界概念"只有一处实现）
-  // B4i（决策 D-d）：**载入时吸附一次** —— 老位置不在格点上时消除割裂感；
-  //   落盘随下次正常保存发生（不在这里额外写盘）。
-  const POINT c = SnapThenClamp(want, px, work);
+  // B4i（决策 D-d）：**载入时吸附一次**（固定模式保留用户精确位置，不吸附小图标格点）。
+  const POINT c = fixedMode_ ? ClampAnchorToWorkArea(want, px, work)
+                             : SnapThenClamp(want, px, work);
   // 只设位置并**同步锚点**：否则 RelayoutAndRedraw 仍按旧锚点布局（窗口会被搬回去）
   lastPos_ = c;
   hasLastPos_ = true;
@@ -255,10 +256,12 @@ void FolderWindow::MoveTo(int x, int y) {
   //   不再在调用方另算一遍夹取 —— 两处各算一遍必然分叉（KI-102 同族）。
   const int px = CollapsedPx();
   const RECT work = mf::WorkAreaForPoint(POINT{x, y});
-  const POINT c = SnapThenClamp(POINT{x, y}, px, work);
+  const POINT c = fixedMode_ ? ClampAnchorToWorkArea(POINT{x, y}, px, work)
+                             : SnapThenClamp(POINT{x, y}, px, work);
   lastPos_ = c;
   hasLastPos_ = true;
   SetWindowPos(hwnd_, nullptr, c.x, c.y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+  if (fixedMode_) RelayoutAndRedraw();
 }
 
 }  // namespace mf

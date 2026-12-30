@@ -96,6 +96,7 @@ int Animator::durationMs() const {
     // 收起按 0.72 比例同步拉长（旧 220/300=0.73）：收得比展略快，但不再"啪一下收回"。
     case AnimKind::Collapse: return 360;
     case AnimKind::Page: return 220;   // 翻页不属于本次诉求，保持原值
+    case AnimKind::Resize: return 300; // 网格容量切换平滑弹簧过渡
     default: return 0;
   }
 }
@@ -107,8 +108,9 @@ void Animator::Start(AnimKind kind, double visualRangePx) {
     Stop();
     return;
   }
-  // 同型动画进行中 → 无动作（进度继续；重复调用不该让动画重来）
-  if (running_ && kind_ == kind) return;
+  // 同型动画进行中 → 无动作（进度继续；重复调用不该让动画重来）；
+  // Resize 支持连点切换时从当前帧平滑重起新终点。
+  if (running_ && kind_ == kind && kind != AnimKind::Resize) return;
 
   // ---- 2026-10-21：生长类动画**反向接续几何** ----
   //   只有 Expand↔Collapse 之间才谈得上"接续"：翻页不动窗口，几何口径也不同。

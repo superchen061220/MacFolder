@@ -339,6 +339,38 @@ void Cases::StateMatrix(bool injectBreak) {
             MeanLuma(compact, cx - 4, cy - 4, cx + 5, cy + 5) >
                 MeanLuma(blank, cx - 4, cy - 4, cx + 5, cy + 5) + 30, L"");
       if (compactOk) Renderer::SavePng(dir + L"\\P3-compact.png", compact);
+      // 2026-12-29：收起态 3×3 异形留白图标视觉边界归一化回归断言
+      {
+        const std::wstring padPath = dir + L"\\padded-icon.png";
+        RenderSurface padIcon;
+        padIcon.w = 64;
+        padIcon.h = 64;
+        padIcon.bgra.assign(64u * 64u * 4u, 0);
+        // 仅在中心 28×28（占比 44%）绘制高饱和橙红方块，四周留透明边距
+        for (int y = 18; y < 46; ++y) {
+          for (int x = 18; x < 46; ++x) {
+            const size_t idx = ((size_t)y * 64u + (size_t)x) * 4u;
+            padIcon.bgra[idx + 0] = 20;
+            padIcon.bgra[idx + 1] = 110;
+            padIcon.bgra[idx + 2] = 250;
+            padIcon.bgra[idx + 3] = 255;
+          }
+        }
+        const bool savedPad = Renderer::SavePng(padPath, padIcon);
+        RenderInput normIn = in;
+        normIn.items.resize(1);
+        normIn.items[0].iconPng = padPath;
+        RenderSurface normOut;
+        const bool okNorm = savedPad && renderer.Render(normIn, &normOut);
+        // 第 0 格位于 [want.left+8, want.left+32] × [want.top+8, want.top+32]（24×24px）
+        // 未归一化时 44% 边长仅约 10.5×10.5 ≈ 110 饱和像素；归一化（1.35×）后边长约 14×14 ≥ 145 像素
+        const int satCell0 = okNorm ? CountSaturated(normOut, want.left + 8, want.top + 8,
+                                                     want.left + 32, want.top + 32, 60)
+                                    : 0;
+        gate.Check(L"收起态 3×3 异形图标视觉归一化（有效着色像素 ≥140 且无越界）",
+                   okNorm && satCell0 >= 140,
+                   L"satCell0=" + std::to_wstring(satCell0));
+      }
       // ---- D66（2026-10-22）：收起块必须是**玻璃**，不能退回"不透明瓦片" ----
       //   用户实测（截图）：「展开是透明玻璃，收起后整块变成不透明、变黑」。
       //   机理：收起端原来画的是预热 blur 背板 + Rgba(16,17,22,.24→.10) 深色渐变 + 白纱，

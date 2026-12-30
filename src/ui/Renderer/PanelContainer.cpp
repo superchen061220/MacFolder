@@ -79,6 +79,11 @@ void Renderer::PaintPass::PreparePanel() {
       radiusDip = (float)(kPanelRadiusDip * scale * tt + radiusAtEnd * (1.0 - tt));
       containerConverged = true;
     }
+  } else if (in.resizeAnim && in.viewportF.valid()) {
+    // 网格容量切换平滑过渡：玻璃容器严格跟随亚像素 viewportF，保持标准面板圆角
+    containerRect = RectF(vl, vt, vl + vw, vt + vh);
+    radiusDip = (float)kPanelRadiusDip * scale;
+    containerConverged = true;
   }
   radiusDipFinal = radiusDip;
 }
@@ -173,12 +178,18 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
       const bool contentChanged = (in.backdropSeq != 0)
                                       ? (owner.impl_->plateSeq != in.backdropSeq)
                                       : (owner.impl_->plateStamp != stamp);
-      // 固定画布可能大于终态窗口，必须在同一局部坐标系下比较四条边。
+      // 固定画布可能大于终态窗口，必须在同一局部坐标系下比较四条边（未收敛时按 xf 映射到窗口坐标）。
       const D2D1_RECT_F dst = ToLocal(panel, origin);
-      const float remaining = (std::max)({std::fabs(cr.left - dst.left), std::fabs(cr.top - dst.top),
-                                          std::fabs(cr.right - dst.right), std::fabs(cr.bottom - dst.bottom)});
+      const D2D1_RECT_F curWinRect = containerConverged ? cr : xfRect(cr);
+      const float remaining =
+          (std::max)({std::fabs(curWinRect.left - dst.left), std::fabs(curWinRect.top - dst.top),
+                      std::fabs(curWinRect.right - dst.right), std::fabs(curWinRect.bottom - dst.bottom)});
       const bool morphingNow = (in.morphT > 0.0 || IsCollapseOvershoot(in));
-      const bool atPanel = !morphingNow || (containerConverged && remaining <= 0.75f);
+      const bool atPanel = !morphingNow || remaining <= 0.75f;
+      const float qLightShift =
+          (std::fabs(in.lightShiftDeg) < 0.05f)
+              ? 0.0f
+              : std::round(std::clamp(in.lightShiftDeg, -28.0f, 28.0f) / 0.35f) * 0.35f;
       bool rebuild = !owner.impl_->plateBmp ||
                      ((atPanel || !containerConverged) && (owner.impl_->plateW != pw || owner.impl_->plateH != ph ||
                      std::fabs(owner.impl_->plateRadiusPx - nominalRadiusPx) > 0.25f ||
@@ -186,6 +197,7 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
                      std::fabs(owner.impl_->plateBlur - in.backdropBlur) > 1.0e-4f ||
                      std::fabs(owner.impl_->plateOpacity - in.glassOpacity) > 1.0e-4f ||
                      std::fabs(owner.impl_->plateVeil - in.veilStrength) > 1.0e-4f ||
+                     std::fabs(owner.impl_->plateLightShift - qLightShift) > 0.01f ||
                      contentChanged || !sameScreen));
       // ⚠ 2026-10-22 试过"形变期不重建"来省预算，**已撤回**：
       //   形变期的容器矩形每帧在变，复用上一帧的贴图会让"背板屏幕对齐"当场破
@@ -200,6 +212,7 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
         spec.scale = scale;
         spec.look = LookForInput(in);
         spec.opacity = in.glassOpacity;
+        spec.lightShiftDeg = qLightShift;
         std::vector<uint8_t> px;
         if (ComposeGlass(in.backdrop, spec, &px)) {
           const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
@@ -215,6 +228,7 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
             owner.impl_->plateBlur = in.backdropBlur;
             owner.impl_->plateOpacity = in.glassOpacity;
             owner.impl_->plateVeil = in.veilStrength;
+            owner.impl_->plateLightShift = qLightShift;
             owner.impl_->plateStamp = stamp;
             owner.impl_->plateSeq = in.backdropSeq;
             owner.impl_->plateScreen = pscr;
@@ -259,8 +273,8 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
               const LONG left = origin.left + (LONG)std::lround(containerRect.left);
               const LONG top = origin.top + (LONG)std::lround(containerRect.top);
               const RECT sampleRect{left, top, left + iw, top + ih};
-              // 末段提前恢复原分辨率，避免最后一帧壁纸细节和高光突然跳变。
-              const bool halfRes = (iw * ih > 150 * 150) && remaining > 10.0f * scale;
+              // 末段提前恢复原分辨率，避免最后一帧壁纸细节和高光突然跳变；同时避免过早全分辨率重建顶穿 120Hz 预算。
+              const bool halfRes = (iw * ih > 150 * 150) && remaining > 4.0f * scale;
               const bool cacheHit =
                   owner.impl_->morphBmp &&
                   owner.impl_->morphHalfRes == halfRes &&
@@ -273,7 +287,8 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
                   std::fabs(in.glassStrength - owner.impl_->morphStrength) < 1.0e-3f &&
                   std::fabs(in.backdropBlur - owner.impl_->morphBlur) < 1.0e-3f &&
                   std::fabs(in.glassOpacity - owner.impl_->morphOpacity) < 1.0e-4f &&
-                  std::fabs(in.veilStrength - owner.impl_->morphVeil) < 1.0e-4f;
+                  std::fabs(in.veilStrength - owner.impl_->morphVeil) < 1.0e-4f &&
+                  std::fabs(qLightShift - owner.impl_->morphLightShift) <= 0.01f;
               if (cacheHit) {
                 rt->SetTransform(D2D1::Matrix3x2F::Identity());
                 rt->DrawBitmap(owner.impl_->morphBmp.Get(), containerRect, 1.0f,
@@ -301,8 +316,21 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
               spec.scale = scale * geomScale;
               spec.look = LookForInput(in);
               spec.opacity = in.glassOpacity;
+              spec.lightShiftDeg = qLightShift;
+              // 形变期铃形液态张力：展开/收起中段轻柔增强折射张力与扫光，两端点（morphT=0/1）严格归零。
+              const float morphTension =
+                  std::sin((float)std::clamp(in.morphT, 0.0, 1.0) * 3.14159265f);
+              if (morphTension > 0.001f) {
+                spec.look.lens.peakDispDip *= (1.0f + 0.18f * morphTension);
+                spec.lightShiftDeg = std::clamp(spec.lightShiftDeg + 8.0f * morphTension, -28.0f, 28.0f);
+              }
+              // 形变运动期（半分辨率/逐帧重建）跳过双尺度二次采样以守住 120Hz 8.33ms 预算；
+              // 静止展开态与收起态均保留完整双尺度透镜采样。
+              BackdropView morphBd = in.backdrop;
+              morphBd.sharpBgra = nullptr;
+              morphBd.sharpW = morphBd.sharpH = morphBd.sharpStride = 0;
               std::vector<uint8_t> px;
-              const bool composed = !cacheHit && ComposeGlass(in.backdrop, spec, &px);
+              const bool composed = !cacheHit && ComposeGlass(morphBd, spec, &px);
               if (composed) {
                 const D2D1_BITMAP_PROPERTIES props = D2D1::BitmapProperties(
                     D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -326,6 +354,7 @@ void Renderer::PaintPass::DrawPanelContainer(const D2D1::Matrix3x2F& xf) {
                   owner.impl_->morphBlur = in.backdropBlur;
                   owner.impl_->morphOpacity = in.glassOpacity;
                   owner.impl_->morphVeil = in.veilStrength;
+                  owner.impl_->morphLightShift = qLightShift;
                   morphGlassDrawn = true;
                   plateDrawn = true;   // 新玻璃已含全部观感 ⇒ 跳过旧叠层
                 }

@@ -140,12 +140,18 @@ class FolderWindow {
 
   // ---- B4 切片 3：网格 / 条目 / 展开收起 ----
   void SetIconResolver(IconResolver r) { iconResolver_ = std::move(r); }
-  void SetGrid(GridSpec g);
+  void SetGrid(GridSpec g, bool animate = false);
   void SetItems(std::vector<Item> items);
   // ⚠ 2026-10-15（D29）：**展开方向概念已整体删除** —— 面板不再"朝某一侧展开"，
   //   而是以块中心为中心**对称放大**（用户口径：像手机打开 App 那样）。
   //   随之删除：`ExpandDir` / `SetExpandDir` / `kDefaultExpandDir` / `--expand` CLI。
   bool SetExpanded(bool on);   // 返回"状态是否改变"（false = 已是该状态）
+  // 固定模式：大玻璃面板常驻桌面层（不置顶、不拦截窗外点击、不抢焦点、空白区拖动移动）。
+  //   可在 Create() 前调用以无动画直接以大面板建窗，也可在运行中随时切换。
+  bool SetFixedMode(bool on, bool immediate = false);
+  bool fixedMode() const { return fixedMode_; }
+  void FocusForHotkey();
+  void SetPositionCommittedHook(std::function<void()> hook) { positionCommitted_ = std::move(hook); }
   // 2026-10-31：切换时记时刻 —— 动画期"再点一下块"若落在 350ms 内视为双击第二击，
   //   必须吞掉（否则双击图标 = 展开又收回）。记录点必须在**所有**切换入口上，
   //   故写在 ToggleExpand 里（SetExpanded 的直接调用方是探针/热键，不参与双击语义）。
@@ -526,13 +532,13 @@ class FolderWindow {
 
   // 2026-10-22：`desktopMounted_` 已随桌面层挂载一起移除（产品改为 owner(Progman) 落在图标之上）。
   std::shared_ptr<std::vector<uint8_t>> backdropCur_;
+  std::shared_ptr<std::vector<uint8_t>> backdropSharpCur_;
   RECT backdropRect_{};
   // ---- A4 / KI-198（2026-10-28）：**缓冲区像素尺寸**，与 `backdropRect_`（屏幕矩形）解耦 ----
-  //   为什么必须分开存：宿主快照已降到一半分辨率 ⇒ `w/h` 不再等于 `screenRect` 的宽高。
-  //   实测教训：装配 `BackdropInput` 时用 `screenRect` 算 `w` 与 `stride`（原代码就是如此，
-  //   因为以前两者恒等）⇒ stride 比真实缓冲大一倍 ⇒ 着色器越界读 ⇒ **启动即 SEGV**。
   int backdropW_ = 0;
   int backdropH_ = 0;
+  int backdropSharpW_ = 0;
+  int backdropSharpH_ = 0;
   uint64_t backdropSeq_ = 0;
   GlassParams backdropParams_{};
   double glassStrength_ = 0.5;   // settings.glassStrength（0–1）
@@ -544,6 +550,18 @@ class FolderWindow {
   int hoverIndex_ = -1;
   int pressIndex_ = -1;
   bool trackingLeave_ = false;   // 已投递 TrackMouseEvent(TME_LEAVE)
+  // 2026-12-29：苹果原生微交互（悬停渐入 / 按压缩放弹簧回弹 / 随动边缘镜面高光；收敛即停表）
+  float hoverAlpha_ = 0.0f;
+  int pressAnimIndex_ = -1;
+  float pressScale_ = 1.0f;
+  float pressScaleVel_ = 0.0f;
+  float lightShiftDeg_ = 0.0f;
+  float lightShiftTarget_ = 0.0f;
+  bool microAnimActive_ = false;
+  double microAnimLastMs_ = 0.0;
+  void EnsureMicroAnim();
+  void StopMicroAnim();
+  void StepMicroAnim();
   void UpdateHover(POINT clientPt);   // 由 WM_MOUSEMOVE / 探针调用（客户区坐标）
   void ClearHoverAndPress();          // 收起、开始拖动、失焦时清
   // ---- B7b-3b/3c（2026-10-28）：气泡的三个动作 ----
@@ -655,7 +673,10 @@ class FolderWindow {
   //   收起动画**一帧跳完**（实测观感：窗口瞬间缩到最小、只有内容在淡变，很跳）。
   //   ⇒ 展开期间把 `layout_.widget` 记一份，收起时拿它当"起点"。
   RECT expandedWidgetRect_{};
+  RECT resizeFromRect_{};
+  RECT resizeToRect_{};
   bool expanded_ = false;
+  bool fixedMode_ = false;
   int currentPage_ = 0;
   double pageStart_ = 0.0;  // 快速翻页时可以从两页之间继续
   double PagePosition(double progress) const;
@@ -739,8 +760,10 @@ class FolderWindow {
     kPanelMenuOpenData,       // 打开数据文件夹
     kPanelMenuSettings,       // 设置（B6b 的面板）
     kPanelMenuExit,           // 退出
+    kPanelMenuToggleFixedMode = 209,  // 切换为固定模式 / 切换为缩放模式
   };
-  static const std::vector<std::wstring>& PanelMenuLabels();   // 顶层 7 项，顺序即菜单顺序
+  static const std::vector<std::wstring>& PanelMenuLabels();   // 顶层 8 项，顺序即菜单顺序
+  std::vector<std::wstring> PanelMenuLabelsForState() const;   // 按当前模式返回动态切换文案
   // B6b：右键菜单的分派规则（**可判定**，不再埋在 WndProc 的 if 链里）
   //   展开态：格 → 条目菜单；空白/外框内 → 面板菜单
   //   收起态：图标块 → **面板菜单**（UI-v8 §5：「与面板菜单同源」，保证"设置/新建/退出"可用）
@@ -868,6 +891,10 @@ class FolderWindow {
   // 拖入落点：返回 true = 已接受（此时面板上已经出现**占位条目**，A2 的 ≤300ms 从这里起算）
   bool AcceptDropFiles(const std::vector<std::wstring>& paths, int insertionIndex);
   void SetDropHighlight(int index);
+  void OnDropHover(POINT ptScreen, const b5::DropTargetInfo& info, bool accepted);
+  void OnDropLeave();
+  bool AcceptInternalTransfer(const std::wstring& sourcePath, bool ownedCopy,
+                              int insertionIndex, bool* crossVolumeFallbackCopy = nullptr);
   // 后台复制完成的通知取样（**只在 UI 线程调用**）：有完成项就定稿/回滚并落盘
   static constexpr UINT kDropReadyMessage = WM_APP + 13;
   void PumpDropCompletions();
@@ -957,14 +984,25 @@ class FolderWindow {
 
   // B6：面板菜单（钩子 + 夹具注入 + 添加顺序快照）
   std::function<void(int)> panelMenu_;
+  std::function<void()> positionCommitted_;
 #ifdef MF_WITH_PROBES
   int injectedPanelChoice_ = -2;   // -2 = 未注入（走真实菜单）
 #endif
   int lastPanelMenuAction_ = kPanelMenuNone;
 
   folder_detail::InternalDrag idrag_;
+  bool dropHoverExpandArmed_ = false;
+  bool autoExpandedByDrop_ = false;
+  int dragEdgePageDir_ = 0;
 
   // 由界面产生的写动作统一走这几条（**每条都落盘 + 记撤销**，不各写一份）
+  void CancelDragTimers();
+  void UpdateDragEdgePaging(POINT ptScreen, bool active);
+  void FireDropHoverExpand();
+  void FireDragEdgePage();
+  bool IsPointInCellContent(int cell, POINT ptScreen) const;
+  bool BeginPanelDrag(POINT ptScreen, bool middleButton = false);
+  void FinishPanelDrag();
   void ClearPendingLaunch();
   bool FlushPendingLaunch();
   bool StartDragOutByIndex(int idx, int reportCell);
@@ -982,6 +1020,9 @@ class FolderWindow {
   bool ApplyRemoveReference(int idx);
   std::wstring lastUndoMessage_;
   std::unique_ptr<b5::UndoBackups> backups_;
+  // 拖出 MOVE 后已被移出模型但可能尚未被资源管理器删掉的旧托管文件路径（下次拖入/退出时安全回收，防止 1-/2- 标号累积）
+  std::vector<std::wstring> evictedOwnedPaths_;
+  void ReclaimEvictedOwnedFiles(const std::vector<std::wstring>& incomingPaths = {});
 };
 
 }  // namespace mf

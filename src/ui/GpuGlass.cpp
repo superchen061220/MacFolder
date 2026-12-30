@@ -50,8 +50,9 @@ cbuffer P : register(b0) {
   float  gShadowH;         float gTintTop;     float gTintBottom; float gSat;
   float  gBright;          float gBaseAlpha;   float2 gPad;
 };
-Texture2D    gBg  : register(t0);
-SamplerState gSmp : register(s0);
+Texture2D    gBg      : register(t0);
+Texture2D    gBgSharp : register(t1);
+SamplerState gSmp     : register(s0);
 
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 
@@ -96,6 +97,10 @@ float3 SampleRaw(float2 screenPt) {
   float2 uv = (screenPt - gBackdropOrigin) / gBackdropSize;
   return gBg.SampleLevel(gSmp, uv, 0).rgb;
 }
+float3 SampleSharpRaw(float2 screenPt) {
+  float2 uv = (screenPt - gBackdropOrigin) / gBackdropSize;
+  return gBgSharp.SampleLevel(gSmp, uv, 0).rgb;
+}
 
 float3 LinToSrgb3(float3 l) {
   l = saturate(l);
@@ -113,21 +118,41 @@ float4 PSMain(VSOut i) : SV_Target {
   if (dist < -0.5) discard;
   float cov = saturate(dist + 0.5);
 
-  // ---- 1. 折射（向外采样，线性光空间）----
+  // ---- 1. 液态弯月面折射（向外采样，线性光空间，与 CPU 同源）----
   float edgeT = saturate(1.0 - dist / max(gBand, 1.0));
-  float corner = nrm.x * nrm.y;
-  float disp = gPeak * pow(edgeT, max(gFalloff, 0.5)) *
-               (2.35 - 1.35 * edgeT + 6.0 * corner * corner * (1.0 - edgeT));
+  float corner4 = 4.0 * nrm.x * nrm.x * nrm.y * nrm.y;
+  float disp = 0.0;
+  if (edgeT > 0.0) {
+    float baseDisp = (abs(gFalloff - 2.0) < 0.001)
+                         ? (edgeT * sqrt(edgeT) * (0.85 + 0.15 * edgeT))
+                         : pow(edgeT, max(gFalloff, 0.5) * 0.85);
+    float shoulder = 1.15 + 1.65 * corner4;
+    float lip = 0.28 * edgeT * edgeT * edgeT * (1.0 + 0.45 * corner4);
+    disp = gPeak * (baseDisp * (1.0 + shoulder * (1.0 - edgeT)) + lip);
+  }
   float2 sp = gGlassOrigin + p + nrm * disp;
   float3 c;
+  float sharpMix = (edgeT > 0.001) ? (gPad.y * edgeT * sqrt(edgeT)) : 0.0;
   if (disp > 0.05 && gChroma > 0.0) {
-    float3 a = SampleRaw(sp + nrm * disp * gChroma);
+    float localChroma = gChroma * (0.45 + 0.90 * edgeT * edgeT + 0.95 * corner4);
+    float2 spR = sp + nrm * disp * localChroma;
+    float2 spB = sp - nrm * disp * localChroma;
+    float3 a = SampleRaw(spR);
     float3 m = SampleRaw(sp);
-    float3 b = SampleRaw(sp - nrm * disp * gChroma);
+    float3 b = SampleRaw(spB);
     // 与 CPU 同方向：R 取 +chroma（a.b）、G 取中间（m.g）、B 取 -chroma（b.r）
     c = float3(a.b, m.g, b.r);
+    if (sharpMix > 0.001) {
+      float3 sa = SampleSharpRaw(spR);
+      float3 sm = SampleSharpRaw(sp);
+      float3 sb = SampleSharpRaw(spB);
+      c = lerp(c, float3(sa.b, sm.g, sb.r), sharpMix);
+    }
   } else {
     c = SampleRaw(sp).bgr;
+    if (sharpMix > 0.001) {
+      c = lerp(c, SampleSharpRaw(sp).bgr, sharpMix);
+    }
   }
 
   // ---- 2. 线性光单次 Rec.709 饱和度提鲜 + 清澈水晶透射（零冷蓝偏色）----
@@ -144,7 +169,7 @@ float4 PSMain(VSOut i) : SV_Target {
   float vT = i.uv.y;
   float tintA = lerp(gTintTop, gTintBottom, vT);
   float wide = max(1.0, gBand * 1.5);
-  // 弧形水晶表面反光与中性白纱（纯白混合）
+  // 纯净水晶表面反光与克制白纱（收薄塑料白雾）
   float u = i.uv.x;
   float arc = vT + 0.42f * u - 0.22f * u * u;
   float sky = saturate(1.0f - arc * 1.65f);
@@ -152,45 +177,52 @@ float4 PSMain(VSOut i) : SV_Target {
   float pool = saturate((vT + 0.48f * u - 0.86f) * 1.65f);
   float reflection = gGlowStrength *
                      (1.45f * sky * sky + 0.72f * strip * strip + 0.85f * pool * pool);
-  float veil = saturate(0.45 * tintA + 0.20 * reflection);
+  float veil = saturate(0.28 * tintA + 0.07 * reflection);
   c = lerp(c, float3(1.0, 1.0, 1.0), veil);
 
-  // 轻盈透镜内缘层次
+  // 液态厚壁内缘暗槽
   float d = dist / gRimPx;
   float facing = dot(nrm, L);
   float back = saturate(-facing);
-  float groove = saturate(1.0f - abs(d - 1.55f) * 0.78f);
+  float groove = smoothstep(0.75, 1.55, d) * (1.0 - smoothstep(1.55, 3.45, d));
   float shadow = saturate(1.0f - dist / max(gShadowH, 1.0));
-  float keep = 1.0f - (0.72f * gShadowA) *
-               (1.05f * groove * groove + shadow * shadow * (0.18f + 0.58f * back));
+  float grooveWeight = 0.52 + 0.44 * back + 0.24 * corner4;
+  float keep = max(0.86, 1.0 - gShadowA *
+               (0.52 * groove * grooveWeight + 0.45 * shadow * shadow * (0.14 + 0.46 * back)));
   c *= keep;
 
-  // 菲涅尔掠射清辉 + 迎光天光 + 对角焦散反弹（纯白水晶光泽）
+  // 菲涅尔掠射清辉 + 迎光天光 + 对角角部焦散反弹（纯白水晶光泽）
   float skyEdge = saturate(1.0f - dist / max(gGlowW, 1.0));
   float lower = saturate(1.0f - (gSize.y - p.y) / max(gBounceH, 1.0));
-  float focus = saturate(1.0f - abs(d - 3.0f) * 0.36f);
+  float focus = saturate(1.0f - abs(d - 2.85f) * 0.38f);
   float graze = saturate(1.0f - dist / wide);
-  float scatter = saturate(0.32f * (
-      0.22f * graze * graze * (0.24f + 0.76f * facing * facing)
-      + gGlowStrength * 1.25f * skyEdge * skyEdge * saturate(facing)
-      + gBounceStrength * (0.50f * lower * lower + 1.45f * focus * focus * back * back)));
+  float cornerGain = 1.0 + 0.48 * corner4;
+  float scatter = saturate(0.30f * (
+      0.22f * graze * graze * (0.18f + 0.82f * facing * facing) * cornerGain
+      + gGlowStrength * 1.15f * skyEdge * skyEdge * saturate(facing) * cornerGain
+      + gBounceStrength * (0.36f * lower * lower + 1.55f * focus * focus * back * back * cornerGain)));
   c = lerp(c, float3(1.0, 1.0, 1.0), scatter);
 
+  // 斜对角聚光镜面环（与 CPU RimAlphaAtDir 同源）
   float ndl = saturate(facing);
-  float dir = gRimAmbient + (1.0 - gRimAmbient) * pow(ndl, 1.6);
-  float bandMask = smoothstep(0.0, gRimPx * 0.45, dist)
-                 * (1.0 - smoothstep(gRimPx * 0.45, gRimPx * 1.70, dist));
-  float catchEdge = 1.0 - smoothstep(0.0, gRimPx * 0.9, abs(dist));
-
-  float returnLight = gRimStrength * back * back * (0.075 + 0.045 * back * back);
-  float amp = lerp(gRimFloor, gRimStrength, dir);
-  float topWeight = (nrm.y < 0.0) ? 1.0 : 0.58;
-  float sheen = 0.16 * amp + nrm.y * nrm.y * topWeight * (0.18 + 0.24 * amp) + returnLight;
-  float rimA = saturate(sheen * bandMask + 0.068 * catchEdge * (0.45 + 0.55 * dir));
+  float pri = (ndl * ndl) * (0.64 + 0.66 * corner4);
+  float sec = (back * back * back) * (0.16 + 0.26 * corner4);
+  float dirGlow = gRimAmbient * 0.35 + (1.0 - gRimAmbient * 0.35) * saturate(pri + sec);
+  float bandMask = smoothstep(0.0, gRimPx * 0.35, dist)
+                 * (1.0 - smoothstep(gRimPx * 0.35, gRimPx * 1.25, dist));
+  float knifeEdge = 1.0 - smoothstep(0.0, gRimPx * 0.65, abs(dist));
+  float amp = lerp(gRimFloor * 0.55, gRimStrength, dirGlow);
+  float topBias = (nrm.y < 0.0) ? 1.0 : 0.62;
+  float sheen = (0.08 + 0.78 * amp) * (0.52 + 0.48 * topBias * (0.42 + 0.58 * corner4));
+  float knife = knifeEdge * (0.09 + 0.72 * saturate(pri * 1.05 + sec * 0.75));
+  float rimA = saturate(sheen * bandMask + knife);
   c = lerp(c, float3(1.0, 1.0, 1.0), rimA);
 
-  // ---- 8. 线性光 → sRGB 输出（预乘；边光抬 alpha）----
-  float alpha = cov * (gBaseAlpha + (1.0 - gBaseAlpha) * rimA);
+  // ---- 8. 线性光 → sRGB 输出（预乘；折射边带密封消重影，中心保 baseAlpha 真透与 1/255 命中保底）----
+  float bevelSeal = smoothstep(0.08, 0.78, edgeT) * (0.60 + 0.34 * saturate(gBaseAlpha / 0.35));
+  float edgeA = max(rimA, bevelSeal);
+  float hitFloor = (cov >= 0.5) ? (1.0 / 255.0) : 0.0;
+  float alpha = max(hitFloor, cov * (gBaseAlpha + (1.0 - gBaseAlpha) * edgeA));
   float3 srgb = LinToSrgb3(c);
   float3 rgb = (gPad.x < 0.5) ? srgb.bgr : srgb;
   return float4(rgb * alpha, alpha);
@@ -229,7 +261,7 @@ GpuGlassParams ParamsFromLook(const PlateSpec& spec, const RECT& glassScreen,
   p.rimStrength = l.spec.rimStrength;
   p.rimFloor = l.spec.rimFloor;
   p.rimAmbient = l.spec.ambient;
-  p.lightAngleDeg = l.spec.lightAngleDeg;
+  p.lightAngleDeg = l.spec.lightAngleDeg + std::clamp(spec.lightShiftDeg, -28.0f, 28.0f);
   p.bounceStrength = l.spec.bounceStrength;
   p.bounceHeightPx = l.spec.bounceHeightDip * s;
   p.innerGlowStrength = l.spec.innerGlowStrength;
@@ -256,6 +288,10 @@ struct GpuGlass::Impl {
   ComPtr<ID3D11Texture2D> bgTex;
   ComPtr<ID3D11ShaderResourceView> bgSrv;
   int bgW = 0, bgH = 0;
+  ComPtr<ID3D11Texture2D> sharpTex;
+  ComPtr<ID3D11ShaderResourceView> sharpSrv;
+  int sharpW = 0, sharpH = 0;
+  bool useSharp_ = false;
   ComPtr<ID3D11Texture2D> rtTex;
   ComPtr<ID3D11RenderTargetView> rtRtv;
   int rtW = 0, rtH = 0;
@@ -267,6 +303,7 @@ struct GpuGlass::Impl {
 
   bool CompileShaders();
   bool EnsureBackdrop(int w, int h);
+  bool EnsureSharpBackdrop(int w, int h);
   bool EnsureRT(int w, int h);
   bool Draw(const GpuGlassParams& p);
 };
@@ -322,6 +359,33 @@ bool GpuGlass::Impl::EnsureBackdrop(int w, int h) {
   }
   bgW = w;
   bgH = h;
+  return true;
+}
+
+bool GpuGlass::Impl::EnsureSharpBackdrop(int w, int h) {
+  if (sharpTex && sharpW == w && sharpH == h) return true;
+  sharpSrv.Reset();
+  sharpTex.Reset();
+  D3D11_TEXTURE2D_DESC d{};
+  d.Width = (UINT)w;
+  d.Height = (UINT)h;
+  d.MipLevels = 1;
+  d.ArraySize = 1;
+  d.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  d.SampleDesc.Count = 1;
+  d.Usage = D3D11_USAGE_DYNAMIC;
+  d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  if (FAILED(dev->CreateTexture2D(&d, nullptr, sharpTex.GetAddressOf()))) {
+    err = L"边缘背板纹理创建失败";
+    return false;
+  }
+  if (FAILED(dev->CreateShaderResourceView(sharpTex.Get(), nullptr, sharpSrv.GetAddressOf()))) {
+    err = L"边缘背板 SRV 创建失败";
+    return false;
+  }
+  sharpW = w;
+  sharpH = h;
   return true;
 }
 
@@ -386,6 +450,7 @@ bool GpuGlass::Impl::Draw(const GpuGlassParams& p) {
   data.bright = p.brightness;
   data.baseAlpha = p.baseAlpha;
   data.pad0 = swapOut_ ? 1.0f : 0.0f;
+  data.pad1 = (useSharp_ && sharpSrv) ? std::clamp(p.lensSharpMix, 0.0f, 1.0f) : 0.0f;
   ctx->UpdateSubresource(cb.Get(), 0, nullptr, &data, 0, 0);
 
   ID3D11RenderTargetView* rtv = extRtv_ ? extRtv_ : rtRtv.Get();
@@ -399,14 +464,15 @@ bool GpuGlass::Impl::Draw(const GpuGlassParams& p) {
   ctx->PSSetConstantBuffers(0, 1, &cbs);
   ctx->VSSetShader(vs.Get(), nullptr, 0);
   ctx->PSSetShader(ps.Get(), nullptr, 0);
-  ID3D11ShaderResourceView* srv = bgSrv.Get();
-  ctx->PSSetShaderResources(0, 1, &srv);
+  ID3D11ShaderResourceView* srvs[2] = {
+      bgSrv.Get(), (useSharp_ && sharpSrv) ? sharpSrv.Get() : bgSrv.Get()};
+  ctx->PSSetShaderResources(0, 2, srvs);
   ID3D11SamplerState* samp = smp.Get();
   ctx->PSSetSamplers(0, 1, &samp);
   ctx->Draw(3, 0);
   // 解绑，避免下一帧 SRV/RT 冲突
-  ID3D11ShaderResourceView* none[1] = {nullptr};
-  ctx->PSSetShaderResources(0, 1, none);
+  ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
+  ctx->PSSetShaderResources(0, 2, none);
   ID3D11RenderTargetView* noRtv[1] = {nullptr};
   ctx->OMSetRenderTargets(1, noRtv, nullptr);
   return true;
@@ -505,7 +571,27 @@ bool GpuGlass::RenderToCpu(const GpuGlassParams& p, const uint8_t* backdrop, int
   }
   m->ctx->Unmap(m->bgTex.Get(), 0);
 
-  if (!m->Draw(p)) {
+  m->useSharp_ = false;
+  if (p.sharpBackdrop && p.sharpW > 0 && p.sharpH > 0 && p.sharpStride >= p.sharpW * 4 &&
+      p.lensSharpMix > 0.001f) {
+    if (!m->EnsureSharpBackdrop(p.sharpW, p.sharpH)) {
+      if (err) *err = m->err;
+      return false;
+    }
+    D3D11_MAPPED_SUBRESOURCE smap{};
+    if (SUCCEEDED(m->ctx->Map(m->sharpTex.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &smap))) {
+      for (int y = 0; y < p.sharpH; ++y) {
+        std::memcpy((uint8_t*)smap.pData + (size_t)y * smap.RowPitch,
+                    p.sharpBackdrop + (size_t)y * (size_t)p.sharpStride, (size_t)p.sharpW * 4);
+      }
+      m->ctx->Unmap(m->sharpTex.Get(), 0);
+      m->useSharp_ = true;
+    }
+  }
+
+  const bool drawn = m->Draw(p);
+  m->useSharp_ = false;
+  if (!drawn) {
     if (err) *err = m->err;
     return false;
   }

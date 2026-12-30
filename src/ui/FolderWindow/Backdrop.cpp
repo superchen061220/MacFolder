@@ -280,8 +280,12 @@ bool FolderWindow::TakeBackdropIfReady(bool* unchanged) {
   lastRefreshMs_ = anim_.Now();
   {
     std::lock_guard<std::mutex> lk(backdropMu_);
+    const bool sharpSame =
+        (!backdropSharpCur_ && r.sharpBgra.empty()) ||
+        (backdropSharpCur_ && backdropSharpW_ == r.sharpW && backdropSharpH_ == r.sharpH &&
+         *backdropSharpCur_ == r.sharpBgra);
     if (backdropCur_ && backdropW_ == r.w && backdropH_ == r.h &&
-        EqualRect(&backdropRect_, &r.screenRect) && *backdropCur_ == r.bgra) {
+        EqualRect(&backdropRect_, &r.screenRect) && *backdropCur_ == r.bgra && sharpSame) {
       if (unchanged) *unchanged = true;
       return true;
     }
@@ -289,6 +293,15 @@ bool FolderWindow::TakeBackdropIfReady(bool* unchanged) {
     backdropRect_ = r.screenRect;
     backdropW_ = r.w;
     backdropH_ = r.h;
+    if (!r.sharpBgra.empty() && r.sharpW > 0 && r.sharpH > 0) {
+      backdropSharpCur_ = std::make_shared<std::vector<uint8_t>>(std::move(r.sharpBgra));
+      backdropSharpW_ = r.sharpW;
+      backdropSharpH_ = r.sharpH;
+    } else {
+      backdropSharpCur_.reset();
+      backdropSharpW_ = 0;
+      backdropSharpH_ = 0;
+    }
     ++backdropSeq_;
   }
   Log::Info(L"D77b: 背板就绪 " + std::to_wstring(r.w) + L"x" + std::to_wstring(r.h) +

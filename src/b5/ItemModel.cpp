@@ -43,7 +43,7 @@ IngestAction DecideIngest(const std::wstring& path, bool isDirectory, bool isExe
   if (path.empty()) return IngestAction::Reject;
   // 特殊项："此电脑"、驱动器根（以 \ 结尾）—— 建不出有意义的条目
   if (path.back() == L'\\' || path.back() == L'/') return IngestAction::Reject;
-  if (ExtIs(path, L".exe") || isExeOnDisk) return IngestAction::AddExeEntry;
+  if (!isDirectory && (ExtIs(path, L".exe") || isExeOnDisk)) return IngestAction::AddExeEntry;
   // ⚠ 顺序要紧：`.lnk` / `.url` 必须**先于**目录判定。
   //   实测踩到（本夹具第一版）：从资源管理器拖出来的快捷方式，Shell 报的属性里常带
   //   FILE_ATTRIBUTE_DIRECTORY（.lnk 指向目录时尤其明显）⇒ 若先按 isDirectory 分支，

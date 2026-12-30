@@ -1,19 +1,24 @@
 #include "b5/OleDrop.h"
 
-#include <shlobj_core.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
+#include <cstring>
+
+#include "common/Dpi.h"
 #include "common/Log.h"
 #include "common/Util.h"
 
 namespace mf::b5 {
 namespace {
 
+thread_local DragOutContext* g_activeDragOut = nullptr;
+
 // CF_HDROP 的 FORMATETC（tymed = HGLOBAL）
 FORMATETC FmtHDrop() {
   FORMATETC f{};
-  // 2026-10-28：原先这里先 `RegisterClipboardFormatW(CFSTR_SHELLIDLIST)` 再被下一行覆盖
-  //   —— 纯死调用，而它出现在 GetData/QueryGetData/ExtractDropPaths 的每次格式比对里
-  //   （拖入时 OLE 会反复问）。删掉，只留真正用的 CF_HDROP。
   f.cfFormat = CF_HDROP;
   f.ptd = nullptr;
   f.dwAspect = DVASPECT_CONTENT;
@@ -28,6 +33,16 @@ CLIPFORMAT PreferredDropEffectFormat() {
   return f;
 }
 
+CLIPFORMAT PerformedDropEffectFormat() {
+  static CLIPFORMAT f = (CLIPFORMAT)RegisterClipboardFormatW(CFSTR_PERFORMEDDROPEFFECT);
+  return f;
+}
+
+CLIPFORMAT LogicalPerformedDropEffectFormat() {
+  static CLIPFORMAT f = (CLIPFORMAT)RegisterClipboardFormatW(CFSTR_LOGICALPERFORMEDDROPEFFECT);
+  return f;
+}
+
 FORMATETC FmtDropEffect() {
   FORMATETC f{};
   f.cfFormat = PreferredDropEffectFormat();
@@ -39,7 +54,110 @@ FORMATETC FmtDropEffect() {
 }
 
 bool FmtIs(const FORMATETC* a, const FORMATETC* b) {
-  return a && b && a->cfFormat == b->cfFormat && a->tymed & b->tymed;
+  return a && b && a->cfFormat == b->cfFormat && a->dwAspect == b->dwAspect &&
+         a->lindex == b->lindex && (a->tymed & b->tymed) != 0;
+}
+
+HGLOBAL CloneHGlobal(HGLOBAL src) {
+  if (!src) return nullptr;
+  const SIZE_T bytes = GlobalSize(src);
+  if (bytes == 0) return nullptr;
+  const void* pSrc = GlobalLock(src);
+  if (!pSrc) return nullptr;
+  HGLOBAL dst = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (dst) {
+    void* pDst = GlobalLock(dst);
+    if (pDst) {
+      std::memcpy(pDst, pSrc, bytes);
+      GlobalUnlock(dst);
+    } else {
+      GlobalFree(dst);
+      dst = nullptr;
+    }
+  }
+  GlobalUnlock(src);
+  return dst;
+}
+
+bool CloneStgMedium(const STGMEDIUM& src, STGMEDIUM* dst) {
+  if (!dst) return false;
+  ZeroMemory(dst, sizeof(*dst));
+  dst->tymed = src.tymed;
+  dst->pUnkForRelease = nullptr;
+  switch (src.tymed) {
+    case TYMED_HGLOBAL: {
+      dst->hGlobal = CloneHGlobal(src.hGlobal);
+      return dst->hGlobal != nullptr;
+    }
+    case TYMED_GDI: {
+      dst->hBitmap = (HBITMAP)CopyImage(src.hBitmap, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION);
+      return dst->hBitmap != nullptr;
+    }
+    case TYMED_ISTREAM: {
+      dst->pstm = src.pstm;
+      if (dst->pstm) dst->pstm->AddRef();
+      return dst->pstm != nullptr;
+    }
+    case TYMED_ISTORAGE: {
+      dst->pstg = src.pstg;
+      if (dst->pstg) dst->pstg->AddRef();
+      return dst->pstg != nullptr;
+    }
+    default:
+      return false;
+  }
+}
+
+// 尝试为外部 OLE 拖出附加系统原生半透明拖拽图标（失败静默降级为无图拖出）
+void AttachShellDragImage(HWND owner, const std::wstring& path, IDataObject* data) {
+  if (!data || path.empty()) return;
+  SHFILEINFOW sfi{};
+  if (!SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) ||
+      !sfi.hIcon) {
+    return;
+  }
+  const UINT dpi = owner ? mf::DpiForWindow(owner) : 96u;
+  const int sizePx = MulDiv(48, (int)dpi, 96);
+
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = sizePx;
+  bi.bmiHeader.biHeight = -sizePx;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HDC screenDc = GetDC(nullptr);
+  HDC memDc = screenDc ? CreateCompatibleDC(screenDc) : nullptr;
+  HBITMAP bmp = memDc ? CreateDIBSection(memDc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+  if (bmp && bits && memDc) {
+    std::memset(bits, 0, (size_t)sizePx * (size_t)sizePx * 4);
+    HGDIOBJ old = SelectObject(memDc, bmp);
+    DrawIconEx(memDc, 0, 0, sfi.hIcon, sizePx, sizePx, 0, nullptr, DI_NORMAL);
+    SelectObject(memDc, old);
+  }
+  if (memDc) DeleteDC(memDc);
+  if (screenDc) ReleaseDC(nullptr, screenDc);
+  DestroyIcon(sfi.hIcon);
+  if (!bmp) return;
+
+  Microsoft::WRL::ComPtr<IDragSourceHelper> helper;
+  HRESULT hr = CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(helper.GetAddressOf()));
+  if (SUCCEEDED(hr) && helper) {
+    SHDRAGIMAGE shdi{};
+    shdi.sizeDragImage = SIZE{sizePx, sizePx};
+    shdi.ptOffset = POINT{sizePx / 2, sizePx / 2};
+    shdi.hbmpDragImage = bmp;
+    shdi.crColorKey = CLR_NONE;
+    hr = helper->InitializeFromBitmap(&shdi, data);
+    if (SUCCEEDED(hr)) {
+      // 成功时 IDragSourceHelper / IDataObject 接管 bmp 所有权
+      return;
+    }
+  }
+  DeleteObject(bmp);
 }
 
 // HGLOBAL → 路径列表（CF_HDROP 的标准布局：DROPFILES 头 + 宽字符路径列表）
@@ -96,6 +214,14 @@ HGLOBAL HDropFromPaths(const std::vector<std::wstring>& paths) {
 }
 
 }  // namespace
+
+ActiveDragOutScope::ActiveDragOutScope(DragOutContext* ctx) : prev_(g_activeDragOut) {
+  g_activeDragOut = ctx;
+}
+
+ActiveDragOutScope::~ActiveDragOutScope() {
+  g_activeDragOut = prev_;
+}
 
 bool ExtractDropPaths(IDataObject* data, std::vector<std::wstring>* out) {
   if (!data || !out) return false;
@@ -156,18 +282,49 @@ void DropTarget::Unregister() {
   }
 }
 
-int DropTarget::ComputeInsertionIndex(POINT ptScreen) const {
+int DropTarget::ComputeInsertionIndex(POINT ptScreen, DropTargetInfo* outInfo) const {
   if (!host_) return -1;
-  DropTargetInfo info{};
-  // 用"左半边"口径查询一次即可得到格子号；真正的半边由调用方在 DragOver 里按细节再判
-  info = host_->QueryDropTargetInfo(ptScreen, false);
+  DropTargetInfo info = host_->QueryDropTargetInfo(ptScreen, false);
+  if (outInfo) *outInfo = info;
   if (!AcceptsDrop(info)) return -1;
-  return InsertionIndexFor(info, false);
+  return InsertionIndexFor(info, info.rightHalf);
 }
 
-STDMETHODIMP DropTarget::DragEnter(IDataObject* data, DWORD, POINTL pt, DWORD* effect) {
+DWORD DropTarget::NegotiateEffect(IDataObject* data, DWORD keyState, DWORD sourceAllowed,
+                                  bool* isInternalTransfer) const {
+  if (isInternalTransfer) *isInternalTransfer = false;
+  if (g_activeDragOut && data && g_activeDragOut->dataObj == data) {
+    // #1 防自拖：从本窗口拖出又拖回本窗口，拒绝投放，杜绝自我复制/重复引用
+    if (hwnd_ && g_activeDragOut->sourceHwnd == hwnd_) {
+      return DROPEFFECT_NONE;
+    }
+    // #5 跨 MacFolder 窗口转移：异窗默认 MOVE（按 Ctrl 为 COPY）
+    if (hwnd_ && g_activeDragOut->sourceHwnd && g_activeDragOut->sourceHwnd != hwnd_) {
+      if ((keyState & MK_CONTROL) != 0) {
+        return sourceAllowed & DROPEFFECT_COPY;
+      }
+      if (isInternalTransfer) *isInternalTransfer = true;
+      if (sourceAllowed & DROPEFFECT_MOVE) return DROPEFFECT_MOVE;
+      return sourceAllowed & DROPEFFECT_COPY;
+    }
+  }
+  return sourceAllowed & AllowedEffectsForDropIn();
+}
+
+void DropTarget::ClearDragState(bool notifyLeave) {
+  dragAccepted_ = false;
+  currentData_ = nullptr;
+  lastIndex_ = -1;
+  if (host_) {
+    host_->OnDropHighlight(-1);
+    if (notifyLeave) host_->OnDropLeave();
+  }
+}
+
+STDMETHODIMP DropTarget::DragEnter(IDataObject* data, DWORD keyState, POINTL pt, DWORD* effect) {
   const DWORD sourceAllowed = effect ? *effect : DROPEFFECT_NONE;
-  const DWORD negotiated = sourceAllowed & AllowedEffectsForDropIn();
+  currentData_ = data;
+  const DWORD negotiated = NegotiateEffect(data, keyState, sourceAllowed);
   std::vector<std::wstring> paths;
   // 只接文件；不接纯文本/位图（设计 §7.9 只定义 CF_HDROP，CF_UNICODETEXT 作 URL 兜底属 B6）
   dragAccepted_ = ExtractDropPaths(data, &paths);
@@ -176,67 +333,77 @@ STDMETHODIMP DropTarget::DragEnter(IDataObject* data, DWORD, POINTL pt, DWORD* e
       lastIndex_ = -1;
       if (host_) host_->OnDropHighlight(-1);
     }
+    if (host_) host_->OnDropHover(POINT{pt.x, pt.y}, DropTargetInfo{}, false);
     if (effect) *effect = DROPEFFECT_NONE;
     mf::Log::Info(!dragAccepted_
                       ? L"DropTarget: DragEnter 被拒（IDataObject 里没有 CF_HDROP）"
-                      : L"DropTarget: DragEnter 被拒（源端不允许复制）");
+                      : L"DropTarget: DragEnter 被拒（源端不允许或自拖保护）");
     return S_OK;
   }
   const POINT sp{pt.x, pt.y};
-  const int idx = ComputeInsertionIndex(sp);
+  DropTargetInfo info{};
+  const int idx = ComputeInsertionIndex(sp, &info);
   if (idx < 0) {
     if (lastIndex_ >= 0) {
       lastIndex_ = -1;
       if (host_) host_->OnDropHighlight(-1);
     }
+    if (host_) host_->OnDropHover(sp, info, false);
     if (effect) *effect = DROPEFFECT_NONE;
     return S_OK;
   }
   lastIndex_ = idx;
-  if (host_) host_->OnDropHighlight(idx);
-  if (effect) *effect = negotiated;   // FD-03：仅在与源端允许集合有交集时给 COPY
+  if (host_) {
+    host_->OnDropHighlight(idx);
+    host_->OnDropHover(sp, info, true);
+  }
+  if (effect) *effect = negotiated;
   mf::Log::Info(L"DropTarget: DragEnter 接受 " + std::to_wstring(paths.size()) +
                 L" 个文件，插入位=" + std::to_wstring(idx));
   return S_OK;
 }
 
-STDMETHODIMP DropTarget::DragOver(DWORD, POINTL pt, DWORD* effect) {
+STDMETHODIMP DropTarget::DragOver(DWORD keyState, POINTL pt, DWORD* effect) {
   const DWORD sourceAllowed = effect ? *effect : DROPEFFECT_NONE;
-  const DWORD negotiated = sourceAllowed & AllowedEffectsForDropIn();
+  const DWORD negotiated = NegotiateEffect(currentData_, keyState, sourceAllowed);
+  const POINT sp{pt.x, pt.y};
   if (!dragAccepted_ || negotiated == DROPEFFECT_NONE) {
     if (effect) *effect = DROPEFFECT_NONE;
     if (lastIndex_ >= 0) { lastIndex_ = -1; if (host_) host_->OnDropHighlight(-1); }
+    if (host_) host_->OnDropHover(sp, DropTargetInfo{}, false);
     return S_OK;
   }
-  const POINT sp{pt.x, pt.y};
-  const int idx = ComputeInsertionIndex(sp);
+  DropTargetInfo info{};
+  const int idx = ComputeInsertionIndex(sp, &info);
   if (idx < 0) {
     if (effect) *effect = DROPEFFECT_NONE;
     if (lastIndex_ >= 0) { lastIndex_ = -1; if (host_) host_->OnDropHighlight(-1); }
+    if (host_) host_->OnDropHover(sp, info, false);
     return S_OK;
   }
   if (idx != lastIndex_) {
     lastIndex_ = idx;
     if (host_) host_->OnDropHighlight(idx);
   }
+  if (host_) host_->OnDropHover(sp, info, true);
   if (effect) *effect = negotiated;
   return S_OK;
 }
 
 STDMETHODIMP DropTarget::DragLeave() {
-  dragAccepted_ = false;
-  lastIndex_ = -1;
-  if (host_) host_->OnDropHighlight(-1);
+  ClearDragState(true);
   return S_OK;
 }
 
-STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect) {
+STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD keyState, POINTL pt, DWORD* effect) {
   const DWORD sourceAllowed = effect ? *effect : DROPEFFECT_NONE;
-  const DWORD negotiated = sourceAllowed & AllowedEffectsForDropIn();
-  DragLeave();   // 包括取路径失败、效果不兼容和无效落点，均结束本次拖动。
+  bool isInternalTransfer = false;
+  const DWORD negotiated = NegotiateEffect(data, keyState, sourceAllowed, &isInternalTransfer);
+  // 真实放下不触发 OnDropLeave（避免把刚由悬停自动展开的面板在放下瞬间收起）
+  ClearDragState(false);
   if (effect) *effect = DROPEFFECT_NONE;   // 先置 NONE：任何一步失败都不能谎称"已接收"
   if (negotiated == DROPEFFECT_NONE) {
-    mf::Log::Info(L"DropTarget: Drop 被拒（源端不允许复制）");
+    mf::Log::Info(L"DropTarget: Drop 被拒（源端不允许或自拖保护）");
     return S_OK;
   }
   std::vector<std::wstring> paths;
@@ -246,7 +413,18 @@ STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect
   const int idx = ComputeInsertionIndex(sp);
   if (idx < 0) return S_OK;
 
-  const bool accepted = host_ && host_->OnDropFiles(paths, idx);
+  bool accepted = false;
+  if (isInternalTransfer && g_activeDragOut && g_activeDragOut->dataObj == data) {
+    bool fallbackCopy = false;
+    accepted = host_ && host_->OnInternalTransfer(g_activeDragOut->itemPath,
+                                                  g_activeDragOut->ownedCopy, idx, &fallbackCopy);
+    if (accepted) {
+      g_activeDragOut->transferredInProcess = true;
+      g_activeDragOut->crossVolumeFallbackCopy = fallbackCopy;
+    }
+  } else {
+    accepted = host_ && host_->OnDropFiles(paths, idx);
+  }
   if (effect) *effect = accepted ? negotiated : DROPEFFECT_NONE;
   mf::Log::Info(std::wstring(L"DropTarget: Drop ") + (accepted ? L"已接收" : L"被宿主拒绝") +
                 L"（" + std::to_wstring(paths.size()) + L" 个文件，插入位=" + std::to_wstring(idx) + L"）");
@@ -254,16 +432,16 @@ STDMETHODIMP DropTarget::Drop(IDataObject* data, DWORD, POINTL pt, DWORD* effect
 }
 
 bool DropTarget::SimulateDrop(IDataObject* data, POINT ptScreen, DWORD* effectOut,
-                              DWORD allowedEffects) {
+                              DWORD allowedEffects, DWORD keyState) {
   POINTL pt{ptScreen.x, ptScreen.y};
   DWORD e1 = allowedEffects;
-  DragEnter(data, 0, pt, &e1);
+  DragEnter(data, keyState, pt, &e1);
   if (e1 == DROPEFFECT_NONE) {
     if (effectOut) *effectOut = DROPEFFECT_NONE;
     return false;
   }
   DWORD e2 = allowedEffects;
-  Drop(data, 0, pt, &e2);
+  Drop(data, keyState, pt, &e2);
   if (effectOut) *effectOut = e2;
   return e2 != DROPEFFECT_NONE;
 }
@@ -273,6 +451,12 @@ bool DropTarget::SimulateDrop(IDataObject* data, POINT ptScreen, DWORD* effectOu
 // ===========================================================================
 FileDataObject::FileDataObject(std::vector<std::wstring> paths, DWORD initialEffect)
     : paths_(std::move(paths)), initialEffect_(initialEffect) {}
+
+FileDataObject::~FileDataObject() {
+  for (auto& e : extraFormats_) {
+    ReleaseStgMedium(&e.med);
+  }
+}
 
 STDMETHODIMP FileDataObject::QueryInterface(REFIID riid, void** ppv) {
   if (!ppv) return E_POINTER;
@@ -317,6 +501,12 @@ STDMETHODIMP FileDataObject::GetData(FORMATETC* fmt, STGMEDIUM* med) {
     med->pUnkForRelease = nullptr;
     return S_OK;
   }
+  for (const auto& e : extraFormats_) {
+    if (FmtIs(fmt, &e.fmt)) {
+      if (!CloneStgMedium(e.med, med)) return STG_E_MEDIUMFULL;
+      return S_OK;
+    }
+  }
   return DV_E_FORMATETC;
 }
 
@@ -326,12 +516,60 @@ STDMETHODIMP FileDataObject::QueryGetData(FORMATETC* fmt) {
   if (FmtIs(fmt, &hd)) return S_OK;
   const FORMATETC de = FmtDropEffect();
   if (FmtIs(fmt, &de)) return S_OK;
+  for (const auto& e : extraFormats_) {
+    if (FmtIs(fmt, &e.fmt)) return S_OK;
+  }
   return DV_E_FORMATETC;
 }
 
 STDMETHODIMP FileDataObject::GetCanonicalFormatEtc(FORMATETC*, FORMATETC* out) {
   if (out) out->ptd = nullptr;
   return DATA_S_SAMEFORMATETC;
+}
+
+STDMETHODIMP FileDataObject::SetData(FORMATETC* fmt, STGMEDIUM* med, BOOL fRelease) {
+  if (!fmt || !med) return E_POINTER;
+  StoredFormat incoming{};
+  incoming.fmt = *fmt;
+  incoming.fmt.ptd = nullptr;
+  if (fRelease) {
+    incoming.med = *med;
+  } else {
+    if (!CloneStgMedium(*med, &incoming.med)) return E_NOTIMPL;
+  }
+  for (auto& e : extraFormats_) {
+    if (e.fmt.cfFormat == incoming.fmt.cfFormat && e.fmt.dwAspect == incoming.fmt.dwAspect &&
+        e.fmt.lindex == incoming.fmt.lindex) {
+      ReleaseStgMedium(&e.med);
+      e = incoming;
+      return S_OK;
+    }
+  }
+  extraFormats_.push_back(incoming);
+  return S_OK;
+}
+
+bool FileDataObject::ReadDwordFormat(CLIPFORMAT cf, DWORD* out) const {
+  if (!out) return false;
+  for (const auto& e : extraFormats_) {
+    if (e.fmt.cfFormat != cf) continue;
+    if (e.med.tymed != TYMED_HGLOBAL || !e.med.hGlobal) return false;
+    if (GlobalSize(e.med.hGlobal) < sizeof(DWORD)) return false;
+    const auto* p = (const DWORD*)GlobalLock(e.med.hGlobal);
+    if (!p) return false;
+    *out = *p;
+    GlobalUnlock(e.med.hGlobal);
+    return true;
+  }
+  return false;
+}
+
+bool FileDataObject::ReadLogicalPerformedDropEffect(DWORD* out) const {
+  return ReadDwordFormat(LogicalPerformedDropEffectFormat(), out);
+}
+
+bool FileDataObject::ReadPerformedDropEffect(DWORD* out) const {
+  return ReadDwordFormat(PerformedDropEffectFormat(), out);
 }
 
 namespace {
@@ -404,6 +642,7 @@ STDMETHODIMP FileDataObject::EnumFormatEtc(DWORD dir, IEnumFORMATETC** out) {
   std::vector<FORMATETC> v;
   v.push_back(FmtHDrop());
   v.push_back(FmtDropEffect());
+  for (const auto& e : extraFormats_) v.push_back(e.fmt);
   *out = new FormatEnum(std::move(v));
   return S_OK;
 }
@@ -446,30 +685,63 @@ class FileDropSource final : public IDropSource {
 
 }  // namespace
 
+DropEffect ResolveDragOutEffect(DWORD doDragDropResult, bool hasLogical, DWORD logicalEffect,
+                                bool hasPerformed, DWORD performedEffect, DWORD allowedEffects) {
+  if (hasLogical) {
+    const DropEffect e = EffectFromDoDragDropResult(logicalEffect, allowedEffects);
+    if (e != DropEffect::None) return e;
+  }
+  if (hasPerformed) {
+    const DropEffect e = EffectFromDoDragDropResult(performedEffect, allowedEffects);
+    if (e != DropEffect::None) return e;
+  }
+  return EffectFromDoDragDropResult(doDragDropResult, allowedEffects);
+}
+
 DropEffect DoDragOut(HWND owner, const std::vector<std::wstring>& paths, DWORD allowedEffects,
-                     DWORD* rawResult) {
-  // DoDragDrop 跟光标走、不需要宿主 hwnd；参数保留以示调用方上下文
-  //   （用 SDK 惯用法，/W4 下明确不报 C4100——实测 `(void)owner` 也会报）
-  UNREFERENCED_PARAMETER(owner);
+                     DWORD* rawResult, DragOutContext* ctx) {
   if (paths.empty()) {
     if (rawResult) *rawResult = DROPEFFECT_NONE;
     return DropEffect::None;
   }
   auto* data = new FileDataObject(paths, allowedEffects);
+  AttachShellDragImage(owner, paths[0], data);
   auto* src = new FileDropSource();
+
+  DragOutContext localCtx{};
+  DragOutContext* active = ctx ? ctx : &localCtx;
+  if (!active->sourceHwnd) active->sourceHwnd = owner;
+  if (active->itemPath.empty()) active->itemPath = paths[0];
+  active->dataObj = data;
+  active->transferredInProcess = false;
+  active->crossVolumeFallbackCopy = false;
+
   DWORD result = DROPEFFECT_NONE;
-  // ⚠⚠ §7.9.1 第 1 条的"实现要求"就在这里：**返回值才是目标实际采用的 effect**。
-  //   我们给的数据对象声明的是 allowedEffects（意图），最终可能被目标改成 MOVE/LINK/NONE
-  //   ⇒ 下面必须用 result，**不得**用 allowedEffects 推断。
-  const HRESULT hr = DoDragDrop(data, src, allowedEffects, &result);
+  HRESULT hr = E_FAIL;
+  {
+    ActiveDragOutScope scope(active);
+    hr = DoDragDrop(data, src, allowedEffects, &result);
+  }
+  active->dataObj = nullptr;
+
+  DWORD logicalEff = DROPEFFECT_NONE;
+  DWORD performedEff = DROPEFFECT_NONE;
+  const bool hasLogical = (hr == DRAGDROP_S_DROP) && data->ReadLogicalPerformedDropEffect(&logicalEff);
+  const bool hasPerformed = (hr == DRAGDROP_S_DROP) && data->ReadPerformedDropEffect(&performedEff);
+
   src->Release();
   data->Release();
   if (hr == DRAGDROP_S_DROP) {
-    if (rawResult) *rawResult = result;
-    mf::Log::Info(L"DoDragOut: 完成，目标实际 effect=" + std::to_wstring(result));
-    return EffectFromDoDragDropResult(result, allowedEffects);
+    if (rawResult) {
+      *rawResult = hasLogical ? logicalEff : (hasPerformed ? performedEff : result);
+    }
+    const DropEffect resolved = ResolveDragOutEffect(result, hasLogical, logicalEff,
+                                                     hasPerformed, performedEff, allowedEffects);
+    mf::Log::Info(L"DoDragOut: 完成，目标实际 effect=" + std::to_wstring(result) +
+                  (hasLogical ? (L" logical=" + std::to_wstring(logicalEff)) : L"") +
+                  (hasPerformed ? (L" performed=" + std::to_wstring(performedEff)) : L""));
+    return resolved;
   }
-  // DRAGDROP_S_CANCEL / E_* ⇒ 没发生任何搬运
   if (rawResult) *rawResult = DROPEFFECT_NONE;
   mf::Log::Info(std::wstring(L"DoDragOut: 未完成（hr=") + mf::HrText(hr) + L"）");
   return DropEffect::None;

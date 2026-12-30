@@ -20,12 +20,17 @@ struct PanelShape {
   bool contains(POINT pt) const;
 };
 
-// 拖动态（仅图标块发起；拖动中不触发展开/收起）
+// 拖动态（缩放模式由图标块发起，固定模式由大面板空白区发起；拖动中不触发展开/收起）
 struct DragState {
   bool active = false;
   bool moved = false;
+  bool panelDrag = false;
+  bool middleButton = false;
   POINT startScreen{0, 0};
   POINT startWin{0, 0};
+  RECT startPanel{};
+  double anchorCenterOffX = 0.0;
+  double anchorCenterOffY = 0.0;
   int threshold = 4;
 };
 
@@ -35,6 +40,7 @@ struct InternalDrag {
   uint64_t fromItemId = 0;
   bool hasItemId = false;
   POINT start{0, 0};
+  POINT cursorScreen{0, 0};
   int threshold = 4;
   bool moved = false;
 };

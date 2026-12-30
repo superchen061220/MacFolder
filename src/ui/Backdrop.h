@@ -25,9 +25,18 @@ struct BackdropView {
   int h = 0;
   int stride = 0;                  // 字节
   RECT screenRect{};
+  // 可选：双尺度透镜边缘轻模糊层（nullptr = 单尺度退化，与既有行为完全兼容）
+  const uint8_t* sharpBgra = nullptr;
+  int sharpW = 0;
+  int sharpH = 0;
+  int sharpStride = 0;
   bool valid() const {
     return bgra != nullptr && w > 0 && h > 0 && stride >= w * 4 &&
            screenRect.right > screenRect.left && screenRect.bottom > screenRect.top;
+  }
+  bool hasSharp() const {
+    return valid() && sharpBgra != nullptr && sharpW > 0 && sharpH > 0 &&
+           sharpStride >= sharpW * 4;
   }
 };
 

@@ -7,9 +7,9 @@ using namespace drawing;
 void Renderer::PaintPass::DrawExpanded() {
   PreparePanel();
   // 图标不可用但目标仍有效时，用文档轮廓区分空格和失效条目。
-  const auto drawFileGlyph = [&](float x, float y, float size) {
-    if (size < 8.f) return;
-    brush->SetColor(PaletteColor(pale.nameText, .82f));
+  const auto drawFileGlyph = [&](float x, float y, float size, float alpha = 1.0f) {
+    if (size < 8.f || alpha <= 0.005f) return;
+    brush->SetColor(PaletteColor(pale.nameText, .82f * std::clamp(alpha, 0.0f, 1.0f)));
     const float stroke = std::max(1.f, size * .045f);
     rt->DrawRectangle(RectF(x + size*.25f, y + size*.16f, x + size*.75f, y + size*.84f),
                       brush.Get(), stroke);
@@ -113,9 +113,18 @@ void Renderer::PaintPass::DrawExpanded() {
   const float micro = tileW / 4.0f, mgap = tileW / 24.0f, mpad = tileW / 12.0f;
   const float mSpan = 3.0f * micro + 2.0f * mgap;
   const int cnt = (in.layout.itemsOnPage > 0) ? in.layout.itemsOnPage : 9;
-  // 条目 i 在形变期 t 的**图标方框**（窗口坐标）。容器包络与绘制循环都调它。
+  const int pageDrawCount = (std::min)({cnt, n, kMaxCellsPerPage});
+  const int gridCols = (in.layout.gridUsed.cols > 0) ? in.layout.gridUsed.cols : 3;
+  // 首页且 3 列时（3×1/3×2/3×3/3×4 等），收起 3×3 微预览与展开网格列拓扑一致，可做 1:1 径向形变；
+  // 非 3 列（4×4/4×3/5×4/2×2 等）或从第 2 页起收起时，改用“收起 3×3 淡出 ↔ 真实网格整体等比缩放淡入”，
+  // 彻底避免跨行斜飞穿插与页末硬切。
+  const bool sameGridTopology = (gridCols == 3) && (first == 0);
+  const bool hasOverflowBadge = (in.items.size() > 9);
+  // 条目 i 在形变期 t 的**图标方框**（窗口坐标，仅用于 sameGridTopology 模式）。
+  // 第 10 项起（3×4/3×5 等第 4 行起）锚定在收起 3×3 底行同列，沿纵轴自然滑出而非跨行穿插。
   auto itemBoxAt = [&](int i, float* x, float* y, float* sz) {
-    const int col = i % 3, row = i / 3;
+    const int col = i % 3;
+    const int row = (i < 9) ? (i / 3) : 2;
     const float alx = (float)(cIcon.left - origin.left) + mpad + col * (micro + mgap);
     const float aly = (float)(cIcon.top - origin.top) + (tileH - mSpan) * 0.5f +
                       row * (micro + mgap);
@@ -164,61 +173,74 @@ void Renderer::PaintPass::DrawExpanded() {
   };
   // 只有**收敛帧**需要撑（未收敛时容器 = 面板铺满窗口，内容按面板映射落在其中，不可能越出）
   if (morphHere && containerConverged && n > 0) {
-    float eL = 0.0f, eT = 0.0f, eR = 0.0f, eB = 0.0f;
-    // ---- D65（2026-10-22）：名称进包络必须**连续**，不许用 alpha 阈值一刀切 ----
-    //   用户上报（本轮原话）：「之前测试的时候会出现缩放过程中阴影过渡不自然，出现跳变现象」。
-    //   根因（可判定，见 --test-widget 的「D65 容器尺寸全程连续」）：
-    //     旧写法 `nameVisible = (NameAlphaFor(mt) > 0.01f)` 是一个**布尔开关** ——
-    //     跨过它那一帧，9 个名称方框**同时**并入包络，容器（连同它的圆角、描边、阴影）
-    //     在 1% 的进度里**瞬跳 60px**（实测 p=55%→56%：容器宽 136 → 196）。
-    //   修法：把名称框按 alpha **连续地"长"出来** —— alpha=0 时名称框退化成图标框
-    //     （对 max 包络毫无贡献），alpha=1 时是完整名称框。中间线性 ⇒ 包络连续 ⇒
-    //     容器/圆角/描边/阴影全程连续。
-    //   ⚠ 为什么不去掉名称（恒定计入）：那样 p=0⁺ 就把容器撑到"装得下名称"的大小，
-    //     中段整段偏胖，且与收起端形状不符。按 alpha 生长既连续、又保住端点。
-    //   ⚠ 残留（可接受，登记在此）：alpha 很小时包络略小于名称实际方框，名称理论上
-    //     可能探出容器几个像素 —— 但那几帧名称本身几乎透明（alpha<0.15），肉眼不可见。
-    const float nameK = NameAlphaFor(mt);
-    for (int i = 0; i < cnt && i < 9 && i < n; ++i) {
-      float x = 0.0f, y = 0.0f, sz = 0.0f;
-      itemBoxAt(i, &x, &y, &sz);
-      if (i == 0) { eL = x; eT = y; eR = x + sz; eB = y + sz; }
-      else {
-        if (x < eL) eL = x;
-        if (y < eT) eT = y;
-        if (x + sz > eR) eR = x + sz;
-        if (y + sz > eB) eB = y + sz;
+    if (sameGridTopology && pageDrawCount > 0) {
+      float eL = 0.0f, eT = 0.0f, eR = 0.0f, eB = 0.0f;
+      // ---- D65（2026-10-22）：名称进包络必须**连续**，不许用 alpha 阈值一刀切 ----
+      const float nameK = NameAlphaFor(mt);
+      const int baseCount = (std::min)(pageDrawCount, 9);
+      for (int i = 0; i < baseCount; ++i) {
+        float x = 0.0f, y = 0.0f, sz = 0.0f;
+        itemBoxAt(i, &x, &y, &sz);
+        if (i == 0) { eL = x; eT = y; eR = x + sz; eB = y + sz; }
+        else {
+          if (x < eL) eL = x;
+          if (y < eT) eT = y;
+          if (x + sz > eR) eR = x + sz;
+          if (y + sz > eB) eB = y + sz;
+        }
+        if (nameK > 0.001f) {
+          float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
+          nameBoxAt(i, &nx, &ny, &nw, &nh);
+          // 从"图标框"连续长成"名称框"：k=0 ⇒ 与图标框重合（不改包络）
+          const float nL2 = x + (nx - x) * nameK;
+          const float nT2 = y + (ny - y) * nameK;
+          const float nR2 = (x + sz) + ((nx + nw) - (x + sz)) * nameK;
+          const float nB2 = (y + sz) + ((ny + nh) - (y + sz)) * nameK;
+          if (nL2 < eL) eL = nL2;
+          if (nT2 < eT) eT = nT2;
+          if (nR2 > eR) eR = nR2;
+          if (nB2 > eB) eB = nB2;
+        }
       }
-      if (nameK > 0.001f) {
-        float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
-        nameBoxAt(i, &nx, &ny, &nw, &nh);
-        // 从"图标框"连续长成"名称框"：k=0 ⇒ 与图标框重合（不改包络）
-        const float nL2 = x + (nx - x) * nameK;
-        const float nT2 = y + (ny - y) * nameK;
-        const float nR2 = (x + sz) + ((nx + nw) - (x + sz)) * nameK;
-        const float nB2 = (y + sz) + ((ny + nh) - (y + sz)) * nameK;
-        if (nL2 < eL) eL = nL2;
-        if (nT2 < eT) eT = nT2;
-        if (nR2 > eR) eR = nR2;
-        if (nB2 > eB) eB = nB2;
+      // 3×4 / 3×5 等超 9 项网格：按 extraK 连续权重并入第 10 项起包络，兼顾 D46 与 D65。
+      if (pageDrawCount > 9) {
+        const float extraK = SmoothStep(0.08f, 0.40f, (float)mt);
+        if (extraK > 0.001f) {
+          const float baseL = eL, baseT = eT, baseR = eR, baseB = eB;
+          for (int i = 9; i < pageDrawCount; ++i) {
+            float x = 0.0f, y = 0.0f, sz = 0.0f;
+            itemBoxAt(i, &x, &y, &sz);
+            const float xL = baseL + (x - baseL) * extraK;
+            const float xT = baseT + (y - baseT) * extraK;
+            const float xR = baseR + ((x + sz) - baseR) * extraK;
+            const float xB = baseB + ((y + sz) - baseB) * extraK;
+            if (xL < eL) eL = xL;
+            if (xT < eT) eT = xT;
+            if (xR > eR) eR = xR;
+            if (xB > eB) eB = xB;
+            const float extraNameK = nameK * extraK;
+            if (extraNameK > 0.001f) {
+              float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
+              nameBoxAt(i, &nx, &ny, &nw, &nh);
+              const float nL2 = baseL + (nx - baseL) * extraNameK;
+              const float nT2 = baseT + (ny - baseT) * extraNameK;
+              const float nR2 = baseR + ((nx + nw) - baseR) * extraNameK;
+              const float nB2 = baseB + ((ny + nh) - baseB) * extraNameK;
+              if (nL2 < eL) eL = nL2;
+              if (nT2 < eT) eT = nT2;
+              if (nR2 > eR) eR = nR2;
+              if (nB2 > eB) eB = nB2;
+            }
+          }
+        }
       }
-    }
-    if (cnt > 0) {
       // 只扩不缩：容器原本更大时保持原样（端点保真不受影响）
-      //   ⚠ D59：这里**不再** floor/ceil —— 包络本身就是小数，取整会让容器在
-      //     "被内容撑大"的那几帧上跳 1px（正是本步要消掉的台阶）。
       if (eL < containerRect.left) containerRect.left = eL;
       if (eT < containerRect.top) containerRect.top = eT;
       if (eR > containerRect.right) containerRect.right = eR;
       if (eB > containerRect.bottom) containerRect.bottom = eB;
     }
     // ---- D50：容器**必须夹回视口**（否则左侧/上侧圆角被窗口裁掉 ⇒ 用户看到的"像被裁了一样"）----
-    //   容器是在**窗口坐标**里画的：left/top < vl/vt 或 right/bottom > vl+vw 的部分根本不会被
-    //   合成，表现为那一边**被切平**（圆角消失）。实测（修复前）：p=56% 时容器左右各越出 10px。
-    //   ⇒ 这一步是**兜底**，不是主要修法：主要修法是把名称的终点位置换算到当前窗口
-    //     （见 `nameBoxAt`），它从源头消掉了越界；这里再夹一次，保证"任何情况下都不越窗"。
-    //   ⚠ D59：夹取边界同步改成**浮点视口**（vl/vt/vw/vh），与 fillXf 同一口径 ——
-    //     仍按 0..w 夹会把"视口比位图小 0.5px"的那点边距也当越界，等于把亚像素又抹平。
     if (containerRect.left < vl) containerRect.left = vl;
     if (containerRect.top < vt) containerRect.top = vt;
     if (containerRect.right > vl + vw) containerRect.right = vl + vw;
@@ -228,13 +250,16 @@ void Renderer::PaintPass::DrawExpanded() {
   // ================= 面板容器 =================
   // D43：容器收敛时用 **Identity + 已收敛的窗口坐标矩形**画（否则会被 fillXf 重新拉满）
   DrawPanelContainer(containerConverged ? D2D1::Matrix3x2F::Identity() : curXf);
+  const D2D1_RECT_F activeContainer =
+      containerConverged ? containerRect : RectF(vl, vt, vl + vw, vt + vh);
   // 内容（条目）改用 contentXf：Fill 时与上面相同；Contain/Cover 时是等比+居中（KI-128）
   rt->SetTransform(hasFill ? contentXf : curXf);
 
   // 玻璃、阴影和分页圆点固定。只绘制视口内至多两页的条目。
+  const bool resizeHere = !morphHere && in.resizeAnim && in.viewportF.valid();
   const int capacity = in.layout.perPage;
-  const bool sliding = !morphHere && in.pagePosition >= 0.0 && in.layout.pageCount > 1 &&
-                       capacity > 0 && capacity <= 20;
+  const bool sliding = !morphHere && !resizeHere && in.pagePosition >= 0.0 && in.layout.pageCount > 1 &&
+                       capacity > 0 && capacity <= kMaxCellsPerPage;
   const double position = sliding
       ? std::clamp(in.pagePosition, 0.0, double(in.layout.pageCount - 1)) : double(in.layout.page);
   const int leftPage = (int)position;
@@ -246,6 +271,24 @@ void Renderer::PaintPass::DrawExpanded() {
     rt->PushAxisAlignedClip(RectF(panel.left - origin.left + inset, panel.top - origin.top + inset,
                                   panel.right - origin.left - inset, panel.bottom - origin.top - inset),
                             D2D1_ANTIALIAS_MODE_ALIASED);
+  } else if (resizeHere) {
+    // 网格切换平滑动画：先按动画玻璃容器裁剪，再把终态网格内容居中微缩落位到当前容器
+    const float inset = 4.0f * scale;
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    rt->PushAxisAlignedClip(RectF(vl + inset, vt + inset, vl + vw - inset, vt + vh - inset),
+                            D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    const double rp = std::clamp(in.resizeProgress, 0.0, 1.0);
+    const float smooth = (float)(rp * rp * (3.0 - 2.0 * rp));
+    const float settleScale = 0.94f + 0.06f * smooth;
+    // 条目图标/文字以 (cell - origin) 绘制（不含 +vl/+vt），故绘制中心不能再叠加 vl/vt
+    const float drawnCx = (float)(panel.left + panel.right) * 0.5f - (float)origin.left;
+    const float drawnCy = (float)(panel.top + panel.bottom) * 0.5f - (float)origin.top;
+    const float vpCx = vl + vw * 0.5f;
+    const float vpCy = vt + vh * 0.5f;
+    const D2D1::Matrix3x2F resizeXf =
+        D2D1::Matrix3x2F::Translation(vpCx - drawnCx, vpCy - drawnCy) *
+        D2D1::Matrix3x2F::Scale(settleScale, settleScale, D2D1::Point2F(vpCx, vpCy));
+    rt->SetTransform(resizeXf);
   }
 
   // ---- KI-128 B：形变期走"单一内容趟"（下面的常规条目循环被跳过）----
@@ -253,90 +296,233 @@ void Renderer::PaintPass::DrawExpanded() {
   //   坐标系：直接以**窗口坐标**作图（SetTransform(Identity)），两端点各自先经
   //   "等比 contain"映射到窗口 —— 与 KI-128 的 Contain 同一策略，故全程无形变。
   if (morphHere) {   // morphT>0 = 本趟确实是"形变单趟"（见 Renderer.h）
-    // ⚠ D46：`t` / `MA` / `MB` / `cIcon` / `micro,mgap,mpad,mSpan` / `cnt` / `itemBoxAt`
-    //   全部已在上面（容器包络那一节）算好并复用 —— **不要再声明一份**：
-    //   那会让"容器装得下的内容"与"实际画出的内容"用两套几何，正是要避免的分叉（KI-102 同族）。
     const double t = mt;
-    // ---- D34：单趟路径的尺度审计 ----
-    //   ⚠ 这一段**必须也审计**：`morphSingleContent` 开启时会在上面**提前 return**，
-    //     若不在这里记录，探针读到的是"上一次走两趟路径时的陈旧值" ⇒ p≤10% 那几帧的
-    //     读数无意义（实测曾出现 frameScale=31% 而 contentScale=72% 的假告警）。
-    //   单趟路径的内容尺度 = 终点映射 MB.s（内容最终要落到面板格位，按面板映射等比）。
-    {
-      const D2D1_RECT_F pf = ToLocal(in.layout.panel, origin);
-      const float pw = pf.right - pf.left;
-      const float frameScale = (pw > 0.0f) ? (vw / pw) : 0.0f;
-      const float frameAspect = (vh > 0.0f) ? (vw / vh) : 0.0f;
-      owner.AuditMorphScale(frameScale, MB.s, frameAspect);
-    }
-    rt->SetTransform(D2D1::Matrix3x2F::Identity());
-    (void)tileH; (void)mSpan;
-    // ⚠ iconPx / tileDip 复用上面已声明的同名变量（不要再声明一份 —— /W4 会报 C4456 遮蔽）
-    // ---- 名称 alpha：**必须由与几何同一个进度驱动**（D41 第一步：时序一致性）----
-    //   ⚠⚠ 这里曾经是 `clamp((t − 0.40) / 0.26)` —— 对**同一个 t** 再做一次独立的线性重映射，
-    //     于是名称与"图标位置/尺寸"虽然都用 t，却落在**不同的有效时间轴**上：
-    //     图标在 t=0.40 时已走完 40%，而名称**才刚刚从 0 开始**。
-    //   实测后果（收起逐帧，修正夹具后）：名称消失的那一帧窗口下留白 **24 → 50（+26px）**，
-    //     即用户报的"收缩时下方间距大"。
-    //   苹果式做法：**所有属性都是同一个进度的函数**，不再"各自重映射"。
-    //   ⇒ 现在直接用 `t`（= 形变进度，与图标插值同一个量）：
-    //       颜色/透明度用平滑窗（不是硬阈值），使"名称可见性"与几何**同相**变化。
-    //   ⚠ 仍保留"后段才出现"的**观感意图**（避免一开始就与飞行中的图标抢注意力），
-    //     但实现方式改为**对同一 t 的平滑窗**，且窗口边界与"图标已接近落位"挂钩（t≈0.55）。
     const float nameAlpha = NameAlphaFor((double)t);
-    for (int i = 0; i < cnt && i < 9 && i < n; ++i) {
-      const RECT cell = in.layout.cells[i];
-      // ⚠ D46：几何走**同一个** `itemBoxAt`（容器包络也用它算）——
-      //   不要在这里再写一遍插值式，否则"撑容器用的内容"与"画出来的内容"会分叉。
-      float x = 0.0f, y = 0.0f, sz = 0.0f;
-      itemBoxAt(i, &x, &y, &sz);
-      const RenderItem& it = in.items[first + (size_t)i];
-      if (ComPtr<ID2D1Bitmap> bmp = GetIcon(it.iconPng)) {
-        rt->DrawBitmap(bmp.Get(), RectF(x, y, x + sz, y + sz), it.missing ? 0.42f : 1.0f,
-                       D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
-      } else {
-        // B7b-1：兜底块跟随主题（深色档 = 白 0.12，与改动前逐值相同）
-        brush->SetColor(PaletteColor(pale.iconFallback, pale.iconFallback.a));
-        rt->FillRoundedRectangle(
-            D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
-        if (!it.missing) drawFileGlyph(x, y, sz);
-      }
-      // B7b-3：形变期的运行指示点（与静态同口径；图标与名称的几何差由 itemBoxAt 统一给）
-      if (it.running && !it.missing) {
-        const float rdot = 2.0f * scale;
-        brush->SetColor(PaletteColor(pale.runningDot, pale.runningDot.a));
-        rt->FillEllipse(
-            D2D1::Ellipse(D2D1::Point2F(x + sz / 2.0f, y + sz + 2.0f * scale), rdot, rdot),
-            brush.Get());
-      }
-      if (nameAlpha > 0.01f && !it.name.empty()) {
-        // ⚠ D50：位置与宽高**一律取自 `nameBoxAt`**（容器包络用的是同一个函数）——
-        //   绝不能在这里再写一遍（两处各写一遍必然分叉：D48/D50 两次踩的都是这个）。
-        float nameX = 0.0f, nameTop = 0.0f, nameW = 0.0f, nameH = 0.0f;
-        nameBoxAt(i, &nameX, &nameTop, &nameW, &nameH);
-        // 2026-10-31：审计（几何原文，见 Impl::LastItemBox 的说明）
-        if (i == 0) {
-          auto& b = owner.impl_->lastItem[0];
-          b.ok = true; b.ix = x; b.iy = y; b.isz = sz;
-          b.nx = nameX; b.ny = nameTop; b.nw = nameW; b.nh = nameH;
+    const D2D1_RECT_F pf = ToLocal(in.layout.panel, origin);
+    const float panelW = pf.right - pf.left;
+    const float panelH = pf.bottom - pf.top;
+    const float frameScale = (panelW > 0.0f) ? (vw / panelW) : 0.0f;
+    const float frameAspect = (vh > 0.0f) ? (vw / vh) : 0.0f;
+    const int mNameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
+    const float mNameW = cellW - 8.0f * scale;
+    const float mNameAvail = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
+    const float mNameNeed = kNameLineDip * (float)mNameLines * scale;
+    float mNameShrink = (mNameAvail > 0.0f && mNameNeed > 0.0f) ? (mNameAvail / mNameNeed) : 1.0f;
+    if (mNameShrink > 1.0f) mNameShrink = 1.0f;
+    if (mNameShrink < 0.55f) mNameShrink = 0.55f;
+    const float mNameH = kNameLineDip * (float)mNameLines * scale * mNameShrink;
+
+    if (sameGridTopology) {
+      owner.AuditMorphScale(frameScale, MB.s, frameAspect);
+      rt->SetTransform(D2D1::Matrix3x2F::Identity());
+      (void)tileH;
+      (void)mSpan;
+      const float normBlend = 1.0f - std::clamp((float)t, 0.0f, 1.0f);
+      const float badgeAlpha =
+          hasOverflowBadge ? (1.0f - SmoothStep(0.02f, 0.30f, (float)t)) : 0.0f;
+      const float icon8Alpha = hasOverflowBadge ? SmoothStep(0.08f, 0.38f, (float)t) : 1.0f;
+      const float extraAlpha = SmoothStep(0.08f, 0.40f, (float)t);
+      const auto drawMorphItem = [&](int i, float itemA, float itemNormBlend) {
+        if (itemA <= 0.01f) return;
+        float x = 0.0f, y = 0.0f, sz = 0.0f;
+        itemBoxAt(i, &x, &y, &sz);
+        const RenderItem& it = in.items[first + (size_t)i];
+        if (ComPtr<ID2D1Bitmap> bmp = GetIcon(it.iconPng)) {
+          D2D1_RECT_F srcRect{};
+          const bool useSrc =
+              ComputeNormalizedIconSrcRect(it.iconPng, bmp.Get(), itemNormBlend, &srcRect);
+          const float bmpOpacity = itemA * (it.missing ? 0.42f : 1.0f);
+          if (useSrc) {
+            rt->DrawBitmap(bmp.Get(), RectF(x, y, x + sz, y + sz), bmpOpacity,
+                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &srcRect);
+          } else {
+            rt->DrawBitmap(bmp.Get(), RectF(x, y, x + sz, y + sz), bmpOpacity,
+                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+          }
+        } else {
+          brush->SetColor(PaletteColor(pale.iconFallback, pale.iconFallback.a * itemA));
+          rt->FillRoundedRectangle(
+              D2D1::RoundedRect(RectF(x, y, x + sz, y + sz), sz * 0.18f, sz * 0.18f), brush.Get());
+          if (!it.missing) drawFileGlyph(x, y, sz, itemA);
         }
-        // 同常规路径：形变期的条目名也按格高定行数（方形口径下降为 1 行，不越出格底）
-        const int nameLines = NameLineCapacity((int)cellW, (int)iconPx, scale);
-        const float nameAvailM = NameAvailHeightPx((int)cellW, (int)iconPx, scale);
-        const float nameNeedM = kNameLineDip * (float)nameLines * scale;
-        float nameShrinkM = (nameAvailM > 0.0f && nameNeedM > 0.0f) ? (nameAvailM / nameNeedM) : 1.0f;
-        if (nameShrinkM > 1.0f) nameShrinkM = 1.0f;
-        if (nameShrinkM < 0.55f) nameShrinkM = 0.55f;
-        // ---- B7c 热点②：走缓存（键 = 文本 + 格式档 + 宽高 + 行距；见 Impl 里的说明）----
-        // ⚠ 缓存返回的是**借用**的裸指针（所有权在缓存），这里**不要**包成 ComPtr：
-        //   `ComPtr::Attach` 会接管所有权并在析构时 Release ⇒ 把缓存自己的引用减掉。
-        IDWriteTextLayout* lay =
-            owner.CachedNameLayout(it.name, 0, nameW, nameH, kNameLineDip * scale * nameShrinkM);
-        if (lay) {
-          DrawContentText(lay, nameX, nameTop, pale.nameText,
-                          nameAlpha * (it.missing ? 0.60f : 1.0f));
+        if (it.running && !it.missing) {
+          const float rdot = 2.0f * scale;
+          brush->SetColor(PaletteColor(pale.runningDot, pale.runningDot.a * itemA));
+          rt->FillEllipse(
+              D2D1::Ellipse(D2D1::Point2F(x + sz / 2.0f, y + sz + 2.0f * scale), rdot, rdot),
+              brush.Get());
+        }
+        const float itemNameAlpha = nameAlpha * itemA;
+        if (itemNameAlpha > 0.01f && !it.name.empty()) {
+          float nameX = 0.0f, nameTop = 0.0f, nameW = 0.0f, nameH = 0.0f;
+          nameBoxAt(i, &nameX, &nameTop, &nameW, &nameH);
+          if (i == 0) {
+            auto& b = owner.impl_->lastItem[0];
+            b.ok = true; b.ix = x; b.iy = y; b.isz = sz;
+            b.nx = nameX; b.ny = nameTop; b.nw = nameW; b.nh = nameH;
+          }
+          IDWriteTextLayout* lay =
+              owner.CachedNameLayout(it.name, 0, nameW, nameH, kNameLineDip * scale * mNameShrink);
+          if (lay) {
+            DrawContentText(lay, nameX, nameTop, pale.nameText,
+                            itemNameAlpha * (it.missing ? 0.60f : 1.0f));
+          }
+        }
+      };
+
+      const int baseCount = (std::min)(pageDrawCount, 9);
+      for (int i = 0; i < baseCount; ++i) {
+        if (i == 8 && hasOverflowBadge) {
+          float bx = 0.0f, by = 0.0f, bsz = 0.0f;
+          itemBoxAt(8, &bx, &by, &bsz);
+          if (badgeAlpha > 0.01f) {
+            DrawOverflowBadge(bx + bsz * 0.5f, by + bsz * 0.5f, bsz, badgeAlpha);
+          }
+          drawMorphItem(8, icon8Alpha, 0.0f);
+        } else {
+          drawMorphItem(i, 1.0f, normBlend);
         }
       }
+      if (pageDrawCount > 9 && extraAlpha > 0.01f) {
+        rt->PushAxisAlignedClip(activeContainer, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        for (int i = 9; i < pageDrawCount; ++i) {
+          drawMorphItem(i, extraAlpha, 0.0f);
+        }
+        rt->PopAxisAlignedClip();
+      }
+    } else {
+      // 非 3 列网格或非首页收起：收起 3×3 微预览与展开真实网格在玻璃容器内原地等比缩放交接，
+      // 不按 3 列索引重排，且全页（含第 10 项起与过冲帧）同步平滑淡入。
+      const float cW = activeContainer.right - activeContainer.left;
+      const float cH = activeContainer.bottom - activeContainer.top;
+      const float vpCx = (activeContainer.left + activeContainer.right) * 0.5f;
+      const float vpCy = (activeContainer.top + activeContainer.bottom) * 0.5f;
+      const float gridScale =
+          (panelW > 0.0f && panelH > 0.0f) ? (std::min)(cW / panelW, cH / panelH) : 1.0f;
+      owner.AuditMorphScale(frameScale, gridScale, frameAspect);
+      rt->SetTransform(D2D1::Matrix3x2F::Identity());
+      rt->PushAxisAlignedClip(activeContainer, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+      const float previewAlpha = 1.0f - SmoothStep(0.02f, 0.30f, (float)t);
+      if (previewAlpha > 0.01f && tileW > 0.0f && tileH > 0.0f) {
+        const float sPrev = (std::min)(cW / tileW, cH / tileH);
+        const float cDrawnCx = (float)(cIcon.left + cIcon.right) * 0.5f - (float)origin.left;
+        const float cDrawnCy = (float)(cIcon.top + cIcon.bottom) * 0.5f - (float)origin.top;
+        const D2D1::Matrix3x2F previewXf =
+            D2D1::Matrix3x2F::Translation(vpCx - cDrawnCx, vpCy - cDrawnCy) *
+            D2D1::Matrix3x2F::Scale(sPrev, sPrev, D2D1::Point2F(vpCx, vpCy));
+        rt->SetTransform(previewXf);
+        DrawCollapsedPreviewContent(cIcon, previewAlpha, false);
+      }
+
+      const float expandedAlpha = SmoothStep(0.08f, 0.38f, (float)t);
+      if (expandedAlpha > 0.01f && pageDrawCount > 0 && panelW > 0.0f && panelH > 0.0f) {
+        const float drawnCx = (float)(panel.left + panel.right) * 0.5f - (float)origin.left;
+        const float drawnCy = (float)(panel.top + panel.bottom) * 0.5f - (float)origin.top;
+        const D2D1::Matrix3x2F gridXf =
+            D2D1::Matrix3x2F::Translation(vpCx - drawnCx, vpCy - drawnCy) *
+            D2D1::Matrix3x2F::Scale(gridScale, gridScale, D2D1::Point2F(vpCx, vpCy));
+        rt->SetTransform(gridXf);
+        for (int i = 0; i < pageDrawCount; ++i) {
+          const RECT cell = in.layout.cells[i];
+          const float ix = (float)(cell.left - origin.left) + iconOffX;
+          const float iy = (float)(cell.top - origin.top) + iconOffY;
+          const RenderItem& it = in.items[first + (size_t)i];
+          if (ComPtr<ID2D1Bitmap> bmp = GetIcon(it.iconPng)) {
+            rt->DrawBitmap(bmp.Get(), RectF(ix, iy, ix + iconPx, iy + iconPx),
+                           expandedAlpha * (it.missing ? 0.42f : 1.0f),
+                           D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+          } else {
+            const D2D1_ROUNDED_RECT fallbackRR = D2D1::RoundedRect(
+                RectF(ix, iy, ix + iconPx, iy + iconPx), kIconRadiusDip * scale,
+                kIconRadiusDip * scale);
+            brush->SetColor(PaletteColor(pale.iconFallback, pale.iconFallback.a * expandedAlpha));
+            rt->FillRoundedRectangle(fallbackRR, brush.Get());
+            if (!it.missing) drawFileGlyph(ix, iy, iconPx, expandedAlpha);
+          }
+          if (it.running && !it.missing) {
+            const float rdot = 2.0f * scale;
+            brush->SetColor(PaletteColor(pale.runningDot, pale.runningDot.a * expandedAlpha));
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(ix + iconPx / 2.0f,
+                                                        iy + iconPx + 1.5f * scale),
+                                          rdot, rdot),
+                            brush.Get());
+          }
+          if (it.missing) {
+            const float br = 7.5f * scale;
+            const float bx = ix + iconPx - br;
+            const float by = iy + br;
+            brush->SetColor(Rgba(0xFF, 0xB0, 0x20, expandedAlpha));
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(bx, by), br, br), brush.Get());
+            brush->SetColor(Rgba(0x20, 0x14, 0x00, expandedAlpha));
+            const wchar_t* bang = L"!";
+            rt->DrawText(bang, 1, owner.impl_->badgeFormat.Get(),
+                         RectF(bx - br, by - br + 1.0f * scale, bx + br, by + br + 1.0f * scale),
+                         brush.Get());
+          }
+          const float itemNameAlpha = nameAlpha * expandedAlpha;
+          if (itemNameAlpha > 0.01f && !it.name.empty()) {
+            const float nameX = ix + (iconPx - mNameW) * 0.5f;
+            const float nameTop = iy + iconPx + 4.0f * scale;
+            if (i == 0) {
+              auto& b = owner.impl_->lastItem[0];
+              b.ok = true;
+              b.ix = ix * gridXf._11 + gridXf._31;
+              b.iy = iy * gridXf._22 + gridXf._32;
+              b.isz = iconPx * gridScale;
+              b.nx = nameX * gridXf._11 + gridXf._31;
+              b.ny = nameTop * gridXf._22 + gridXf._32;
+              b.nw = mNameW * gridScale;
+              b.nh = mNameH * gridScale;
+            }
+            IDWriteTextLayout* lay = owner.CachedNameLayout(
+                it.name, 0, mNameW, mNameH, kNameLineDip * scale * mNameShrink);
+            if (lay) {
+              DrawContentText(lay, nameX, nameTop, pale.nameText,
+                              itemNameAlpha * (it.missing ? 0.60f : 1.0f));
+            }
+          }
+        }
+      }
+      rt->SetTransform(D2D1::Matrix3x2F::Identity());
+      rt->PopAxisAlignedClip();
+    }
+    // 多页分页圆点在形变末段（t ∈ (0.72, 1.0]）随容器平滑淡入/淡出，避免收起首帧圆点突然闪消。
+    if (in.layout.dotsVisible && in.layout.dotCount > 1 && t > 0.72 && panelW > 0.0f && panelH > 0.0f) {
+      const float dotFade = SmoothStep(0.72f, 1.0f, (float)t);
+      const float dotRise = (1.0f - dotFade) * 3.0f * scale;
+      const float cW2 = activeContainer.right - activeContainer.left;
+      const float cH2 = activeContainer.bottom - activeContainer.top;
+      const float vpCx2 = (activeContainer.left + activeContainer.right) * 0.5f;
+      const float vpCy2 = (activeContainer.top + activeContainer.bottom) * 0.5f;
+      const float dScale = (std::min)(cW2 / panelW, cH2 / panelH);
+      const float drawnCx2 = (float)(panel.left + panel.right) * 0.5f - (float)origin.left;
+      const float drawnCy2 = (float)(panel.top + panel.bottom) * 0.5f - (float)origin.top;
+      const D2D1::Matrix3x2F dotXf =
+          D2D1::Matrix3x2F::Translation(vpCx2 - drawnCx2, vpCy2 - drawnCy2) *
+          D2D1::Matrix3x2F::Scale(dScale, dScale, D2D1::Point2F(vpCx2, vpCy2));
+      rt->SetTransform(dotXf);
+      const float r0 = (float)in.layout.dotRadiusDip * scale;
+      for (int di = 0; di < in.layout.dotCount && di < 20; ++di) {
+        const float weight = (float)(std::max)(0.0, 1.0 - std::fabs(position - di));
+        const float r = r0 * (1.0f + float(LayoutEngine::kActiveDotScale - 1.0) * weight);
+        const float cx = (float)(in.layout.dotCenters[di].x - origin.left);
+        const float cy = (float)(in.layout.dotCenters[di].y - origin.top) + dotRise;
+        const auto& a = pale.dotInactive;
+        const auto& b = pale.dotActive;
+        const float alpha = (a.a + (b.a - a.a) * weight) * dotFade;
+        brush->SetColor(D2D1::ColorF(a.r + (b.r - a.r) * weight, a.g + (b.g - a.g) * weight,
+                                     a.b + (b.b - a.b) * weight, alpha));
+        const float rxDot = r * (1.0f + 0.30f * weight);
+        if (weight > 0.05f) {
+          const D2D1_ROUNDED_RECT pill =
+              D2D1::RoundedRect(RectF(cx - rxDot, cy - r, cx + rxDot, cy + r), r, r);
+          rt->FillRoundedRectangle(pill, brush.Get());
+        } else {
+          rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush.Get());
+        }
+      }
+      rt->SetTransform(D2D1::Matrix3x2F::Identity());
     }
     // ---- D43：收起端补画**块下方标签**，让形变终点 == 静态收起态 ----
     //   实测差异（p057 vs 收起态）：图标带**已逐值相同**（49x45，列带/行带全同），
@@ -361,10 +547,13 @@ void Renderer::PaintPass::DrawExpanded() {
         // 借用缓存里的 layout（不接管所有权，理由同上）
         IDWriteTextLayout* ll = owner.CachedNameLayout(in.label, 1, lw, lh, 0.0f);
         if (ll) {
-          // 1px 深色投影 + 白字（与静态收起态同一套画法，保证终点可逐字节比对）
-          const float o = 1.0f * scale;
-          brush->SetColor(Rgba(0, 0, 0, 0.85f * la));
-          rt->DrawTextLayout(D2D1::Point2F(lx - o, ly - o), ll, brush.Get());
+          // 柔和下坠阴影 + 极淡四周柔晕 + 白字（与静态收起态一致，浅壁纸不生硬发黑）
+          const float o = 0.65f * scale;
+          brush->SetColor(Rgba(0, 0, 0, 0.24f * la));
+          rt->DrawTextLayout(D2D1::Point2F(lx - o, ly), ll, brush.Get());
+          rt->DrawTextLayout(D2D1::Point2F(lx + o, ly), ll, brush.Get());
+          brush->SetColor(Rgba(0, 0, 0, 0.56f * la));
+          rt->DrawTextLayout(D2D1::Point2F(lx, ly + 1.0f * scale), ll, brush.Get());
           brush->SetColor(Rgba(255, 255, 255, la));
           rt->DrawTextLayout(D2D1::Point2F(lx, ly), ll, brush.Get());
         }
@@ -381,21 +570,39 @@ void Renderer::PaintPass::DrawExpanded() {
     const float cellX = (float)(cell.left - origin.left + dx);
     const float cellY = (float)(cell.top - origin.top);
 
-    // ---- B7b-2（2026-10-24）：悬停 / 按压反馈 ----
-    //   口径取自 UI-v8 §5.1 第 4 行：**不做第二层玻璃**（违反 §4 硬规则 1），
-    //   改用"淡填充 + 1px 内描边"表达高光。画在图标之前 ⇒ 天然是条目内容的底。
-    //   ⚠ 只画**展开态**（本分支）；收起态块不做条目级反馈（块本身是整体按下/拖动对象）。
-    if ((!sliding || idx == first + i) && (i == in.pressIndex || i == in.hoverIndex)) {
-      const bool pressed = (i == in.pressIndex);
-      const theme::Rgba& fill = pressed ? pale.pressFill : pale.hoverFill;
-      const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(
-          RectF(cellX + vl, cellY + vt, cellX + vl + (cell.right - cell.left),
-                cellY + vt + (cell.bottom - cell.top)),
-          (float)kTileRadiusDip * scale, (float)kTileRadiusDip * scale);
-      brush->SetColor(PaletteColor(fill, fill.a));
-      rt->FillRoundedRectangle(rr, brush.Get());
-      if (!pressed) {
-        brush->SetColor(PaletteColor(pale.hoverRim, pale.hoverRim.a));
+    // ---- B7b-2 / 2026-12-29：苹果原生悬停渐入 + 按压微缩与弹簧回弹 ----
+    const bool cellInteractive = (!sliding || idx == first + i);
+    const bool isPressed = cellInteractive && (i == in.pressIndex);
+    const bool isHovered = cellInteractive && (i == in.hoverIndex);
+    const float clampedScale = std::clamp(in.pressScale, 0.90f, 1.04f);
+    const bool applyPressScale =
+        cellInteractive && (isPressed || i == in.pressAnimIndex) &&
+        std::fabs(clampedScale - 1.0f) > 0.001f;
+    const D2D1_RECT_F cellBox = RectF(cellX + vl, cellY + vt,
+                                      cellX + vl + (cell.right - cell.left),
+                                      cellY + vt + (cell.bottom - cell.top));
+    D2D1::Matrix3x2F savedCellXf{};
+    if (applyPressScale) {
+      rt->GetTransform(&savedCellXf);
+      rt->PushAxisAlignedClip(cellBox, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+      const D2D1_POINT_2F center = D2D1::Point2F(
+          (cellBox.left + cellBox.right) * 0.5f, (cellBox.top + cellBox.bottom) * 0.5f);
+      rt->SetTransform(D2D1::Matrix3x2F::Scale(clampedScale, clampedScale, center) * savedCellXf);
+    }
+
+    if (isPressed || isHovered) {
+      const float ha = isPressed ? 1.0f : std::clamp(in.hoverAlpha, 0.0f, 1.0f);
+      if (ha > 0.005f) {
+        const theme::Rgba& fill = isPressed ? pale.pressFill : pale.hoverFill;
+        const float rTile = (float)kTileRadiusDip * scale;
+        const D2D1_RECT_F pillR = RectF(cellBox.left + 0.5f, cellBox.top + 0.5f,
+                                        cellBox.right - 0.5f, cellBox.bottom - 0.5f);
+        const D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(pillR, rTile, rTile);
+        brush->SetColor(PaletteColor(fill, fill.a * ha));
+        rt->FillRoundedRectangle(rr, brush.Get());
+        // 顶部柔和微光泽 + 细亮描边（按压时柔和收敛，不再突兀撤边）
+        const float rimMul = isPressed ? 0.45f : ha;
+        brush->SetColor(PaletteColor(pale.hoverRim, pale.hoverRim.a * rimMul));
         rt->DrawRoundedRectangle(rr, brush.Get(), 1.0f);
       }
     }
@@ -403,7 +610,8 @@ void Renderer::PaintPass::DrawExpanded() {
     const RenderItem& it = in.items[idx];
     const float ix = cellX + iconOffX;
     const float iy = cellY + iconOffY;
-    const float opacity = it.missing ? 0.42f : 1.0f;
+    const bool isDragSourceCell = !sliding && in.internalDrag.active && (i == in.internalDrag.sourceCell);
+    const float opacity = (it.missing ? 0.42f : 1.0f) * (isDragSourceCell ? 0.32f : 1.0f);
     const D2D1_ROUNDED_RECT iconRR = D2D1::RoundedRect(
         RectF(ix, iy, ix + iconPx, iy + iconPx), kIconRadiusDip * scale, kIconRadiusDip * scale);
 
@@ -504,8 +712,13 @@ void Renderer::PaintPass::DrawExpanded() {
                            kNameLineDip * (float)nameLines * scale * nameShrink,
                            kNameLineDip * scale * nameShrink);
       if (layout) {
-        DrawContentText(layout, nameX, nameTop, pale.nameText, it.missing ? 0.60f : 1.0f);
+        DrawContentText(layout, nameX, nameTop, pale.nameText,
+                        (it.missing ? 0.60f : 1.0f) * (isDragSourceCell ? 0.32f : 1.0f));
       }
+    }
+    if (applyPressScale) {
+      rt->SetTransform(savedCellXf);
+      rt->PopAxisAlignedClip();
     }
   }
 
@@ -517,8 +730,8 @@ void Renderer::PaintPass::DrawExpanded() {
   //   只在展开静止态画（形变期 `layout` 是终态、跟当前容器不同步，画了会飘）。
   //   ⚠ 默认 `dropIndex = -1` ⇒ 既有夹具与探针的像素**逐字节不变**。
   if (sliding) rt->PopAxisAlignedClip();
-  if (!in.collapsed && !morphHere && !sliding && in.dropIndex >= 0 && in.layout.itemsOnPage > 0 &&
-      in.dropIndex <= in.layout.itemsOnPage) {
+  if (!in.collapsed && !morphHere && !sliding && !resizeHere && in.dropIndex >= 0 &&
+      in.layout.itemsOnPage > 0 && in.dropIndex <= in.layout.itemsOnPage) {
     const int anchor =
         (in.dropIndex < in.layout.itemsOnPage) ? in.dropIndex : (in.layout.itemsOnPage - 1);
     const RECT& c = in.layout.cells[anchor];
@@ -534,6 +747,25 @@ void Renderer::PaintPass::DrawExpanded() {
     rt->FillRoundedRectangle(rr, brush.Get());
   }
 
+  // ---- 内部重排跟随图标（仅内部拖动超过阈值后在顶层绘制半透明跟随图，默认关闭）----
+  if (!in.collapsed && !morphHere && !sliding && !resizeHere &&
+      in.internalDrag.active && in.internalDrag.sourceItemIdx < in.items.size()) {
+    const RenderItem& dragIt = in.items[in.internalDrag.sourceItemIdx];
+    const float ghostPx = iconPx * 1.06f;
+    const float gx = (float)in.internalDrag.cursorClient.x - ghostPx * 0.5f;
+    const float gy = (float)in.internalDrag.cursorClient.y - ghostPx * 0.5f;
+    ComPtr<ID2D1Bitmap> dragBmp = GetIcon(dragIt.iconPng);
+    if (dragBmp) {
+      rt->DrawBitmap(dragBmp.Get(), RectF(gx, gy, gx + ghostPx, gy + ghostPx), 0.85f,
+                     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    } else {
+      const D2D1_ROUNDED_RECT grr = D2D1::RoundedRect(
+          RectF(gx, gy, gx + ghostPx, gy + ghostPx), kIconRadiusDip * scale, kIconRadiusDip * scale);
+      brush->SetColor(PaletteColor(pale.iconFallback, pale.iconFallback.a * 0.85f));
+      rt->FillRoundedRectangle(grr, brush.Get());
+    }
+  }
+
   // ================= B7b-2：分页圆点 =================
   //   布局层（LayoutEngine::Compute）一直在算 `dotCenters`（UI-v8 §5：直径 6 DIP / 间距 8 /
   //   区域高 18 / bottom 2），但**渲染器从来没画过** ⇒ 满员时用户根本看不出还有第 2 页。
@@ -546,19 +778,31 @@ void Renderer::PaintPass::DrawExpanded() {
   //     实测（探针把画布外扩到能容纳它）：这些像素落在容器外，靠位图边界**碰巧**被裁掉，
   //     所以当前**看不见** —— 属"死绘制 + 位置空间错"的隐患：画布口径一变（外投影留边距
   //     变大、或容器夹取规则变化）就会浮出来。判据与下面插入位指示条同一口径，顺手清掉。
-  if (!morphHere && in.expandProgress >= 0.999 && in.layout.dotsVisible &&
+  if (!morphHere && !resizeHere && in.expandProgress > 0.72 && in.layout.dotsVisible &&
       in.layout.dotCount > 1) {
+    const double rawP = std::clamp((in.expandProgress - 0.72) / 0.28, 0.0, 1.0);
+    const float dotFade = (float)(rawP * rawP * (3.0 - 2.0 * rawP));
+    const float dotRise = (1.0f - dotFade) * 3.0f * scale;
     const float r0 = (float)in.layout.dotRadiusDip * scale;
     for (int i = 0; i < in.layout.dotCount && i < 20; ++i) {
       const float weight = (float)std::max(0.0, 1.0 - std::fabs(position - i));
       const float r = r0 * (1.0f + float(LayoutEngine::kActiveDotScale - 1.0) * weight);
       const float cx = (float)(in.layout.dotCenters[i].x - origin.left) + vl;
-      const float cy = (float)(in.layout.dotCenters[i].y - origin.top) + vt;
+      const float cy = (float)(in.layout.dotCenters[i].y - origin.top) + vt + dotRise;
       const auto& a = pale.dotInactive;
       const auto& b = pale.dotActive;
+      const float alpha = (a.a + (b.a - a.a) * weight) * dotFade;
       brush->SetColor(D2D1::ColorF(a.r + (b.r - a.r) * weight, a.g + (b.g - a.g) * weight,
-                                   a.b + (b.b - a.b) * weight, a.a + (b.a - a.a) * weight));
-      rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush.Get());
+                                   a.b + (b.b - a.b) * weight, alpha));
+      // 活动分页点微胶囊延展，保持圆心与垂直半径不变
+      const float rxDot = r * (1.0f + 0.30f * weight);
+      if (weight > 0.05f) {
+        const D2D1_ROUNDED_RECT pill =
+            D2D1::RoundedRect(RectF(cx - rxDot, cy - r, cx + rxDot, cy + r), r, r);
+        rt->FillRoundedRectangle(pill, brush.Get());
+      } else {
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush.Get());
+      }
     }
   }
 
@@ -669,6 +913,10 @@ void Renderer::PaintPass::DrawExpanded() {
         }
       }
     }
+  }
+  if (resizeHere) {
+    rt->SetTransform(D2D1::Matrix3x2F::Identity());
+    rt->PopAxisAlignedClip();
   }
 }
 
